@@ -39,6 +39,7 @@ void ExpandBounds(RTBounds& bounds, const vec4& p) {
 void StaticScene::Clear() {
     // 场景切换后旧场景对象仍驻留在SceneMng中，swap释放大块显存前的CPU快照内存
     std::vector<RTVec4>().swap(m_triangleVertices);
+    std::vector<RTVec4>().swap(m_triangleNormals);
     std::vector<uint32_t>().swap(m_triangleMaterialIndices);
     std::vector<RTVec2>().swap(m_triangleUVs);
     std::vector<RTSceneInstance>().swap(m_instances);
@@ -64,6 +65,7 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
         }
     }
     m_triangleVertices.reserve(estimatedTriangles * 3);
+    m_triangleNormals.reserve(estimatedTriangles * 3);
     m_triangleMaterialIndices.reserve(estimatedTriangles);
     m_triangleUVs.reserve(estimatedTriangles * 3);
     m_instances.reserve(estimatedMeshes);
@@ -82,6 +84,10 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
     for (auto* model : models) {
         if (!model) continue;
         const mat4& modelMatrix = model->GetModelMatrix();
+        // 法线变换矩阵：inverse-transpose 的上 3x3，保证非均匀缩放下法线仍正确。
+        // 模型矩阵在加载时写入，这里对可能为零的奇异矩阵做兜底（退化为单位阵）。
+        glm::mat3 normalMatrix = glm::mat3(modelMatrix);
+        normalMatrix = glm::transpose(glm::inverse(normalMatrix));
         bool modelHasTriangles = false;
         const size_t modelFirstTriangle = m_triangleMaterialIndices.size();
         RTBounds modelBounds;
@@ -162,6 +168,24 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
                 m_triangleVertices.emplace_back(p0.x, p0.y, p0.z, 0.0f);
                 m_triangleVertices.emplace_back(p1.x, p1.y, p1.z, 0.0f);
                 m_triangleVertices.emplace_back(p2.x, p2.y, p2.z, 0.0f);
+
+                // 顶点平滑法线（世界空间）：光照用插值法线消除多边形网格感。
+                // 若顶点法线无效（零向量/非有限），退化为上面算出的几何法线。
+                const vec3 geoNormalN = glm::normalize(normal);
+                auto bakeNormal = [&](const vec3& src) {
+                    vec3 n = normalMatrix * src;
+                    if (!std::isfinite(n.x) || !std::isfinite(n.y) || !std::isfinite(n.z) ||
+                        glm::dot(n, n) < kDegenerateAreaEps2)
+                        return geoNormalN;
+                    return glm::normalize(n);
+                };
+                const vec3 n0 = bakeNormal(vertices[i0].Normal);
+                const vec3 n1 = bakeNormal(vertices[i1].Normal);
+                const vec3 n2 = bakeNormal(vertices[i2].Normal);
+                m_triangleNormals.emplace_back(n0.x, n0.y, n0.z, 0.0f);
+                m_triangleNormals.emplace_back(n1.x, n1.y, n1.z, 0.0f);
+                m_triangleNormals.emplace_back(n2.x, n2.y, n2.z, 0.0f);
+
                 m_triangleMaterialIndices.push_back(materialIndex);
                 // 角点 UV 与三角形一一对应，供影子/主射线纹理采样与 alpha 裁剪
                 const vec2& uv0 = vertices[i0].TexCoords;

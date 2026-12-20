@@ -16,6 +16,7 @@
   ],
   "language": "zh_cn",
   "mouseSensitivity": 0.10000000149011612,
+  "renderPipeline": 2,
   "resolution": 1,
   "theme": 0,
   "vsync": true

@@ -90,3 +90,5 @@ Cubewright.exe -testload=Flat-Grassland -rtpt -ptbackend=optix -ptsamples=4 -ptd
 - **GAS 构建后必须 `cuStreamSynchronize`** 再释放临时缓冲。
 - **OptiX 运行时库是 `nvoptix.dll`**（随驱动分发），不需要 SDK 的 optix.lib/optix64_9.dll；`optix_stubs.h` 的 `optixInit()` 会自动从 System32 或注册表定位。
 - **MSVC 单字符串字面量有长度限制**：PTX 嵌入头按行拆成字符串数组拼接。
+- **平滑着色（消除多边形网格感）**：模型自带顶点法线，但 PT 不能用几何面法线（`cross3(v1-v0,v2-v0)`），否则每个三角面一个法线 → flat shading + 网格感。修复是把顶点法线从 `StaticScene::Build` 烘焙成 `m_triangleNormals`（inverse-transpose 模型矩阵变换到世界空间），经 `cwo_upload_normals` 传到 DLL，shader 的 closesthit 用重心坐标 (w,u,v) 插值三个角点法线并归一化。法线是可选增强：未上传时回退几何法线。host/device 的 `LaunchParams` 都加了 `normals` 字段（紧跟 triangles），两处 lp 填充点（渐进 PT + hybrid）都要赋值。
+- **待修的既有字段错位**：`HostLaunchParams` 与 device `LaunchParams` 的 `enableRR/rrStartDepth/neeProbability` 顺序不一致（host: enableRR,rrStartDepth,neeProbability；device: neeProbability,enableRR,rrStartDepth）。改动前就存在，会令这三个参数错位。因涉及 NEE/RR 行为，未在当前任务中改动；后续若调这三项须先对齐。

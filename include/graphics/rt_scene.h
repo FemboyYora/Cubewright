@@ -86,6 +86,9 @@ public:
     const std::vector<uint32_t>& GetTriangleMaterialIndices() const { return m_triangleMaterialIndices; }
     // 每个三角形 3 个角点的 UV（顺序与三角形列表一致：uv0, uv1, uv2）。
     const std::vector<RTVec2>& GetTriangleUVs() const { return m_triangleUVs; }
+    // 每个三角形 3 个角点的世界空间平滑法线（xyz=法线，w=0；顺序与三角形列表一致）。
+    // 供光追后端在命中点插值顶点法线，消除平面着色的多边形网格感。
+    const std::vector<RTVec4>& GetTriangleNormals() const { return m_triangleNormals; }
     // 去重后的漫反射纹理表（仅保持 shared_ptr 存活，GL 上传由主线程完成）。
     const std::vector<TexturePtr>& GetTextures() const { return m_textures; }
     const std::vector<RTMaterial>& GetMaterials() const { return m_materials; }
@@ -96,6 +99,7 @@ public:
 
 private:
     std::vector<RTVec4> m_triangleVertices;
+    std::vector<RTVec4> m_triangleNormals;
     std::vector<uint32_t> m_triangleMaterialIndices;
     std::vector<RTVec2> m_triangleUVs;
     std::vector<RTSceneInstance> m_instances;

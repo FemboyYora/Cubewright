@@ -146,6 +146,13 @@ CWO_API const char* cwo_last_error(void);
 CWO_API int32_t cwo_upload_geometry(const float* tris, uint32_t triVec4Count,
                                     const float* uvs,  uint32_t uvVec2Count);
 
+/* 上传每角点的世界空间平滑法线，用于命中点插值消除平面着色的多边形网格感。
+ *   normals : float[normalVec4Count * 4]，每三角形连续 3 个 vec4 = (n0, n1, n2)，
+ *             xyz 为单位法线，w 未用。顺序须与 cwo_upload_geometry 的三角形一致。
+ *   可与几何分开调用；未上传时后端退化为几何面法线（旧行为）。
+ */
+CWO_API int32_t cwo_upload_normals(const float* normals, uint32_t normalVec4Count);
+
 /* 上传材质表（可零拷贝转发 GetMaterials().data()）。 */
 CWO_API int32_t cwo_upload_materials(const CWO_Material* mats, uint32_t count);
 

@@ -37,6 +37,7 @@ struct HostLaunchParams {
     cudaTextureObject_t* textures;
     int    textureLayerCount;
     const float4* triangles;
+    const float4* normals;
     const float2* uvs;
     const unsigned int* triMaterial;
     int    triCount;
@@ -80,6 +81,7 @@ struct CoreState {
 
     // 几何缓冲（float4 tri / float2 uv / uint matIndex），外加 GAS 顶点缓冲
     CUdeviceptr dTriangles = 0;   // 供 closesthit 算法线（v0,e1,e2）
+    CUdeviceptr dNormals = 0;     // 每角点平滑顶点法线（插值用，消除平面网格感）
     CUdeviceptr dUVs = 0;
     CUdeviceptr dTriMaterial = 0;
     CUdeviceptr dGasVertices = 0; // float3 顶点（供 GAS 构建）
@@ -121,6 +123,7 @@ struct CoreState {
     RaygenSBT hybridRgSBT{};  // hybrid raygen 的 SBT 记录（同一 params 指针，独立 PG header）
     CUdeviceptr dHybridRgSBT = 0;
     CUdeviceptr dHybridOut = 0;  // 混合渲染输出缓冲（阴影/AO 因子）
+    CUdeviceptr dHybridLights = 0; // 混合渲染独立灯光缓冲（不与 pathtrace 共用，避免切管线时互相释放）
     std::vector<float> hHybrid;  // host 回退缓冲
     int hybridW = 0, hybridH = 0; // hybrid 独立尺寸（绝不共用 outWidth/outHeight，否则切管线时 pathtrace 缓冲误判为已就绪而越界）
 
@@ -164,20 +167,25 @@ bool SetOptixErr(OptixResult r, const char* what) {
     return true;
 }
 
-// 只释放场景相关缓冲（几何/材质/灯光/GAS）。场景切换时调用。
-// 注意：绝不能在这里释放输出缓冲 dAccum/dGuideND/dGuideAlb —— 那三块由尺寸变化
+// 只释放场景相关缓冲（几何/材质/GAS）。场景切换/几何重建时调用。
+// 注意1：绝不能在这里释放输出缓冲 dAccum/dGuideND/dGuideAlb —— 那三块由尺寸变化
 // 或 shutdown 单独管理。若在此释放但保留 outWidth/outHeight，下一帧 render 会
-// 误判“尺寸未变”而跳过重建，用悬空指针导致 CUDA_ERROR_ILLEGAL_ADDRESS。
+// 误判"尺寸未变"而跳过重建，用悬空指针导致 CUDA_ERROR_ILLEGAL_ADDRESS。
+// 注意2：绝不能在这里释放 dLights / 清零 lightCount —— 灯光由 cwo_upload_lights
+// 单独管理，且主工程用 hash 检测、仅在灯光数据变化时上传。异步场景快照重建会
+// 调用本函数（上传新几何），若顺带清掉灯光，而后 hash 未变不再重传，lightCount
+// 就永久停在 0 —— 表现为光源预制体"头 1 秒发光、之后全部熄灭"。
 void FreeGeometryBuffers() {
     if (g.dTriangles)    cuMemFree(g.dTriangles),    g.dTriangles = 0;
+    if (g.dNormals)      cuMemFree(g.dNormals),      g.dNormals = 0;
     if (g.dUVs)          cuMemFree(g.dUVs),          g.dUVs = 0;
     if (g.dTriMaterial)  cuMemFree(g.dTriMaterial),  g.dTriMaterial = 0;
     if (g.dGasVertices)  cuMemFree(g.dGasVertices),  g.dGasVertices = 0;
     if (g.dMaterials)    cuMemFree(g.dMaterials),    g.dMaterials = 0;
-    if (g.dLights)       cuMemFree(g.dLights),       g.dLights = 0;
     if (g.dGasBuffer)    cuMemFree(g.dGasBuffer),    g.dGasBuffer = 0;
-    g.triCount = g.materialCount = g.lightCount = 0;
+    g.triCount = g.materialCount = 0;
     g.gasHandle = 0;
+    // dLights / lightCount 不在此释放，保持与几何生命周期解耦。
 }
 
 // 释放输出缓冲，并清零尺寸标记，保证下次 render 必然重建。
@@ -412,6 +420,7 @@ void cwo_shutdown(void) {
     if (g.dRgSBT) { cuMemFree(g.dRgSBT); g.dRgSBT = 0; }
     if (g.dHybridRgSBT) { cuMemFree(g.dHybridRgSBT); g.dHybridRgSBT = 0; }
     if (g.dHybridOut) { cuMemFree(g.dHybridOut); g.dHybridOut = 0; }
+    if (g.dHybridLights) { cuMemFree(g.dHybridLights); g.dHybridLights = 0; }
     if (g.dMsSBT) { cuMemFree(g.dMsSBT); g.dMsSBT = 0; }
     if (g.dHitSBT) { cuMemFree(g.dHitSBT); g.dHitSBT = 0; }
     if (g.dParams) { cuMemFree(g.dParams); g.dParams = 0; }
@@ -533,6 +542,22 @@ int32_t cwo_upload_geometry(const float* tris, uint32_t triVec4Count,
     cuMemFree(dTemp);
 
     g.triCount = triCount;
+    g.sampleCount = 0;
+    return 1;
+}
+
+int32_t cwo_upload_normals(const float* normals, uint32_t normalVec4Count) {
+    if (!g.initialized) return 0;
+    // 与几何分离上传：先释放旧的，再分配新的。数量应与 triVec4Count 一致
+    // （每三角形 3 个 vec4），不一致时本函数失败，shader 会退化为几何面法线。
+    if (g.dNormals) { cuMemFree(g.dNormals); g.dNormals = 0; }
+    if (!normals || normalVec4Count == 0) {
+        g.sampleCount = 0;
+        return 1;  // 允许清空法线（退回几何法线）
+    }
+    const size_t bytes = sizeof(float4) * size_t(normalVec4Count);
+    if (!SetCudaErr(cuMemAlloc(&g.dNormals, bytes), "alloc normals")) return 0;
+    if (!SetCudaErr(cuMemcpyHtoD(g.dNormals, normals, bytes), "copy normals")) return 0;
     g.sampleCount = 0;
     return 1;
 }
@@ -671,6 +696,7 @@ int32_t cwo_render(const CWO_Camera* camera, const CWO_Env* env,
     lp.textures = reinterpret_cast<cudaTextureObject_t*>(g.dTexObjects);
     lp.textureLayerCount = g.texLayerCount;
     lp.triangles = reinterpret_cast<const float4*>(g.dTriangles);
+    lp.normals = reinterpret_cast<const float4*>(g.dNormals);
     lp.uvs = reinterpret_cast<const float2*>(g.dUVs);
     lp.triMaterial = reinterpret_cast<const unsigned int*>(g.dTriMaterial);
     lp.triCount = int(g.triCount);
@@ -853,13 +879,13 @@ int32_t cwo_render_hybrid(const CWO_Camera* camera, const CWO_Env* env,
         g.hybridW = int(width); g.hybridH = int(height);
     }
 
-    // 灯光：混合渲染独立上传（不重置 sampleCount，hybrid 无累积概念）
-    if (g.dLights) { cuMemFree(g.dLights); g.dLights = 0; }
-    g.lightCount = lightCount;
+    // 灯光：混合渲染用独立缓冲，绝不动 g.dLights/g.lightCount（那是 pathtrace 的）。
+    // 否则 hybrid 会释放 pathtrace 的灯光，切回路径追踪且 hash 未变时不再重传 → 全黑。
+    if (g.dHybridLights) { cuMemFree(g.dHybridLights); g.dHybridLights = 0; }
     if (lights && lightCount > 0) {
         const size_t bytes = sizeof(CWO_Light) * lightCount;
-        if (!SetCudaErr(cuMemAlloc(&g.dLights, bytes), "hybrid alloc lights")) return 0;
-        if (!SetCudaErr(cuMemcpyHtoD(g.dLights, lights, bytes), "hybrid copy lights")) return 0;
+        if (!SetCudaErr(cuMemAlloc(&g.dHybridLights, bytes), "hybrid alloc lights")) return 0;
+        if (!SetCudaErr(cuMemcpyHtoD(g.dHybridLights, lights, bytes), "hybrid copy lights")) return 0;
     }
 
     // hybrid 固定走 host 回传：输出写到 dHybridOut，末尾 cuMemcpyDtoH 到 hHybrid。
@@ -878,13 +904,14 @@ int32_t cwo_render_hybrid(const CWO_Camera* camera, const CWO_Env* env,
     lp.textures = reinterpret_cast<cudaTextureObject_t*>(g.dTexObjects);
     lp.textureLayerCount = g.texLayerCount;
     lp.triangles = reinterpret_cast<const float4*>(g.dTriangles);
+    lp.normals = reinterpret_cast<const float4*>(g.dNormals);
     lp.uvs = reinterpret_cast<const float2*>(g.dUVs);
     lp.triMaterial = reinterpret_cast<const unsigned int*>(g.dTriMaterial);
     lp.triCount = int(g.triCount);
     lp.materials = reinterpret_cast<const void*>(g.dMaterials);
     lp.materialCount = int(g.materialCount);
-    lp.lights = reinterpret_cast<const void*>(g.dLights);
-    lp.lightCount = int(g.lightCount);
+    lp.lights = reinterpret_cast<const void*>(g.dHybridLights);
+    lp.lightCount = int(lightCount);
     lp.envSky = make_float3(env->sky[0], env->sky[1], env->sky[2]);
     lp.envGround = make_float3(env->ground[0], env->ground[1], env->ground[2]);
     lp.width = int(width); lp.height = int(height);

@@ -151,6 +151,7 @@ using FnGetVersion = int32_t(*)();
 using FnIsReady = int32_t(*)();
 using FnLastError = const char*(*)();
 using FnUploadGeometry = int32_t(*)(const float*, uint32_t, const float*, uint32_t);
+using FnUploadNormals = int32_t(*)(const float*, uint32_t);
 using FnUploadMaterials = int32_t(*)(const CWO_Material*, uint32_t);
 using FnUploadLights = int32_t(*)(const CWO_Light*, uint32_t);
 using FnUploadTextures = int32_t(*)(const uint8_t*, uint32_t, uint32_t);
@@ -185,6 +186,7 @@ struct OptiXBackend::Impl {
     FnIsReady fnIsReady = nullptr;
     FnLastError fnLastError = nullptr;
     FnUploadGeometry fnUploadGeometry = nullptr;
+    FnUploadNormals fnUploadNormals = nullptr;
     FnUploadMaterials fnUploadMaterials = nullptr;
     FnUploadLights fnUploadLights = nullptr;
     FnUploadTextures fnUploadTextures = nullptr;
@@ -279,6 +281,7 @@ bool OptiXBackend::Initialize() {
     I.fnIsReady = I.Bind<FnIsReady>("cwo_is_ready");
     I.fnLastError = I.Bind<FnLastError>("cwo_last_error");
     I.fnUploadGeometry = I.Bind<FnUploadGeometry>("cwo_upload_geometry");
+    I.fnUploadNormals = I.Bind<FnUploadNormals>("cwo_upload_normals");
     I.fnUploadMaterials = I.Bind<FnUploadMaterials>("cwo_upload_materials");
     I.fnUploadLights = I.Bind<FnUploadLights>("cwo_upload_lights");
     I.fnUploadTextures = I.Bind<FnUploadTextures>("cwo_upload_textures");
@@ -383,6 +386,14 @@ bool OptiXBackend::UploadScene(const TLASBuffer& tlas, const StaticScene& scene)
         m_impl->lastError = std::string("upload_geometry: ") +
                             (I.fnLastError ? I.fnLastError() : "?");
         return false;
+    }
+
+    // 顶点平滑法线：供 OptiX closesthit 插值，消除平面着色的多边形网格感。
+    // 法线是可选增强——旧版 DLL 没有该导出时跳过，后端退化为几何面法线。
+    const auto& srcNormals = scene.GetTriangleNormals();
+    if (I.fnUploadNormals) {
+        I.fnUploadNormals(reinterpret_cast<const float*>(srcNormals.data()),
+                          static_cast<uint32_t>(srcNormals.size()));
     }
 
     // 材质

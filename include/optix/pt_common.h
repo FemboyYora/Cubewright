@@ -61,6 +61,7 @@ struct LaunchParams {
 
     // 三角形几何（供 closesthit 按 primitiveIndex 算法线与插值 UV）
     const float4* triangles;         // 每三角形 3 个 float4 = (v0, e1, e2)，e1.w 存材质索引位模式
+    const float4* normals;           // 每三角形 3 个 float4 = 平滑顶点法线 (xyz)，为 null 时用几何法线
     const float2* uvs;               // 每三角形 3 个 float2
     const unsigned int* triMaterial; // 每三角形一个场景级材质索引
     int    triCount;                 // 三角形总数（边界保护用）
@@ -76,9 +77,9 @@ struct LaunchParams {
     int    samplesPerFrame;
     int    maxDepth;
     int    enableDirectLighting;
-    float  neeProbability;       // NEE 采样概率 (0..1)，贡献除以 p 保持无偏
     int    enableRR;
     int    rrStartDepth;
+    float  neeProbability;       // NEE 采样概率 (0..1)，贡献除以 p 保持无偏
 
     // 环境
     float3 envSky;

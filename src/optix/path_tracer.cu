@@ -413,6 +413,21 @@ extern "C" __global__ void __closesthit__pathtrace()
 
     const float3 geoNormal = normalize3(cross3(v1 - v0, v2 - v0));
 
+    // 着色法线：插值三个角点的平滑顶点法线，消除"一格一格"的平面着色网格感。
+    // 若未上传法线缓冲（gParams.normals 为空）或插值结果退化，回退到几何面法线。
+    float3 shadingNormal = geoNormal;
+    if (gParams.normals) {
+        const float4 n0 = gParams.normals[prim * 3u + 0u];
+        const float4 n1 = gParams.normals[prim * 3u + 1u];
+        const float4 n2 = gParams.normals[prim * 3u + 2u];
+        const float3 interpolated = make_float3(
+            n0.x * w + n1.x * u + n2.x * v,
+            n0.y * w + n1.y * u + n2.y * v,
+            n0.z * w + n1.z * u + n2.z * v);
+        if (dot3(interpolated, interpolated) > 1e-12f)
+            shadingNormal = normalize3(interpolated);
+    }
+
     // UV 插值
     const float2 uv0 = gParams.uvs[prim * 3u + 0u];
     const float2 uv1 = gParams.uvs[prim * 3u + 1u];
@@ -423,9 +438,9 @@ extern "C" __global__ void __closesthit__pathtrace()
     const unsigned int mi = gParams.triMaterial[prim];
 
     optixSetPayload_0(__float_as_uint(optixGetRayTmax()));
-    optixSetPayload_1(__float_as_uint(geoNormal.x));
-    optixSetPayload_2(__float_as_uint(geoNormal.y));
-    optixSetPayload_3(__float_as_uint(geoNormal.z));
+    optixSetPayload_1(__float_as_uint(shadingNormal.x));
+    optixSetPayload_2(__float_as_uint(shadingNormal.y));
+    optixSetPayload_3(__float_as_uint(shadingNormal.z));
     optixSetPayload_4(__float_as_uint(uv.x));
     optixSetPayload_5(__float_as_uint(uv.y));
     optixSetPayload_6(mi);
