@@ -29,11 +29,6 @@
 * [**C**] - Open/Close the Preset library panel
 
 ## Changelog
-* [**1.2.0 (2026.12.20)**]
-     - Added a "Render Pipeline" selector in Settings > Video: Rasterization, Ray Tracing (single-bounce hybrid), and Path Tracing. Ray-traced modes are disabled on non-RTX GPUs.
-     - Implemented single-bounce ray tracing + hybrid rendering: rasterized scene composited with ray-traced hard shadows and ambient occlusion (AO samples/radius/strength adjustable).
-     - Moved ray-tracing controls from the F3 panel into the settings; added denoise blend control for the OptiX AI denoiser.
-     - Fixed path-tracing accumulation being reset every frame (light uploads), enabling progressive convergence.
 
 * [**1.1.1 (2026.12.19)**]
      - Implemented the preset library from scratch: preset cards with search and category filtering, plus a parameter editor for placing presets into the scene.
