@@ -3,7 +3,7 @@
 #include "ui/uiscale.h"
 #include "core/settings.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 float UIScale::s_Scale = 1.0f;
 ImGuiStyle UIScale::s_BaseStyle;
@@ -55,4 +55,4 @@ void UIScale::BeginFrame() {
     ImGui::GetStyle().ScaleAllSizes(s_Scale);
 }
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

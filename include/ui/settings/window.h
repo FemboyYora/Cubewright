@@ -1,7 +1,7 @@
 // include/ui/settings/window.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 独立的设置界面（Modal窗口）。
 // 可从暂停菜单或主菜单打开，二者共用同一实例与状态。
@@ -28,4 +28,4 @@ private:
     inline static ImVec2 m_WindowSize = ImVec2(0, 0);
 };
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

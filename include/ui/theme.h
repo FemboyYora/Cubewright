@@ -2,7 +2,7 @@
 #pragma once
 #include "managers/ui.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 主题调色板：把散落在各UI文件里的硬编码颜色集中管理。
 // 每个语义色根据当前主题（UIMng::IsLightTheme()）返回深色或浅色版本。
@@ -67,4 +67,4 @@ inline ImU32 PreviewFrame()  { return Light() ? ImColor(0.72f, 0.75f, 0.80f, 1.0
 inline ImVec4 Separator()    { return Light() ? ImVec4(0.55f, 0.58f, 0.65f, 0.55f) : ImVec4(0.43f, 0.43f, 0.50f, 0.50f); }
 
 } // namespace Theme
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

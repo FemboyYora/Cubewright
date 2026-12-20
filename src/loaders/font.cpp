@@ -8,7 +8,7 @@
 
 // 外部函数声明
 extern int utf8_conv_unicode(unsigned int* out_char, const char* in_text, const char* in_text_end);
-namespace CubeDemo {
+namespace Cubewright {
 
 // 辅助函数：加载带中文字体合并的字体
 ImFont* FL::AddFontWithMergedCN(

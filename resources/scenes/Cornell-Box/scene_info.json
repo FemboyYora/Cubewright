@@ -1,0 +1,13 @@
+{
+    "id": "cornell_box",
+    "name": "Cornell Box",
+    "description": "计算机图形学领域中经典的光线追踪测试场景.",
+    "author": "Cornell University",
+    "icon": "icon.png",
+    "preview_image": "preview.png",
+    "scene_config": {
+        "model": "models/models.json",
+        "light": "lights/lights.json",
+        "camera": "data/camera.json"
+    }
+}

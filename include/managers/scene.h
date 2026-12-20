@@ -4,7 +4,7 @@
 #include "scenes/base.h"
 #include "utils/defines.h"
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 
 class SceneMng {
@@ -35,4 +35,4 @@ private:
     inline static unsigned int m_InstCount = 0;
 };
 
-} // namespace CubeDemo::Managers
+} // namespace Cubewright::Managers

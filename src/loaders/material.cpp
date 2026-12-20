@@ -6,9 +6,9 @@
 #include "resources/material.h"
 
 // 别名
-using MaL = CubeDemo::Loaders::Material;
+using MaL = Cubewright::Loaders::Material;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 string MaL::BuildTexPath(const char* aiPath) const {
     return this->Directory + "/textures/" + fs::path(aiPath).filename().string();
@@ -66,7 +66,7 @@ TexPtrArray MaL::LoadTex(aiMaterial* mat, aiTextureType type, const string& type
 }
 
 MaterialPtr MaL::CreateMaterial(aiMaterial* aiMat) {
-    auto material = std::make_shared<CubeDemo::Material>();
+    auto material = std::make_shared<Cubewright::Material>();
     
     // 设置默认值
     material->diffuse = vec3(0.8f);

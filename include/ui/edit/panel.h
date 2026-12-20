@@ -2,12 +2,12 @@
 #pragma once
 #include "managers/scene.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     class Camera;
     class Model;
 }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 class EditPanel {
 // private
@@ -22,4 +22,4 @@ public:
     static void Init();
     static void Render(Camera* camera);
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

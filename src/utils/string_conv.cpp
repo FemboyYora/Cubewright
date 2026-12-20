@@ -9,7 +9,7 @@
 #include <codecvt>
 #endif
 
-namespace CubeDemo {
+namespace Cubewright {
 
 #ifdef _WIN32
 // Windows实现
@@ -138,4 +138,4 @@ string StringConvertor::Native_to_U8(const string& str) {
 
 #endif
 
-} // namespace CubeDemo
+} // namespace Cubewright

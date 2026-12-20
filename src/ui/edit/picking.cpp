@@ -6,11 +6,11 @@
 #include "prefabs/preset_registry.h"
 #include "graphics/bound_sphere.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     extern std::vector<Model*> MODEL_POINTERS;
 }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 射线与球相交：返回最近的正向交点距离，未命中返回-1
 static float RaySphere(const vec3& origin, const vec3& dir,
@@ -82,4 +82,4 @@ PickResult PickModelAtScreen(float mx, float my, int viewportW, int viewportH) {
     return result;
 }
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

@@ -6,7 +6,7 @@
 #include "prefabs/preset_registry.h"
 #include "utils/graphic_drawing.inl"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 搜索/分类状态（供网格过滤使用）
 static char s_Search[64] = "";
@@ -191,4 +191,4 @@ void PresetlistArea::UpdateSelector() {
         m_CurrSelector = Prefabs::PresetName(presets[s_SelectedPreset]);
     }
 }
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

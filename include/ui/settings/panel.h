@@ -1,7 +1,7 @@
 // include/ui/settings/panel.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class SettingsWindow;
 
 // 设置内容绘制所需的上下文（尺寸+当前选项卡+绘制列表）。
@@ -16,4 +16,4 @@ class SettingPanel {
     friend class SettingsWindow;
     static void Render(SettingsBridge& bridge);
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

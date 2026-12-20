@@ -3,10 +3,10 @@
 #include "resources/fwd.h"
 #include "loaders/async_tex.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 别名
-using ATL = CubeDemo::Loaders::AsyncTexture;
+using ATL = Cubewright::Loaders::AsyncTexture;
 using VertexArray = std::vector<Vertex>;
 using MeshArray = std::vector<Mesh>;
 

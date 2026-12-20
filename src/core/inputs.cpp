@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "core/settings.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 面板切换按键映射表（初始占位，启动时由RebuildKeyMappings按绑定填充）
 std::unordered_map<int, std::function<void()>> INPUTS::s_PanelkeyMap;
@@ -144,4 +144,4 @@ void INPUTS::ScrollCallback(double yoffset) {
 
     camera->ProcMouseScroll(static_cast<float>(yoffset));
 }
-} // namespace CubeDemo
+} // namespace Cubewright

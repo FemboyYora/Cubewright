@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "graphics/bound_sphere.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 计算包围球
 void BoundingSphere::Calc(const MeshArray& meshes) {

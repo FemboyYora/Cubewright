@@ -6,9 +6,9 @@
 #include "utils/font_defines.h"
 #include "ui/theme.h"
 
-namespace CubeDemo { extern const char* APPLICATION_VERSION; }
+namespace Cubewright { extern const char* APPLICATION_VERSION; }
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 void Bottombar::Render() {
     // 底部栏
@@ -36,10 +36,10 @@ void Bottombar::Render() {
     // 右侧：版本信息
     ImGui::SameLine(ImGui::GetWindowWidth() - US::S(280.0f));
     const string versionText = LF("menu.version",
-        CubeDemo::APPLICATION_VERSION,
+        Cubewright::APPLICATION_VERSION,
         string(reinterpret_cast<const char*>(glGetString(GL_VERSION))));
     ImGui::Text("%s", versionText.c_str());
     
     ImGui::EndChild();
 }
-}   // namespace CubeDemo::UI::MainMenu
+}   // namespace Cubewright::UI::MainMenu

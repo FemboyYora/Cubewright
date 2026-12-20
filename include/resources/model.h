@@ -5,7 +5,7 @@
 #include "managers/model_getter.h"
 #include "ui/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Model : public Managers::ModelGetter {
 
@@ -68,4 +68,4 @@ private:
     const void UpdateModelMatrix();
 
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

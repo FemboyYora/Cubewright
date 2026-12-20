@@ -9,8 +9,16 @@
 #include "graphics/lod.h"
 #include "prefabs/preset_registry.h"
 #include "ui/panels/unsaved_dialog.h"
+#include "resources/model.h"
+#include <cctype>
+#include <cstring>
+#include <vector>
 
-namespace CubeDemo {
+// 调试用自动截图：保存 PNG（实现仅在本翻译单元）
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb/stb_image_write.h"
+
+namespace Cubewright {
 
 // 外部变量声明
 extern SceneMng* SCENE_MNG;
@@ -19,20 +27,6 @@ extern bool RAY_TRACING_ENABLED, RT_DEBUG;
 /* ----------------程序主循环-------------- */
 
 void MainLoop(GLFWwindow* window, Camera* camera) {
-
-    // 调试用：命令行-testload时自动加载测试场景，绕过GUI交互
-    extern bool DEBUG_TEST_LOAD;
-    extern string DEBUG_TEST_SCENE;
-    if (DEBUG_TEST_LOAD && SCENE_MNG) {
-        SCENE_MNG->SwitchTo(DEBUG_TEST_SCENE);
-        if (auto* sc = SCENE_MNG->GetCurrentScene()) {
-            Prefabs::ClearInstances();
-            Prefabs::ResetCameraForScene(sc->GetSceneInfo().resourcePath, Camera::GetCamera());
-            Prefabs::LoadSceneState(sc->GetSceneInfo().resourcePath);
-        }
-        UI::MainMenuPanel::s_isMainMenuPhase = false;
-        std::cout << "[TEST] 自动加载测试场景完成: " << DEBUG_TEST_SCENE << std::endl;
-    }
 
     // 开始主循环
     extern unsigned int DEBUG_INFO_LV;
@@ -110,7 +104,6 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
     UIMng::RenderLoop(window, camera);
 
     /* 模型状态更新 */
-    if (!INPUTS::s_isScenePaused) update_models();
 
     /* 渲染场景 */
     render_scene(window, camera);
@@ -121,9 +114,6 @@ void render_scene(GLFWwindow* window, Camera* camera) {
     // GLSL渲染路径
     if(auto* scene = SCENE_MNG->GetCurrentScene()) scene->Render(window, camera);
 }
-
-// 模型变换(如旋转)
-void update_models() {}
 
 // 输入管理
 void handle_input(GLFWwindow* window, Camera* camera) {
@@ -147,4 +137,4 @@ void handle_window_settings(GLFWwindow* window) {
     WINDOW::UpdateWinSize(window);       // 更新窗口尺寸
     WINDOW::FullscreenTrigger(window);   // 全屏
 }
-}   // Namespace CubeDemo
+}   // Namespace Cubewright

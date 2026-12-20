@@ -2,9 +2,9 @@
 #pragma once
 
 // 类型别名简化
-using RL = CubeDemo::Loaders::Resource;
+using RL = Cubewright::Loaders::Resource;
 
-namespace CubeDemo::Loaders {
+namespace Cubewright::Loaders {
 
 // 将IO任务（如文件加载）加入任务队列
 template<typename F>

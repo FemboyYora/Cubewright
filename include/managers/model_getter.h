@@ -1,12 +1,12 @@
 // include/managers/model_getter.h
 #pragma once
 
-namespace CubeDemo::Managers {
-using MeshArray = std::vector<::CubeDemo::Mesh>;
+namespace Cubewright::Managers {
+using MeshArray = std::vector<::Cubewright::Mesh>;
 
 class ModelGetter {
 public:
-    ModelGetter(::CubeDemo::Model* model);
+    ModelGetter(::Cubewright::Model* model);
 
     // Getters
     MeshArray& GetMeshes();
@@ -40,6 +40,6 @@ public:
     const void SetModelMatrix(const mat4& matrix);
     const void CreateShader();
 private:
-    ::CubeDemo::Model* m_owner;
+    ::Cubewright::Model* m_owner;
 };
 }

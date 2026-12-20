@@ -1,7 +1,7 @@
 // include/loaders/material.inl
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 extern unsigned int DEBUG_INFO_LV;
 using TexPtrArray = std::vector<std::shared_ptr<Texture>>;
 
@@ -60,4 +60,4 @@ TexPtrArray Loaders::Material::LoadTextures(aiMaterial* mat, aiTextureType type,
     return textures;
 }
 
-}   // namespace CubeDemo
+}   // namespace Cubewright

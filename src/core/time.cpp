@@ -1,7 +1,7 @@
 // src/core/time.cpp
 #include "pch.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 namespace {
     float s_LastUpdate = 0.0f;

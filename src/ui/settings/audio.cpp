@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "ui/settings/audio.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 void AudioSettings::Render() {
     ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.audio.title").c_str());
@@ -55,4 +55,4 @@ void AudioSettings::Render() {
         ImGui::EndTooltip();
     }
 }
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

@@ -10,9 +10,9 @@
 #include "core/window.h"
 #include "prefabs/preset_registry.h"
 
-namespace CubeDemo { extern Managers::SceneMng* SCENE_MNG; }
+namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 void LoadingScreen::Init() {
     if (s_Inited) return;
@@ -194,4 +194,4 @@ void LoadingScreen::RenderMainMenuBar() {
 void LoadingScreen::Render(bool /*async_mode*/) {
     RenderFullscreen();
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

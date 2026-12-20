@@ -1,7 +1,7 @@
 // include/graphics/renderer.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 向前声明
 class Shader;
@@ -20,4 +20,4 @@ public:
     static void EndFrame(GLFWwindow* window);
     static void RenderFullscreenQuad();
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

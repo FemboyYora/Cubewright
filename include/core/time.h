@@ -1,6 +1,6 @@
 // include/core/time.h
 #pragma once
-namespace CubeDemo {
+namespace Cubewright {
 
 class TIME {
     #define i_s inline static

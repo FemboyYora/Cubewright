@@ -8,7 +8,7 @@
 #include "ui/edit/scene.h"
 #include "ui/edit/picking.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 int UIMng::s_Theme = 0; // 默认深色
 
@@ -45,6 +45,10 @@ void UIMng::PanelUpdate() {
 void UIMng::RenderLoop(GLFWwindow* window, Camera* camera) {
 
     using namespace UI;
+
+    // 每帧重置交互编辑标志：面板控件 active 时会在本帧重新置位，供随后场景渲染读取
+    extern bool RT_INTERACTIVE_EDIT;
+    RT_INTERACTIVE_EDIT = false;
 
     // 保存/重置成功提示（Toast，始终绘制）
     ScenePanel::DrawToast();
@@ -234,4 +238,4 @@ void UIMng::RenderResolutionError() {
     
     ImGui::End();
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

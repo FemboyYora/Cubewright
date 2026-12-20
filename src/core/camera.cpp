@@ -1,7 +1,7 @@
 // src/core/camera.cpp
 #include "pch.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 using namespace glm;
 
 Camera::Camera(vec3 pos, vec3 up, float yaw, float pitch)

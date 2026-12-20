@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "prefabs/lights.h"
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 /* ---------设置着色器--------- */
 

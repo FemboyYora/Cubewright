@@ -4,7 +4,7 @@
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 当前编辑参数（随选中预制体切换）
 static Prefabs::PresetParams s_Params;
@@ -191,4 +191,4 @@ void ParalistArea::ActionButtons() {
     }
     ImGui::PopStyleColor(3);
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

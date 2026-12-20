@@ -3,7 +3,7 @@
 #pragma once
 #include "prefabs/geometry.h"
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 enum class PresetType { Primitive, DirLight, SpotLight, PointLight, AreaLight, CustomModel };
 
@@ -57,7 +57,8 @@ struct PlacedHandle {
 PlacedHandle LastPlaced();
 
 // 把当前参数应用到指定已放置对象（变换/颜色/自发光/光源强度与尺寸）
-bool ApplyParams(const PlacedHandle& handle, const PresetParams& params);
+// updateVisual=false 时跳过几何体颜色纹理/自发光的重上传，仅更新变换——供拖拽 transform 时每帧轻量实时调用
+bool ApplyParams(const PlacedHandle& handle, const PresetParams& params, bool updateVisual = true);
 
 // 已放置的预制体实例（供编辑面板“预制体列表”展示与编辑）
 struct PlacedInstance {
@@ -97,4 +98,4 @@ void MarkSceneDirty(bool dirty = true);
 // 读取场景data/camera.json并重置相机到初始视角
 bool ResetCameraForScene(const string& sceneDir, Camera* camera);
 
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs

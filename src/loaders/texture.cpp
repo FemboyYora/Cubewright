@@ -7,9 +7,9 @@
 #include "loaders/progress_tracker.h"
 
 // 别名
-using TLS = CubeDemo::Texture::LoadState;
+using TLS = Cubewright::Texture::LoadState;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 外部变量声明
 extern unsigned int DEBUG_INFO_LV;
@@ -335,4 +335,4 @@ void TL::ClearCache() {
     // 重置加载计数器
     s_ActiveLoads = 0;
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

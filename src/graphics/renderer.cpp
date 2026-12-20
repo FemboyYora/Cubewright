@@ -7,9 +7,9 @@
 #include "ui/uiscale.h"
 
 // 别名
-using MMP = CubeDemo::UI::MainMenuPanel;
+using MMP = Cubewright::UI::MainMenuPanel;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 外部变量声明
 extern bool RAY_TRACING_ENABLED, RT_DEBUG;
@@ -119,4 +119,4 @@ void Renderer::RenderFullscreenQuad() {
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

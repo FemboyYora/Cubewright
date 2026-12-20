@@ -2,7 +2,7 @@
 
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 template<typename Func>
 auto TaskQueue::PushTaskSync(Func&& func) {
@@ -23,4 +23,4 @@ auto TaskQueue::PushTaskSync(Func&& func) {
     return func();
 }
 
-}   // namespace CubeDemo
+}   // namespace Cubewright

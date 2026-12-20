@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "core/monitor.h"
 
-namespace CubeDemo::System {
+namespace Cubewright::System {
 // 获取内存用量
 float MONITOR::GetMemoryUsageMB() {
 #ifdef _WIN32
@@ -182,4 +182,4 @@ void Runfn() {
         << " GHz\n============================="
     << std::endl;
 }
-}   // namespace CubeDemo::System
+}   // namespace Cubewright::System

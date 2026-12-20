@@ -1,7 +1,7 @@
 // include/ui/presetlib/paralist_area.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 class ParalistArea {
     #define s_v static void
@@ -18,4 +18,4 @@ public:
     // 切换选中预制体时加载其默认参数
     s_v LoadPreset(int index);
 };
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

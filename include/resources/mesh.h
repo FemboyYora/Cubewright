@@ -4,7 +4,7 @@
 
 using UnsignedArray = std::vector<unsigned>;
 
-namespace CubeDemo {
+namespace Cubewright {
 // 向前声明
 class Shader;
 
@@ -87,4 +87,4 @@ private:
     UnsignedArray m_Indices;
     std::vector<LODGeometry> m_LODs; // 简化层级：m_LODs[0]对应LOD1
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

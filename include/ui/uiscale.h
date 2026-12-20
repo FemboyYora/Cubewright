@@ -1,7 +1,7 @@
 // include/ui/uiscale.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 全局UI响应式缩放中枢。
 // 以1920x1080为设计基准，按当前窗口尺寸等比缩放。
@@ -34,7 +34,7 @@ private:
     static bool s_BaseCaptured;
 };
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI
 
 // 简写别名，方便在各UI文件中使用
-namespace CubeDemo::UI { using US = UIScale; }
+namespace Cubewright::UI { using US = UIScale; }

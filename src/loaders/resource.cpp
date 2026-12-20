@@ -3,10 +3,10 @@
 #include "loaders/resource.h"
 
 // 别名
-using RL = CubeDemo::Loaders::Resource;
-using DTS = CubeDemo::Diagnostic::ThreadState;
+using RL = Cubewright::Loaders::Resource;
+using DTS = Cubewright::Diagnostic::ThreadState;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 extern unsigned int DEBUG_INFO_LV;
 

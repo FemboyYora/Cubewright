@@ -11,11 +11,11 @@
 #include "managers/scene.h"
 #include "ui/panels/unsaved_dialog.h"
 
-using MainMenuPanel = CubeDemo::UI::MainMenuPanel;
+using MainMenuPanel = Cubewright::UI::MainMenuPanel;
 
-namespace CubeDemo { extern Managers::SceneMng* SCENE_MNG; }
+namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 void PreviewPanel::Render() {
     // 右侧预览区域
@@ -188,4 +188,4 @@ void PreviewPanel::Render() {
     }
     ImGui::EndChild();
 }
-} // namespace CubeDemo::UI::MainMenu
+} // namespace Cubewright::UI::MainMenu

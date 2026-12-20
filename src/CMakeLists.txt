@@ -6,6 +6,10 @@ file(GLOB_RECURSE SOURCES
     "*.c"
 )
 
+# optix/ 是独立的 MSVC+nvcc 项目（用 build/build_optix.bat 单独构建 DLL），
+# 不参与 MinGW 主工程编译。
+list(FILTER SOURCES EXCLUDE REGEX "optix/.*")
+
 # 子系统选择（由CMakePresets.json的debug/release preset注入CMAKE_BUILD_TYPE）：
 #   Debug   —— 控制台子系统
 #   Release——GUI子系统（WIN32）

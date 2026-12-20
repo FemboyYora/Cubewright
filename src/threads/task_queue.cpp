@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "threads/task_queue.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 extern unsigned int DEBUG_INFO_LV;
 
@@ -100,4 +100,4 @@ size_t TaskQueue::GetQueueSize() const {
     return queue_.size();
 }
 
-}   // namespace CubeDemo
+}   // namespace Cubewright

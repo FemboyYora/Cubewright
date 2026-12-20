@@ -1,9 +1,11 @@
 // src/loaders/model_initer.cpp
 #include "pch.h"
 #include "loaders/MIL_inc.h"
+#include "loaders/resource.h"
 #include "scenes/dynamic_scene.h"
+#include <iomanip>
 
-namespace CubeDemo {
+namespace Cubewright {
 extern bool DEBUG_SYNC_MODE;
 
 // 别名
@@ -11,11 +13,22 @@ using UMC = Utils::JsonConfig;
 
 // 外部变量声明
 extern bool DEBUG_SYNC_MODE; extern unsigned int DEBUG_INFO_LV;
-extern std::vector<::CubeDemo::Model*> MODEL_POINTERS;
+extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
 extern SceneMng* SCENE_MNG;
 
 // 并行加载起始时间（供各模型完成耗时统计）
 static timepoint_steady s_ParallelStart;
+
+// 光追几何 + BVH 后台构建任务：IO 线程写入 CPU 结果，主线程在 done==true 后接管
+struct Loaders::ModelRTBuildJob {
+    RT::StaticScene scene;
+    RT::SceneTLAS tlas;
+    std::atomic<bool> done{false};
+    bool ok = false;         // 构建成功（在 done 的 release 之前写入）
+    bool cancelled = false;  // 因取消标志提前退出
+    double sceneMs = 0.0;    // StaticScene 几何整理耗时
+    double tlasMs = 0.0;     // TLAS/BLAS 构建耗时
+};
 
 // LoadGuard析构：集中释放loader与未转移的model（此处Model为完整类型）
 Loaders::ModelIniter::LoadGuard::~LoadGuard() {
@@ -62,6 +75,13 @@ bool MIL::BeginLoad() {
     ProgressTracker::Get().Reset();
     s_Tasks.clear();
 
+    // 重置光追异步阶段状态
+    s_ModelsCollected = false;
+    s_RTStage = 0;
+    s_RTJob.reset();
+    s_ModelsDoneTime = {};
+    s_RTDoneTime = {};
+
     const auto& info = scene->GetSceneInfo();
     for (const auto& prefab : info.prefabs) {
         if (prefab.type != "model") continue;
@@ -94,7 +114,8 @@ bool MIL::BeginLoad() {
     return !s_Tasks.empty();
 }
 
-// 逐帧推进：消费主线程GL任务队列，统计完成数。返回是否全部完成。
+// 逐帧推进：消费GL任务队列 → 收集模型 → 投递/轮询IO线程的BVH构建 → 主线程上传SSBO。
+// 返回是否全部阶段完成（与旧版不同的是：除模型外还包含光追几何与静态BVH阶段）。
 bool MIL::TickLoad() {
     if (!s_LoadBegun) return true;
 
@@ -115,25 +136,170 @@ bool MIL::TickLoad() {
         glfwTerminate();
         exit(EXIT_SUCCESS);
     }
-    if (processed == 0) std::this_thread::sleep_for(millisec(1));
-    return completed >= s_Tasks.size();
+
+    // 阶段1：模型IO全部完成 → 主线程按配置顺序收集到 MODEL_POINTERS
+    if (completed >= s_Tasks.size() && !s_ModelsCollected) {
+        s_ModelsDoneTime = steady_clock::now();
+        CollectResults(s_Tasks);
+        s_ModelsCollected = true;
+        std::cout << "[PERF]   模型阶段: "
+                  << std::chrono::duration_cast<millisec>(s_ModelsDoneTime - s_LoadStart).count()
+                  << " ms" << std::endl;
+
+        // 阶段2：静态几何整理 + TinyBVH 静态BVH构建全部投递到 IO 线程（纯CPU，不阻塞主线程）
+        StartRayTracingBuild();
+    }
+
+    // 阶段3：轮询IO构建结果；完成后在主线程接管CPU数据并上传节点/三角形SSBO
+    const bool rtDone = PollRayTracingBuild();
+
+    if (processed == 0 && !rtDone) std::this_thread::sleep_for(millisec(1));
+    return s_ModelsCollected && s_RTStage == 2;
 }
 
-// 收尾阶段：收集模型、加载光源、刷新面板（主线程）
-void MIL::EndLoad() {
-    if (!s_LoadBegun) return;
+// 光追阶段（后台）：把已收集的模型整理成世界空间静态几何并交给 TinyBVH 构建静态 BVH。
+// 本函数只在主线程调用：仅拷贝模型指针列表并投递IO任务，立即返回。
+void MIL::StartRayTracingBuild() {
+    s_RTStage = 0;
+    s_RTJob.reset();
 
-    const auto modelsDone = steady_clock::now();
-    CollectResults(s_Tasks);
-    std::cout << "[PERF]   模型阶段: " << std::chrono::duration_cast<millisec>(modelsDone - s_LoadStart).count() << " ms" << std::endl;
+    auto* scene = dynamic_cast<Scenes::DynamicScene*>(
+        SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
+    if (!scene) {
+        s_RTStage = 2; // 无动态场景：跳过光追阶段
+        s_RTDoneTime = steady_clock::now();
+        return;
+    }
+
+    auto job = std::make_shared<Loaders::ModelRTBuildJob>();
+    s_RTJob = job;
+    s_RTStage = 1;
+
+    // 只拷贝指针列表（数量很小），避免IO线程直接访问全局 MODEL_POINTERS；
+    // 模型对象在整个光追构建期间保持只读且不会被释放（清理路径会先 WaitPendingRT）。
+    std::vector<::Cubewright::Model*> models = MODEL_POINTERS;
+
+    RL::EnqueueIOJob([job, models = std::move(models)]() {
+        auto finish = [&job]() {
+            job->done.store(true, std::memory_order_release);
+        };
+        try {
+            if (MIL::s_CancelFlag.load()) {
+                job->cancelled = true;
+                finish();
+                return;
+            }
+
+            // 1) 静态场景世界空间三角形 + 材质索引
+            auto t0 = steady_clock::now();
+            job->scene.Build(models);
+            job->sceneMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+
+            if (MIL::s_CancelFlag.load()) {
+                job->cancelled = true;
+                finish();
+                return;
+            }
+
+            // 2) 两级加速结构：每实例 TinyBVH BLAS + 实例包围盒 TLAS
+            t0 = steady_clock::now();
+            job->tlas.Build(job->scene);
+            job->tlasMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+            job->ok = job->tlas.IsReady();
+        } catch (const std::exception& e) {
+            if (DEBUG_INFO_LV > 0) std::cerr << "[RT] 光追BVH后台构建异常: " << e.what() << std::endl;
+            job->ok = false;
+        } catch (...) {
+            if (DEBUG_INFO_LV > 0) std::cerr << "[RT] 光追BVH后台构建异常: 未知异常" << std::endl;
+            job->ok = false;
+        }
+        finish();
+    });
+}
+
+// 光追阶段（主线程）：轮询IO任务是否完成；完成则接管CPU数据并上传SSBO。返回阶段是否结束。
+bool MIL::PollRayTracingBuild() {
+    if (s_RTStage == 0) return false;
+    if (s_RTStage == 2) return true;
+    if (!s_RTJob || !s_RTJob->done.load(std::memory_order_acquire)) return false;
 
     auto* scene = dynamic_cast<Scenes::DynamicScene*>(
         SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
 
-    // 所有模型就绪后，以最终模型矩阵烘焙静态光追几何与材质索引
-    if (scene) scene->BuildRayTracingGeometry();
-    const auto rtDone = steady_clock::now();
-    std::cout << "[PERF]   光追几何阶段: " << std::chrono::duration_cast<millisec>(rtDone - modelsDone).count() << " ms" << std::endl;
+    const bool ok = s_RTJob->ok;
+    const bool cancelled = s_RTJob->cancelled;
+    const double sceneMs = s_RTJob->sceneMs;
+    const double tlasMs = s_RTJob->tlasMs;
+    const RT::TLASStats tlasStats = s_RTJob->tlas.GetStats();
+    const size_t triCount = tlasStats.blasTriangleCount;
+
+    bool uploaded = false;
+    double uploadMs = 0.0;
+    if (scene && ok && !cancelled && !s_CancelFlag.load()) {
+        // 主线程接管 IO 线程构建好的 CPU 结果（不触碰 GL），随后创建/填充节点与三角形 SSBO
+        const auto uploadStart = steady_clock::now();
+        scene->InstallRayTracingGeometry(std::move(s_RTJob->scene), std::move(s_RTJob->tlas));
+        uploaded = scene->UploadRayTracingBuffers();
+        uploadMs = std::chrono::duration<double, std::milli>(steady_clock::now() - uploadStart).count();
+    }
+
+    s_RTDoneTime = steady_clock::now();
+    if (DEBUG_INFO_LV > 0) {
+        if (uploaded) {
+            const double totalMs = std::chrono::duration<double, std::milli>(s_RTDoneTime - s_ModelsDoneTime).count();
+            std::cout << "[PERF]   光追TLAS/BLAS阶段: " << std::fixed << std::setprecision(1) << totalMs
+                      << " ms (IO整理几何 " << sceneMs << " ms + IO构建TLAS/BLAS " << tlasMs
+                      << " ms; 主线程上传 " << uploadMs << " ms; 实例 " << tlasStats.instanceCount
+                      << ", TLAS 节点 " << tlasStats.tlasNodeCount
+                      << ", BLAS 节点 " << tlasStats.blasNodeCount
+                      << ", 三角形 " << triCount << ")" << std::endl;
+        } else if (!ok && !cancelled) {
+            std::cerr << "[RT] 光追阶段未生成有效BVH，已跳过上传" << std::endl;
+        } else if (cancelled) {
+            std::cout << "[RT] 光追BVH构建已取消" << std::endl;
+        } else if (ok) {
+            std::cout << "[RT] 光追BVH为空（场景无有效三角形），无SSBO需要上传" << std::endl;
+        }
+    }
+
+    s_RTJob.reset();
+    s_RTStage = 2;
+    return true;
+}
+
+// 清理/中止前调用：等待在途光追IO任务结束并丢弃其结果
+void MIL::WaitPendingRT() {
+    if (s_RTJob) {
+        while (!s_RTJob->done.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(millisec(2));
+        }
+        s_RTJob.reset();
+    }
+    s_RTStage = 0;
+}
+
+// 收尾阶段：加载光源、刷新面板（主线程；模型收集与光追阶段已在 TickLoad 中完成）
+void MIL::EndLoad() {
+    if (!s_LoadBegun) return;
+
+    // 兜底：若调用方没有走 TickLoad 的完整循环，则同步补齐模型收集与光追阶段
+    if (!s_ModelsCollected) {
+        CollectResults(s_Tasks);
+        s_ModelsCollected = true;
+        s_ModelsDoneTime = steady_clock::now();
+        std::cout << "[PERF]   模型阶段: "
+                  << std::chrono::duration_cast<millisec>(s_ModelsDoneTime - s_LoadStart).count()
+                  << " ms" << std::endl;
+    }
+
+    auto* scene = dynamic_cast<Scenes::DynamicScene*>(
+        SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
+
+    if (s_RTStage != 2) {
+        if (scene) scene->BuildRayTracingGeometry();
+        s_RTDoneTime = steady_clock::now();
+        s_RTStage = 2;
+    }
 
     if (scene) {
         const auto& info = scene->GetSceneInfo();
@@ -147,11 +313,10 @@ void MIL::EndLoad() {
             for (auto* light : lightResult.pointLights) scene->AddPointLight(light);
             for (auto* light : lightResult.spotLights) scene->AddSpotLight(light);
             for (auto* light : lightResult.skyLights) scene->AddSkyLight(light);
-            for (auto* beam : lightResult.volumBeams) scene->AddVolumBeam(beam);
         }
     }
     const auto lightsDone = steady_clock::now();
-    std::cout << "[PERF]   光源阶段: " << std::chrono::duration_cast<millisec>(lightsDone - rtDone).count() << " ms" << std::endl;
+    std::cout << "[PERF]   光源阶段: " << std::chrono::duration_cast<millisec>(lightsDone - s_RTDoneTime).count() << " ms" << std::endl;
 
     UIMng::PanelUpdate();
     const auto panelDone = steady_clock::now();
@@ -167,20 +332,31 @@ void MIL::EndLoad() {
     s_Tasks.clear();
     s_CompletedTasks = 0;
     s_LoadBegun = false;
+    s_ModelsCollected = false;
+    s_RTStage = 0;
+    s_RTJob.reset();
 }
 
 void MIL::AbortLoad() {
     // 1)置取消标志：让仍在Assimp/LOD循环里的IO任务尽快收尾。
     s_CancelFlag.store(true);
 
+    // 2)等待在途光追构建结束（它正在读取模型几何），再丢弃结果
+    WaitPendingRT();
+
     s_Tasks.clear();
     s_CompletedTasks = 0;
     s_LoadBegun = false;
     s_isInitPhase = false;
+    s_ModelsCollected = false;
 }
 
 float MIL::GetLoadProgress() {
     if (!s_LoadBegun) return 0.0f;
+
+    // 光追阶段：模型已完成（0.95），BVH构建/上传占最后收尾前的进度
+    if (s_RTStage == 1) return 0.96f;
+    if (s_RTStage == 2) return 0.98f;
 
     const float tracker = ProgressTracker::Get().GetOverallProgress() * 0.95f;
     const float byModels = s_Tasks.empty()
@@ -191,7 +367,7 @@ float MIL::GetLoadProgress() {
 
 // 准备阶段（主线程）：创建Model、应用属性、创建着色器（含GL操作）
 void MIL::PrepareTask(ModelLoadTask& task) {
-    task.guard->model = new ::CubeDemo::Model(task.path);
+    task.guard->model = new ::Cubewright::Model(task.path);
     task.guard->model->InitModelAttri(task.config);
     task.guard->model->CreateShader();
 }
@@ -261,7 +437,7 @@ void MIL::LoadSingleModel(const string& model_path, const Utils::ModelConfig& co
 
     try {
         // 创建模型实例
-        ::CubeDemo::Model* model = new ::CubeDemo::Model(model_path);
+        ::Cubewright::Model* model = new ::Cubewright::Model(model_path);
 
         // 设置加载装填
         std::atomic<bool> model_loaded{false};
@@ -329,10 +505,10 @@ void MIL::CheckForTimeout(const timepoint_steady& start_time) {
 }
 
 // 模型数据验证
-void MIL::ValidateModelData(::CubeDemo::Model* model) {
+void MIL::ValidateModelData(::Cubewright::Model* model) {
     if (model->bounds.Rad < 0.01f) {
         std::cerr << "[INITER_ERROR] 模型包围球异常，可能未正确加载顶点数据" << std::endl;
         // 这里可以添加更多验证逻辑，比如检查顶点数量等
     }
 }
-} // namespace CubeDemo
+} // namespace Cubewright

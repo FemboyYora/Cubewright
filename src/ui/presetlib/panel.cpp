@@ -3,7 +3,7 @@
 #include "ui/presetlib/_all.h"
 #include "ui/theme.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 预设库面板初始化（单例模式）
 void PresetlibPanel::Init() {
@@ -85,4 +85,4 @@ void PresetlibPanel::DrawMenuBar() {
     }
     ImGui::EndMenuBar();
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

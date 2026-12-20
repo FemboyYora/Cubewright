@@ -1,7 +1,7 @@
 // include/resources/lang.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 多语言管理器。从resources/lang/*.lang加载key=value文本。
 // 未找到的key会原样返回，便于发现遗漏的翻译项。
@@ -57,9 +57,9 @@ private:
     static std::unordered_map<string, string> s_Strings;
 };
 
-} // namespace CubeDemo
+} // namespace Cubewright
 
 // 便捷宏：L("some.key")返回const string&
-#define L(key) CubeDemo::Lang::Get(key)
+#define L(key) Cubewright::Lang::Get(key)
 // 格式化宏：LF("key",arg0,arg1...)
-#define LF(key, ...) CubeDemo::Lang::Fmt(key, __VA_ARGS__)
+#define LF(key, ...) Cubewright::Lang::Fmt(key, __VA_ARGS__)

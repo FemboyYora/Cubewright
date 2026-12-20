@@ -3,7 +3,7 @@
 #pragma once
 #include "resources/fwd.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 struct PickResult {
     bool hit = false;
@@ -15,4 +15,4 @@ struct PickResult {
 // 在屏幕坐标(mx,my)处拾取模型。viewportW/H为窗口像素尺寸。
 PickResult PickModelAtScreen(float mx, float my, int viewportW, int viewportH);
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

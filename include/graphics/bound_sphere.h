@@ -1,7 +1,7 @@
 // include/graphics/bound_sphere.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 using MeshArray = std::vector<Mesh>;
 
 // 包围球结构体

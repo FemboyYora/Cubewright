@@ -8,7 +8,7 @@
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 void SettingsWindow::Open()  { s_OpenRequested = true; INPUTS::s_UiModalOpen = true; }
 void SettingsWindow::Close() {
@@ -135,4 +135,4 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
     }
 }
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

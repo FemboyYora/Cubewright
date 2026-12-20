@@ -3,7 +3,7 @@
 #include "loaders/fwd.h"
 #include "threads/task_queue.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Loaders::Resource {
 public:

@@ -3,7 +3,7 @@
 #include "resources/place_holder.h"
 #include "graphics/lod.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 外部变量声明
 extern bool DEBUG_SYNC_MODE;

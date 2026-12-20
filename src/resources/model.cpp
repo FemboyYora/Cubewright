@@ -2,14 +2,17 @@
 #include "pch.h"
 #include "resources/model.h"
 #include "loaders/model.h"
+#include "managers/scene.h"
+#include "scenes/dynamic_scene.h"
 
-using ML = CubeDemo::Loaders::Model;
+using ML = Cubewright::Loaders::Model;
 
-namespace CubeDemo {
+namespace Cubewright {
 
-extern std::vector<::CubeDemo::Model*> MODEL_POINTERS;
+extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
 extern unsigned int DEBUG_INFO_LV;
 extern bool DEBUG_LOD_ENABLED;
+extern Managers::SceneMng* SCENE_MNG;
 
 // Model构造函数传递路径到Loaders:Model类
 Model::Model(const string& path)
@@ -138,6 +141,13 @@ const void Model::UpdateModelMatrix() {
 void Model::Delete() {
     if(m_isLoading.load()) return;
 
+    // 删除前等待在途动态光追重建任务结束，避免 IO 线程读取即将释放的模型几何
+    if (SCENE_MNG) {
+        if (auto* dyn = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene())) {
+            dyn->WaitPendingRayTracingUpdate();
+        }
+    }
+
     // 找到当前对象在容器中的迭代器
     auto it = std::find(MODEL_POINTERS.begin(), MODEL_POINTERS.end(), this);
 
@@ -160,4 +170,4 @@ Model::~Model() {
     delete ModelShader;
     ModelShader = nullptr;
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

@@ -8,7 +8,11 @@
 #include "prefabs/preset_registry.h"
 #include "utils/graphic_drawing.inl"
 
-namespace CubeDemo::UI {
+namespace Cubewright {
+    extern bool RT_INTERACTIVE_EDIT; // 拖动几何预制体变换时通知路径追踪跳过BVH重建防抖
+}
+
+namespace Cubewright::UI {
 
 // 与model_table.cpp的卡片间距常量保持一致
 constexpr float CARD_SPACING_X = 8.0f;
@@ -210,11 +214,13 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     bool changed = false;
     p.absolutePos = true; // 编辑面板里改的是真实坐标
 
-    // 位置
+    // 位置（实时更新：拖动时每帧应用到场景）
     ImGui::Text(L("edit.position").c_str());
     ImGui::PushID(("Pos" + idTag).c_str());
     ImGui::SetNextItemWidth(columnWidth);
     if (ImGui::DragFloat3(("##PPos_" + idTag).c_str(), &p.position.x, 0.05f, -50.0f, 50.0f, "%.2f")) changed = true;
+    if (ImGui::IsItemActive() && (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel))
+        RT_INTERACTIVE_EDIT = true; // 几何体拖动中：路径追踪跳过防抖，立即重建几何跟手
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, undoSize)) { p.position = inst.initialParams.position; changed = true; }
     ImGui::PopID();
@@ -237,6 +243,8 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     } else {
         if (ImGui::DragFloat3(("##PRot_" + idTag).c_str(), &p.rotation.x, 1.0f, -180.0f, 180.0f, "%.0f\xC2\xB0")) changed = true;
     }
+    if (ImGui::IsItemActive() && (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel))
+        RT_INTERACTIVE_EDIT = true;
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, undoSize)) { p.rotation = inst.initialParams.rotation; changed = true; }
     ImGui::PopID();
@@ -259,6 +267,8 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     } else {
         if (ImGui::DragFloat3(("##PScl_" + idTag).c_str(), &p.scale.x, 0.01f, 0.01f, 10.0f, "%.2f")) changed = true;
     }
+    if (ImGui::IsItemActive() && (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel))
+        RT_INTERACTIVE_EDIT = true;
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, undoSize)) { p.scale = inst.initialParams.scale; changed = true; }
     ImGui::PopID();
@@ -284,7 +294,7 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
             if (ImGui::IsItemEdited()) changed = true;
         }
     }
-    if (changed) Prefabs::UpdateInstance(index, p); // 参数改动实时生效
+    if (changed) Prefabs::UpdateInstance(index, p); // 参数改动实时生效（拖动时每帧应用）
 
     // 操作按钮组（与模型列表ModelActions一致，全宽单行）
     ImGui::Spacing();
@@ -320,4 +330,4 @@ void PresetTable::Render(Camera* camera) {
     ImGui::EndChild();
 }
 
-}  // namespace CubeDemo::UI
+}  // namespace Cubewright::UI

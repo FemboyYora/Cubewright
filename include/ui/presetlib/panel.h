@@ -1,7 +1,7 @@
 // include/ui/presetlib/panel.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 class PresetlibPanel {
     #define s_v static void
@@ -14,4 +14,4 @@ public:
     s_v Init();
     s_v Render(Camera* camera);
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

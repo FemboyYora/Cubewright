@@ -4,7 +4,7 @@
 #include "ui/theme.h"
 #include "core/settings.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 绘制一个分组标题（居中文字+两侧横线）
 static void DrawGroupHeader(const char* label) {
@@ -118,4 +118,4 @@ void CtrlSettings::Render() {
     ImGui::SameLine();
     ImGui::Text(L("settings.control.smoothing").c_str());
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

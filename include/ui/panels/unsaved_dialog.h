@@ -3,7 +3,7 @@
 #pragma once
 #include <string>
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 namespace UnsavedDialog {
 enum class Action { None, Quit, SwitchScene, BackToMenu };
@@ -22,4 +22,4 @@ void Render();
 bool IsOpen();
 } // namespace UnsavedDialog
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

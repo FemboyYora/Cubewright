@@ -3,16 +3,17 @@
 #include "graphics/rt_scene.h"
 #include "resources/model.h"
 #include "resources/material.h"
+#include "resources/texture.h"
 
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 
-namespace CubeDemo {
+namespace Cubewright {
 extern unsigned int DEBUG_INFO_LV;
 }
 
-namespace CubeDemo::RT {
+namespace Cubewright::RT {
 namespace {
 
 // 世界空间两条边叉积长度的平方下限，用于剔除零面积/含NaN的三角形
@@ -39,12 +40,15 @@ void StaticScene::Clear() {
     // 场景切换后旧场景对象仍驻留在SceneMng中，swap释放大块显存前的CPU快照内存
     std::vector<RTVec4>().swap(m_triangleVertices);
     std::vector<uint32_t>().swap(m_triangleMaterialIndices);
+    std::vector<RTVec2>().swap(m_triangleUVs);
+    std::vector<RTSceneInstance>().swap(m_instances);
+    std::vector<TexturePtr>().swap(m_textures);
     std::vector<RTMaterial>().swap(m_materials);
     m_bounds = RTBounds{};
     m_stats = StaticSceneStats{};
 }
 
-void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
+void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
     Clear();
     const auto buildStart = steady_clock::now();
 
@@ -61,19 +65,26 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
     }
     m_triangleVertices.reserve(estimatedTriangles * 3);
     m_triangleMaterialIndices.reserve(estimatedTriangles);
+    m_triangleUVs.reserve(estimatedTriangles * 3);
+    m_instances.reserve(estimatedMeshes);
     m_materials.reserve(estimatedMeshes + 1);
 
     // 索引0固定为默认材质，网格没有材质时三角形落到这里
     m_materials.push_back(RTMaterial{});
 
     // 以源Material对象地址去重，保证同一材质实例下的所有网格共享同一个索引
-    std::unordered_map<const ::CubeDemo::Material*, uint32_t> materialMap;
+    std::unordered_map<const ::Cubewright::Material*, uint32_t> materialMap;
     materialMap.reserve(estimatedMeshes);
+    // 漫反射贴图按路径去重：层索引 = 下标 + 1（层 0 保留给白色兜底）
+    std::unordered_map<string, uint32_t> textureMap;
+    textureMap.reserve(estimatedMeshes);
 
     for (auto* model : models) {
         if (!model) continue;
         const mat4& modelMatrix = model->GetModelMatrix();
         bool modelHasTriangles = false;
+        const size_t modelFirstTriangle = m_triangleMaterialIndices.size();
+        RTBounds modelBounds;
 
         for (const Mesh& mesh : model->GetMeshes()) {
             const VertexArray& vertices = mesh.Vertices;
@@ -83,9 +94,26 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
 
             if (vertices.empty() || triangleCount == 0) continue;
 
+            // 查找网格的漫反射贴图（普通模型为 texture_diffuse；预制体纯色纹理为 texture_diffuse1）
+            uint32_t diffuseTextureLayer = 0;
+            for (const TexturePtr& tex : mesh.m_textures) {
+                if (!tex) continue;
+                if (tex->Type != "texture_diffuse" && tex->Type != "texture_diffuse1") continue;
+                const string& texPath = tex->Path.empty() ? tex->Type : tex->Path;
+                auto texIt = textureMap.find(texPath);
+                if (texIt == textureMap.end()) {
+                    diffuseTextureLayer = static_cast<uint32_t>(m_textures.size()) + 1u;
+                    textureMap.emplace(texPath, diffuseTextureLayer);
+                    m_textures.push_back(tex);
+                } else {
+                    diffuseTextureLayer = texIt->second;
+                }
+                break;
+            }
+
             uint32_t materialIndex = 0;
             if (const MaterialPtr& material = mesh.GetMaterial()) {
-                const ::CubeDemo::Material* key = material.get();
+                const ::Cubewright::Material* key = material.get();
                 auto it = materialMap.find(key);
                 if (it == materialMap.end()) {
                     RTMaterial rtMat;
@@ -94,7 +122,8 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
                     rtMat.specular = material->specular;
                     rtMat.shininess = material->shininess;
                     rtMat.emission = material->emission;
-                    rtMat.padding = 0.0f;
+                    rtMat.diffuseTexture = diffuseTextureLayer;
+                    if (diffuseTextureLayer != 0) ++m_stats.texturedMaterialCount;
 
                     materialIndex = static_cast<uint32_t>(m_materials.size());
                     materialMap.emplace(key, materialIndex);
@@ -134,10 +163,20 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
                 m_triangleVertices.emplace_back(p1.x, p1.y, p1.z, 0.0f);
                 m_triangleVertices.emplace_back(p2.x, p2.y, p2.z, 0.0f);
                 m_triangleMaterialIndices.push_back(materialIndex);
+                // 角点 UV 与三角形一一对应，供影子/主射线纹理采样与 alpha 裁剪
+                const vec2& uv0 = vertices[i0].TexCoords;
+                const vec2& uv1 = vertices[i1].TexCoords;
+                const vec2& uv2 = vertices[i2].TexCoords;
+                m_triangleUVs.emplace_back(uv0.x, uv0.y);
+                m_triangleUVs.emplace_back(uv1.x, uv1.y);
+                m_triangleUVs.emplace_back(uv2.x, uv2.y);
 
                 ExpandBounds(m_bounds, p0);
                 ExpandBounds(m_bounds, p1);
                 ExpandBounds(m_bounds, p2);
+                ExpandBounds(modelBounds, p0);
+                ExpandBounds(modelBounds, p1);
+                ExpandBounds(modelBounds, p2);
             }
 
             if (m_triangleMaterialIndices.size() > trianglesBefore) {
@@ -146,19 +185,30 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
             }
         }
 
-        if (modelHasTriangles) ++m_stats.modelCount;
+        if (modelHasTriangles) {
+            ++m_stats.modelCount;
+            RTSceneInstance inst;
+            inst.firstTriangle = modelFirstTriangle;
+            inst.triangleCount = m_triangleMaterialIndices.size() - modelFirstTriangle;
+            inst.bounds = modelBounds;
+            m_instances.push_back(inst);
+        }
     }
 
+    m_stats.instanceCount = m_instances.size();
     m_stats.triangleCount = m_triangleMaterialIndices.size();
     m_stats.materialCount = m_materials.size();
+    m_stats.textureCount = m_textures.size();
     m_stats.buildMs = std::chrono::duration<double, std::milli>(
         steady_clock::now() - buildStart).count();
 
     if (DEBUG_INFO_LV > 0) {
-        std::cout << "[RT] 静态场景几何: 模型 " << m_stats.modelCount
+        std::cout << "[RT] 静态场景几何: 模型/实例 " << m_stats.modelCount
                   << ", 网格 " << m_stats.meshCount
                   << ", 世界空间三角形 " << m_stats.triangleCount
-                  << ", 材质 " << m_stats.materialCount << " (含默认)"
+                  << ", 材质 " << m_stats.materialCount << " (含默认, 带贴图 "
+                  << m_stats.texturedMaterialCount << ")"
+                  << ", 漫反射纹理 " << m_stats.textureCount
                   << ", 跳过退化/无效 " << m_stats.skippedTriangles
                   << ", 构建 " << std::fixed << std::setprecision(1) << m_stats.buildMs << " ms"
                   << std::endl;
@@ -167,7 +217,18 @@ void StaticScene::Build(const std::vector<::CubeDemo::Model*>& models) {
                       << ", " << m_bounds.min.z << ") max=(" << m_bounds.max.x << ", "
                       << m_bounds.max.y << ", " << m_bounds.max.z << ")" << std::endl;
         }
+        if (DEBUG_INFO_LV > 1) {
+            for (size_t i = 0; i < m_materials.size(); ++i) {
+                const RTMaterial& m = m_materials[i];
+                std::cout << "[RT] 材质[" << i << "] diffuse=(" << m.diffuse.x << ", " << m.diffuse.y
+                          << ", " << m.diffuse.z << ") specular=(" << m.specular.x << ", "
+                          << m.specular.y << ", " << m.specular.z << ") shininess=" << m.shininess
+                          << " emission=(" << m.emission.x << ", " << m.emission.y << ", "
+                          << m.emission.z << ") opacity=" << m.opacity
+                          << " texLayer=" << m.diffuseTexture << std::endl;
+            }
+        }
     }
 }
 
-} // namespace CubeDemo::RT
+} // namespace Cubewright::RT

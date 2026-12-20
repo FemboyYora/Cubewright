@@ -19,6 +19,6 @@
 #include "managers/ui.h"
 
 // 乱七八糟的别名
-using RL = CubeDemo::Loaders::Resource;
-using CMR = CubeDemo::Camera;
-using ModelPtrArray = std::vector<::CubeDemo::Model*>;
+using RL = Cubewright::Loaders::Resource;
+using CMR = Cubewright::Camera;
+using ModelPtrArray = std::vector<::Cubewright::Model*>;

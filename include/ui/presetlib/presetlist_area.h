@@ -1,7 +1,7 @@
 // include/ui/presetlib/presetlist_area.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 class PresetlistArea {
     #define s_v static void
@@ -15,4 +15,4 @@ public:
     s_v Render();
     s_v UpdateSelector();
 };
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

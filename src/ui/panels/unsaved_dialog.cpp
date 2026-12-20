@@ -9,11 +9,11 @@
 #include "core/inputs.h"
 #include "ui/widgets.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     extern Managers::SceneMng* SCENE_MNG;
 }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 namespace UnsavedDialog {
 static Action s_Action = Action::None;
@@ -146,4 +146,4 @@ void Render() {
 }
 
 } // namespace UnsavedDialog
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

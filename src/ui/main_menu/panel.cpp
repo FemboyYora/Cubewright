@@ -8,11 +8,11 @@
 #include "managers/scene.h"
 #include "managers/ui.h"
 
-using TLS = CubeDemo::Texture::LoadState;
+using TLS = Cubewright::Texture::LoadState;
 
-namespace CubeDemo { extern Managers::SceneMng* SCENE_MNG; }
+namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 void MainMenuPanel::Init() {
     glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -203,4 +203,4 @@ void MainMenuPanel::Render() {
 
     ImGui::PopStyleVar(); // 弹出窗口内边距设置
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

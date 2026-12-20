@@ -2,11 +2,11 @@
 #pragma once
 #include "resources/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Material {
 public:
     vec3 diffuse, specular, emission;
     float shininess, opacity;
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

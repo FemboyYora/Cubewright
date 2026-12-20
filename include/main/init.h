@@ -1,7 +1,7 @@
 // include/main/init.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 程序初始化
 GLFWwindow* Init(int argc, char* argv[]);

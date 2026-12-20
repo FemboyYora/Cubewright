@@ -3,7 +3,7 @@
 #include "resources/fwd.h"
 #include "ui/main_menu/base.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 class MainMenuPanel : public MainMenu::MainMenuBase {
 public:
@@ -19,5 +19,5 @@ private:
     static void CreatePlaceholderTexture(SceneItem& sceneItem, const string& sceneId);
 };
 
-} // namespace CubeDemo::UI
-using MainMenuPanel = CubeDemo::UI::MainMenuPanel;
+} // namespace Cubewright::UI
+using MainMenuPanel = Cubewright::UI::MainMenuPanel;

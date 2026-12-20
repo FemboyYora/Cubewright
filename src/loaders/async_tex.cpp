@@ -2,9 +2,9 @@
 #include "pch.h"
 #include "loaders/async_tex.h"
 
-using ATL = CubeDemo::Loaders::AsyncTexture;
-using TLS = CubeDemo::Texture::LoadState;
-namespace CubeDemo {
+using ATL = Cubewright::Loaders::AsyncTexture;
+using TLS = Cubewright::Texture::LoadState;
+namespace Cubewright {
 
 extern unsigned int DEBUG_INFO_LV;
 
@@ -34,4 +34,4 @@ void ATL::HandleTexState(TexturePtr tex, const string& path) {
         default: case TLS::Uninited: std::cout << "[Warning] 状态异常, 未能成功初始化: " << path << std::endl; break;
     }
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

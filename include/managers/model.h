@@ -3,7 +3,7 @@
 #include "resources/model.h"
 #include "prefabs/lights.h"
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 class ModelMng {
 public:
@@ -13,7 +13,7 @@ public:
     void RmvAllShaders();
 
 };
-}   // namespace CubeDemo::Managers
+}   // namespace Cubewright::Managers
 
 // 全局别名
-using ModelMng = CubeDemo::Managers::ModelMng;
+using ModelMng = Cubewright::Managers::ModelMng;

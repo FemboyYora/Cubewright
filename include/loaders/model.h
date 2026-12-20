@@ -4,12 +4,12 @@
 
 using ModelLoadCallback = std::function<void()>;  // 模型加载回调
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // Loader:Model类
 class Loaders::Model : public Loaders::Material {
 private:
-    ::CubeDemo::Model* m_owner;
+    ::Cubewright::Model* m_owner;
     const string Rawpath;
 
     // 协作式取消标志：由ModelIniter持有，超时/退出时置位，让在途IO任务尽快收尾。
@@ -28,11 +28,11 @@ private:
     Mesh ProcMesh(aiMesh* mesh, const aiScene* scene);
 
 public:
-    Model(const string& path, ::CubeDemo::Model* model);
+    Model(const string& path, ::Cubewright::Model* model);
     // 绑定外部取消标志（必须在投递IO任务之前调用）
     void SetCancelFlag(std::atomic<bool>* flag) { m_CancelFlag = flag; }
     void LoadAsync(ModelLoadCallback cb); // 模型加载回调
     void LoadSync(ModelLoadCallback cb); // 同步加载模型
     void LoadModel(const string& path); // 加载模型（内部会检查取消标志）
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

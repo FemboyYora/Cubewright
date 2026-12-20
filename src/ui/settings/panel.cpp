@@ -4,7 +4,7 @@
 #include "utils/font_defines.h"
 #include "ui/theme.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 void SettingPanel::Render(SettingsBridge& bridge) {
     ImGui::BeginChild("ContentArea", ImVec2(
         bridge.MenuSize.x - US::S(80.0f),
@@ -100,4 +100,4 @@ void SettingPanel::Render(SettingsBridge& bridge) {
     
     ImGui::EndChild(); // 结束ContentArea，即SettingPanel Class
 }
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

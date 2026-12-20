@@ -2,7 +2,7 @@
 #pragma once
 #include "resources/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Texture {
 public:
@@ -34,7 +34,7 @@ public:
     std::atomic<LoadState> State{LoadState::Uninited}; // 当前状态
     string Path;    // 原始文件路径
 
-}; }    // namespace CubeDemo
+}; }    // namespace Cubewright
 
 // 关于LoadState结构体的枚举参数声明
 #include "resources/texture.inl"

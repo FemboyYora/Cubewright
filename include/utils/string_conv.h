@@ -3,7 +3,7 @@
 
 using wstring = std::wstring;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class StringConvertor {
 public:

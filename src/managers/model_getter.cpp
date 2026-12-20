@@ -6,10 +6,10 @@
 
 using AtomBool = std::atomic<bool>;
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 // 构造函数
-ModelGetter::ModelGetter(::CubeDemo::Model* model)
+ModelGetter::ModelGetter(::Cubewright::Model* model)
     : m_owner(model) {}
 
 /* -----------Setters----------- */
@@ -132,4 +132,4 @@ const void ModelGetter::CreateShader() {
         m_owner->m_fshPath
     );
 }
-}   // namespace CubeDemo::Managers
+}   // namespace Cubewright::Managers

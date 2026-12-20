@@ -4,7 +4,7 @@
 #include "loaders/font.h"
 #include "ui/theme.h"
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 void TitleSection::Render() {
     // 使用大字体显示问候语
@@ -38,4 +38,4 @@ void TitleSection::Render() {
     if (subtitleFont) ImGui::PopFont();
     ImGui::PopStyleColor(2);
 }
-}   // namespace CubeDemo::UI::MainMenu
+}   // namespace Cubewright::UI::MainMenu

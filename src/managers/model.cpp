@@ -2,12 +2,12 @@
 #include "pch.h"
 #include "managers/model.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     extern ModelMng* MODEL_MNG; extern unsigned int DEBUG_INFO_LV;
     extern std::vector<Model*> MODEL_POINTERS;
 }
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 // 删除所有着色器以及模型
 void ModelMng::RmvAllModels() {
@@ -41,4 +41,4 @@ ModelMng* ModelMng::CreateInst() {
 void ModelMng::RemoveInst(ModelMng** ptr) {
     delete *ptr; *ptr = nullptr;
 }
-}   // namespace CubeDemo::Managers
+}   // namespace Cubewright::Managers

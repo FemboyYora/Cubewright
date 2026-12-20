@@ -3,7 +3,7 @@
 #include "loaders/progress_tracker.h"
 #include "ui/screens/loading.h"
 
-namespace CubeDemo::Loaders {
+namespace Cubewright::Loaders {
 using Tracker = ProgressTracker;
 
 Tracker& Tracker::Get() {
@@ -113,4 +113,4 @@ void Tracker::Reset() {
     m_TotalWeight = 0;
     m_CompletedWeight = 0;
 }
-} // namespace CubeDemo::Loaders
+} // namespace Cubewright::Loaders

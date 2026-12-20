@@ -1,9 +1,8 @@
 // include/scenes/base.h
 #pragma once
 #include "prefabs/lights_fwd.h"
-#include "prefabs/volum_beam.h"
 
-namespace CubeDemo::Scenes {
+namespace Cubewright::Scenes {
 
 struct SceneInfo {
     string id, name, description,
@@ -35,4 +34,4 @@ public:
     SceneInfo m_info;
 };
 
-} // namespace CubeDemo::Scenes
+} // namespace Cubewright::Scenes

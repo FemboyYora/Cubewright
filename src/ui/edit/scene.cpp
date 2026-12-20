@@ -10,9 +10,9 @@
 #include <filesystem>
 
 // 外部变量声明
-namespace CubeDemo { extern SceneMng* SCENE_MNG; }
+namespace Cubewright { extern SceneMng* SCENE_MNG; }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 namespace fs = std::filesystem;
 // Toast状态（保存/重置成功提示）

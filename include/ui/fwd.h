@@ -3,7 +3,7 @@
 
 // 专用于向前声明的头文件
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
     // 普通的小型面板
     class PanelBase; class ControlPanel; class DebugPanel;
 
@@ -21,4 +21,4 @@ namespace CubeDemo::UI {
     class EditPanel; class ScenePanel; class PresetTable; class ModelTablePanel;
 }
 // 乱七八糟的别名
-using CMTP = CubeDemo::UI::ModelTablePanel;
+using CMTP = Cubewright::UI::ModelTablePanel;

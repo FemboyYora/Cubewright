@@ -9,11 +9,11 @@
 #include "threads/task_queue.h"
 #include "utils/defines.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     extern Managers::SceneMng* SCENE_MNG;
 }
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 TexturePtr CreateSolidTexture(const vec3& color, float alpha) {
     auto tex = TexturePtr(new Texture());
@@ -61,15 +61,15 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     else TaskQueue::AddTasks(update, true);
 }
 
-::CubeDemo::Model* SpawnPrimitive(
+::Cubewright::Model* SpawnPrimitive(
     PrimitiveKind kind, const vec3& position,
     const vec3& rotationDeg, const vec3& scale,
     const vec3& color, float alpha, const vec3& emission,
-    TexturePtr* outSolidTex, ::CubeDemo::Model* shaderSource) {
+    TexturePtr* outSolidTex, ::Cubewright::Model* shaderSource) {
 
     auto prim = MakePrimitive(kind, emission);
 
-    auto* model = new ::CubeDemo::Model("");
+    auto* model = new ::Cubewright::Model("");
     auto getter = model; // Model继承ModelGetter，可直接用其公开setter
 
     // 纯色纹理+材质
@@ -119,4 +119,4 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     return model;
 }
 
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs

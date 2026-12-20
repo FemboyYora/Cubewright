@@ -8,9 +8,9 @@
 #include "utils/graphic_drawing.inl"
 #include "ui/theme.h"
 
-namespace CubeDemo { extern Managers::SceneMng* SCENE_MNG; }
+namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 
 void SceneSelection::Render() {
@@ -206,4 +206,4 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     
     ImGui::PopID();
 }
-}   // namespace CubeDemo::UI::MainMenu
+}   // namespace Cubewright::UI::MainMenu

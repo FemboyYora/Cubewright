@@ -1,0 +1,31 @@
+[
+    {
+        "id": "cornell_box",
+        "type": "model.scene",
+        "name": "Cornell Box",
+        "path": "cornell_box/cornell_box.obj",
+        "icon_path": "cornell_box/icon.png",
+        "description": "计算机图形学领域中经典的光线追踪测试场景.",
+        "shaders": {
+            "vertex": "model/generic.glsl",
+            "fragment": "model/night.glsl"
+        },
+        "attributes": {
+            "position": [
+                0,
+                0,
+                0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                0.05,
+                0.05,
+                0.05
+            ]
+        }
+    }
+]

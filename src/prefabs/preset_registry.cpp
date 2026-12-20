@@ -10,12 +10,12 @@
 #include "resources/lang.h"
 #include "loaders/model_initer.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     extern Managers::SceneMng* SCENE_MNG;
     extern std::vector<Model*> MODEL_POINTERS;
 }
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 namespace fs = std::filesystem;
 
@@ -113,8 +113,18 @@ void ClearInstances() { s_Instances.clear(); s_LastPlaced = PlacedHandle{}; }
 
 bool UpdateInstance(size_t index, const PresetParams& params) {
     if (index >= s_Instances.size()) return false;
-    if (!ApplyParams(s_Instances[index].handle, params)) return false;
-    s_Instances[index].params = params;
+    auto& inst = s_Instances[index];
+    // 外观字段（颜色/自发光/强度/尺寸）变化时才重传纹理与VBO。
+    // 仅 transform / 位置变化时走轻量路径，让三维控件拖动每帧实时更新不卡顿。
+    const PresetParams& old = inst.params;
+    const bool visualChanged =
+        old.baseColor != params.baseColor ||
+        old.emission != params.emission ||
+        old.emissionStrength != params.emissionStrength ||
+        old.intensity != params.intensity ||
+        old.lightSize != params.lightSize;
+    if (!ApplyParams(inst.handle, params, visualChanged)) return false;
+    inst.params = params;
     s_Dirty = true;
     return true;
 }
@@ -162,7 +172,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             const vec3 emission = vec3(p.emission) * p.emissionStrength;
             TexturePtr tex = nullptr;
             // 继承场景中第一个模型的着色器，使预制体光照与场景一致
-            ::CubeDemo::Model* shaderSource = MODEL_POINTERS.empty() ? nullptr : MODEL_POINTERS[0];
+            ::Cubewright::Model* shaderSource = MODEL_POINTERS.empty() ? nullptr : MODEL_POINTERS[0];
             auto* model = SpawnPrimitive(entry.primitive, pos, p.rotation, p.scale,
                                          vec3(p.baseColor), p.baseColor.a, emission, &tex,
                                          shaderSource);
@@ -313,7 +323,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
     return true;
 }
 
-bool ApplyParams(const PlacedHandle& handle, const PresetParams& p) {
+bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateVisual) {
     if (!handle) return false;
     const vec3 emission = vec3(p.emission) * p.emissionStrength;
     const float intenScale = p.intensity / 10.0f;
@@ -324,17 +334,19 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p) {
     switch (handle.type) {
         case PresetType::Primitive:
         case PresetType::CustomModel: {
-            auto* model = static_cast<::CubeDemo::Model*>(handle.object);
+            auto* model = static_cast<::Cubewright::Model*>(handle.object);
             // 位置=放置基准点+当前参数偏移（不随相机移动而跳变）
             model->SetTransform(newPos, glm::radians(p.rotation), p.scale);
-            // 颜色：更新纯色纹理
-            if (handle.solidTexture) {
-                UpdateSolidTexture(handle.solidTexture, vec3(p.baseColor), p.baseColor.a);
-            }
-            // 自发光：更新所有顶点的emitColor
-            for (auto& mesh : model->GetMeshes()) {
-                mesh.UpdateEmitColor(emission);
-                if (auto mat = mesh.GetMaterial()) mat->emission = emission;
+            // 外观（颜色纹理/自发光VBO）较重，仅在外观参数变化时重传。
+            // 拖拽位置/旋转/缩放时走 updateVisual=false，保持每帧轻量实时更新。
+            if (updateVisual) {
+                if (handle.solidTexture) {
+                    UpdateSolidTexture(handle.solidTexture, vec3(p.baseColor), p.baseColor.a);
+                }
+                for (auto& mesh : model->GetMeshes()) {
+                    mesh.UpdateEmitColor(emission);
+                    if (auto mat = mesh.GetMaterial()) mat->emission = emission;
+                }
             }
             return true;
         }
@@ -385,7 +397,7 @@ bool DeleteInstance(size_t index) {
     if (index >= s_Instances.size()) return false;
     auto& inst = s_Instances[index];
     if (inst.handle.type == PresetType::Primitive || inst.handle.type == PresetType::CustomModel) {
-        if (inst.handle.object) static_cast<::CubeDemo::Model*>(inst.handle.object)->Delete();
+        if (inst.handle.object) static_cast<::Cubewright::Model*>(inst.handle.object)->Delete();
     } else {
         auto* dyn = dynamic_cast<Scenes::DynamicScene*>(
             SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
@@ -422,7 +434,7 @@ bool TeleportCameraToInstance(size_t index, Camera* camera) {
     if (!inst.handle.object) return false;
     vec3 pos;
     if (inst.handle.type == PresetType::Primitive || inst.handle.type == PresetType::CustomModel) {
-        pos = static_cast<::CubeDemo::Model*>(inst.handle.object)->GetPosition();
+        pos = static_cast<::Cubewright::Model*>(inst.handle.object)->GetPosition();
     } else {
         // 光源按类型取位置
         switch (inst.handle.type) {
@@ -651,4 +663,4 @@ bool ResetCameraForScene(const string& sceneDir, Camera* camera) {
     return true;
 }
 
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs

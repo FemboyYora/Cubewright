@@ -1,7 +1,7 @@
 // include/graphics/shader.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 class Camera;
 class Shader {
 public:

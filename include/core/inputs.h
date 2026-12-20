@@ -1,7 +1,7 @@
 // include/core/inputs.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 class INPUTS {
     // 状态管理结构体
     struct MouseState {
@@ -58,4 +58,4 @@ public:
     static void MouseCallback(double xpos, double ypos);
     static void ScrollCallback(double yoffset);
 };
-} // namespace CubeDemo
+} // namespace Cubewright

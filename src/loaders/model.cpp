@@ -6,10 +6,10 @@
 #include "resources/model.h"
 
 // 别名
-using MaL = CubeDemo::Loaders::Material;
-using ML = CubeDemo::Loaders::Model;
+using MaL = Cubewright::Loaders::Material;
+using ML = Cubewright::Loaders::Model;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 外部变量声明
 extern unsigned int DEBUG_INFO_LV; extern bool DEBUG_LOD_ENABLED;
@@ -18,7 +18,7 @@ extern unsigned int DEBUG_INFO_LV; extern bool DEBUG_LOD_ENABLED;
 std::unordered_set<string> ML::m_PrintedPaths;
 std::mutex ML::m_PrintMutex; 
 
-ML::Model(const string& path, ::CubeDemo::Model* model)
+ML::Model(const string& path, ::Cubewright::Model* model)
     : Rawpath(path), m_owner(model)
 {
     Directory = path.substr(0, path.find_last_of('/'));
@@ -281,4 +281,4 @@ void ML::LoadSync(ModelLoadCallback cb) {
 
     if(DEBUG_INFO_LV > 1) std::cout << "---[模型加载器] 加载模型结束\n" << std::endl;
 }
-} // namespace CubeDemo
+} // namespace Cubewright

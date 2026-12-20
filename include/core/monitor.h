@@ -22,7 +22,7 @@
     #include <sys/types.h>
 #endif
 
-namespace CubeDemo::System {
+namespace Cubewright::System {
 
 struct CPUInfo {
     string vendor;
@@ -40,4 +40,4 @@ public:
     // 获取CPU信息
     static CPUInfo GetCPUInfo();
 };
-}   // namespace CubeDemo::System 
+}   // namespace Cubewright::System 

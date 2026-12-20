@@ -3,7 +3,7 @@
 #pragma once
 #include "resources/mesh.h"
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 enum class PrimitiveKind { Cube, Sphere, Tetrahedron };
 
@@ -18,4 +18,4 @@ PrimitiveData MakeSphere(int segments = 32, int rings = 16);
 PrimitiveData MakeTetrahedron();
 PrimitiveData MakePrimitive(PrimitiveKind kind, vec3 emitColor = vec3(0.0f));
 
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs

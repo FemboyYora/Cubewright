@@ -2,7 +2,7 @@
 #pragma once
 #include "managers/scene.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class EditPanel;
 
 class ScenePanel {
@@ -16,6 +16,6 @@ public:
     static void DrawToast(); // 保存/重置成功提示（由主循环每帧调用）
 
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI
 
-using ScenePanel = CubeDemo::UI::ScenePanel;
+using ScenePanel = Cubewright::UI::ScenePanel;

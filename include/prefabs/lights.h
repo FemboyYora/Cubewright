@@ -2,7 +2,7 @@
 #pragma once
 #include "prefabs/lights_fwd.h"
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 // 方向光（如太阳）
 struct DirLight {
@@ -81,28 +81,6 @@ struct AreaLight {
     void SetShader(Shader& shader, int index = 0);
 };
 
-// 光束效果
-struct BeamEffects {
-
-    string id, type, name, noiseTexture, description;
-
-    float
-        radius = 5.0f, height = 30.0f, intensity = 1.5f,
-        scatterPower = 2.0f, alphaMultiplier = 0.6f,
-        density = 0.7f, scatterAnisotropy = 0.8f;
-    
-    vec2 attenuationFactors = vec2(0.1f, 0.05f);
-
-    // 体积光束的闪烁参数
-    struct FlickerParams {
-        bool enable = false;
-        float min = 0.8f, max = 1.2f, speed = 1.0f;
-    };
-    
-    FlickerParams flicker;
-
-};
-
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs
 
 #include "managers/light_mapper.inl"

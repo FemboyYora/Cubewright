@@ -4,7 +4,7 @@
 #include "core/settings.h"
 #include "loaders/image.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 void WINDOW::Init(int width, int height, const char* title) {
 
@@ -208,4 +208,4 @@ float WINDOW::GetInitMouseY() { return m_InitMouseY; }
 const int WINDOW::GetWidth() { return m_Width; };
 const int WINDOW::GetHeight() { return m_Height; };
 
-}   // namespace CubeDemo
+}   // namespace Cubewright

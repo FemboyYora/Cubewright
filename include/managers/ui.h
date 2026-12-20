@@ -2,7 +2,7 @@
 #pragma once
 #include "managers/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 class UIMng {
 public:
     static void Init();
@@ -22,4 +22,4 @@ private:
     static void ConfigureImGuiStyle(int theme);
     static int s_Theme;
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

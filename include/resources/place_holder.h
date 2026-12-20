@@ -3,7 +3,7 @@
 #include "loaders/image.h"
 #include "resources/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 占位符结构体
 struct PlaceHolder : public Loaders::Texture

@@ -1,11 +1,11 @@
 // include/ui/settings/video.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class SettingPanel;
 
 class VideoSettings {
     friend class SettingPanel;
     static void Render();
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

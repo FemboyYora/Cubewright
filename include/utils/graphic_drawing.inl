@@ -1,7 +1,7 @@
 // include/utils/graphic_drawing.inl
 #pragma once
 
-namespace CubeDemo::Utils {
+namespace Cubewright::Utils {
 
 inline void AddRectFilledRounded(ImDrawList* draw_list, const ImVec2& p_min, const ImVec2& p_max, ImU32 col, float rounding, ImDrawFlags flags = 0) {
     if (rounding > 0.0f) {

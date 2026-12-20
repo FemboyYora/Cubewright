@@ -1,7 +1,7 @@
 // include/ui/panels/pause.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class PausePanel {
     // 菜单尺寸
     inline static ImVec2 m_MenuSize = ImVec2(0, 0);
@@ -16,4 +16,4 @@ public:
     static void Render(GLFWwindow* window);
 };
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

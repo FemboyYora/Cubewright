@@ -2,5 +2,5 @@
 #include "pch.h"
 #include "resources/material.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 }

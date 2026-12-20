@@ -3,7 +3,7 @@
 #include "loaders/fwd.h"
 #include "resources/texture.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 乱七八糟的别名
 using ImagePtr = std::shared_ptr<Loaders::Image>;
@@ -12,7 +12,7 @@ using TL = Loaders::Texture;
 
 // loaders.texture类继承texture类
 
-class Loaders::Texture : public CubeDemo::Texture {
+class Loaders::Texture : public Cubewright::Texture {
 public:
 
     // 异步加载纹理
@@ -51,4 +51,4 @@ private:
     inline static std::unordered_set<string> m_PrintedPaths = {};
     inline static std::mutex m_PrintMutex = {};
 };
-}   // namespace CubeDemo
+}   // namespace Cubewright

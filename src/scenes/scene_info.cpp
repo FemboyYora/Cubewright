@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "scenes/base.h"
 
-namespace CubeDemo::Scenes {
+namespace Cubewright::Scenes {
 
 SceneInfo SceneInfo::FromJson(const json& j) {
     SceneInfo info;
@@ -29,4 +29,4 @@ SceneInfo SceneInfo::FromJson(const json& j) {
     
     return info;
 }
-} // namespace CubeDemo::Scenes
+} // namespace Cubewright::Scenes

@@ -4,12 +4,13 @@
 #include <cstdint>
 #include <vector>
 #include "kits/glm.h"
+#include "resources/fwd.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 class Model;
 }
 
-namespace CubeDemo::RT {
+namespace Cubewright::RT {
 
 // 与tinybvh::bvhvec4内存布局一致（16字节对齐、4个float）；在rt_bvh.cpp中有static_assert校验。
 // 这样公开头文件无需包含TinyBVH，避免非SIMD编译单元触发其指令集告警。
@@ -19,15 +20,22 @@ struct alignas(16) RTVec4 {
     constexpr RTVec4(float px, float py, float pz, float pw) : x(px), y(py), z(pz), w(pw) {}
 };
 
+// 三角形角点的 UV 坐标（8 字节，匹配 std430 中 vec2 数组的步长）。
+struct alignas(8) RTVec2 {
+    float x = 0.0f, y = 0.0f;
+    RTVec2() = default;
+    constexpr RTVec2(float px, float py) : x(px), y(py) {}
+};
 
-// 光追材质表条目：16字节对齐，字段按16字节分组，便于后续直接打包进SSBO。
+// 光追材质表条目：16字节对齐，字段按16字节分组，直接打包进 SSBO（48 字节）。
 struct alignas(16) RTMaterial {
     vec3 diffuse{0.8f};
     float opacity = 1.0f;
     vec3 specular{0.0f};
     float shininess = 1.0f;
     vec3 emission{0.0f};
-    float padding = 0.0f;
+    // 漫反射贴图在纹理数组中的层索引（1 基，0 表示无贴图，保留层 0 为白色兜底）
+    uint32_t diffuseTexture = 0;
 };
 
 struct RTBounds {
@@ -36,13 +44,23 @@ struct RTBounds {
     bool valid = false;
 };
 
+// 每个模型（实例）在全局三角形表中的一段连续区间与自身世界包围盒，供 TLAS 构建使用。
+struct RTSceneInstance {
+    size_t firstTriangle = 0;
+    size_t triangleCount = 0;
+    RTBounds bounds;
+};
+
 struct StaticSceneStats {
     size_t modelCount = 0;      // 贡献了有效三角形的模型数
+    size_t instanceCount = 0;   // TLAS 实例数（与 modelCount 一致，保留字段便于统计）
     size_t meshCount = 0;       // 贡献了有效三角形的网格数
     size_t sourceTriangles = 0; // 输入索引中的三角形总数（含被跳过的）
     size_t triangleCount = 0;   // 最终有效世界空间三角形数
     size_t skippedTriangles = 0;// 越界索引、非有限值或退化三角形
     size_t materialCount = 0;   // 含索引0的默认材质
+    size_t texturedMaterialCount = 0; // 带漫反射贴图的材质数
+    size_t textureCount = 0;    // 去重后的漫反射纹理数
     double buildMs = 0.0;
 };
 
@@ -54,27 +72,37 @@ public:
 
     // 从已完成加载的模型重建快照：使用LOD0基础网格，按模型当前模型矩阵变换到世界空间。
     // 不触碰OpenGL，可在工作线程或主线程调用；调用期间模型数据必须保持只读。
-    void Build(const std::vector<::CubeDemo::Model*>& models);
+    void Build(const std::vector<::Cubewright::Model*>& models);
     void Clear();
 
     bool IsEmpty() const { return m_triangleMaterialIndices.empty(); }
     size_t TriangleCount() const { return m_triangleMaterialIndices.size(); }
     size_t MaterialCount() const { return m_materials.size(); }
+    size_t TextureCount() const { return m_textures.size(); }
 
     // TinyBVH输入布局：每个三角形3个RTVec4，xyz为世界坐标，w恒为0。
     const std::vector<RTVec4>& GetTriangleVertices() const { return m_triangleVertices; }
     // 每个三角形对应的场景级材质索引；0保留给默认材质。
     const std::vector<uint32_t>& GetTriangleMaterialIndices() const { return m_triangleMaterialIndices; }
+    // 每个三角形 3 个角点的 UV（顺序与三角形列表一致：uv0, uv1, uv2）。
+    const std::vector<RTVec2>& GetTriangleUVs() const { return m_triangleUVs; }
+    // 去重后的漫反射纹理表（仅保持 shared_ptr 存活，GL 上传由主线程完成）。
+    const std::vector<TexturePtr>& GetTextures() const { return m_textures; }
     const std::vector<RTMaterial>& GetMaterials() const { return m_materials; }
+    // 每个有三角形的模型对应一个实例区间（世界空间三角形区间 + 包围盒），按模型收集顺序排列。
+    const std::vector<RTSceneInstance>& GetInstances() const { return m_instances; }
     const RTBounds& GetBounds() const { return m_bounds; }
     const StaticSceneStats& GetStats() const { return m_stats; }
 
 private:
     std::vector<RTVec4> m_triangleVertices;
     std::vector<uint32_t> m_triangleMaterialIndices;
+    std::vector<RTVec2> m_triangleUVs;
+    std::vector<RTSceneInstance> m_instances;
+    std::vector<TexturePtr> m_textures;
     std::vector<RTMaterial> m_materials;
     RTBounds m_bounds;
     StaticSceneStats m_stats;
 };
 
-} // namespace CubeDemo::RT
+} // namespace Cubewright::RT

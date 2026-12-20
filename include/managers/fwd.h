@@ -1,7 +1,7 @@
 // include/managers/fwd.h
 #pragma once
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 // 向前声明
     // 模型管理器
@@ -9,7 +9,7 @@ namespace CubeDemo::Managers {
     class LightMng; class SceneMng;
 }
 
-using ModelMng = CubeDemo::Managers::ModelMng;
-using SceneMng = CubeDemo::Managers::SceneMng;
-using LightMng = CubeDemo::Managers::LightMng;
-using uiMng = CubeDemo::Managers::uiMng;
+using ModelMng = Cubewright::Managers::ModelMng;
+using SceneMng = Cubewright::Managers::SceneMng;
+using LightMng = Cubewright::Managers::LightMng;
+using uiMng = Cubewright::Managers::uiMng;

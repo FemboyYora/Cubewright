@@ -2,7 +2,7 @@
 #pragma once
 #include "resources/mesh.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // LOD配置：每个模型可单独覆盖（见models.json的lod字段）
 struct LODConfig {
@@ -41,4 +41,4 @@ public:
     static void Report(unsigned int infoLevel);
 };
 
-} // namespace CubeDemo
+} // namespace Cubewright

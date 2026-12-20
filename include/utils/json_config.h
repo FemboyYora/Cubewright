@@ -2,7 +2,7 @@
 #pragma once
 #include "utils/defines.h"
 
-namespace CubeDemo::Utils {
+namespace Cubewright::Utils {
 using StringArray = std::vector<string>;
 
 struct FontConfig {
@@ -46,4 +46,4 @@ public:
         std::vector<ModelConfig>& model_config_array
     );
 };
-}   // namespace CubeDemo::Utils
+}   // namespace Cubewright::Utils

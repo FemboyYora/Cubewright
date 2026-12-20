@@ -1,7 +1,7 @@
 #pragma once
 
 namespace std {
-using TLS = CubeDemo::Texture::LoadState;
+using TLS = Cubewright::Texture::LoadState;
 
 template<>
 struct formatter<TLS> : formatter<string_view> {

@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "prefabs/geometry.h"
 
-namespace CubeDemo::Prefabs {
+namespace Cubewright::Prefabs {
 
 static Vertex MakeVertex(vec3 pos, vec3 normal, vec2 uv) {
     Vertex v;
@@ -101,4 +101,4 @@ PrimitiveData MakePrimitive(PrimitiveKind kind, vec3 emitColor) {
     return d;
 }
 
-} // namespace CubeDemo::Prefabs
+} // namespace Cubewright::Prefabs

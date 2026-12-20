@@ -1,7 +1,7 @@
 // include/core/window.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class WINDOW {
 public:

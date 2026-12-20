@@ -1,7 +1,7 @@
 // src/utils/json_config.cpp
 #include "pch.h"
 
-namespace CubeDemo::Utils {
+namespace Cubewright::Utils {
 
 json JsonConfig::GetFileData(const string& config_path) {
     std::ifstream file(config_path);
@@ -134,4 +134,4 @@ std::vector<ModelConfig> JsonConfig::LoadModelConfig(const string& config_path) 
     }
     return model_configs;
 }
-}   // namespace CubeDemo::Utils
+}   // namespace Cubewright::Utils

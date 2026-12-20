@@ -3,7 +3,7 @@
 #include "resources/texture.h"
 #include "threads/task_queue.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 Texture::Texture()
     : ID(0),
@@ -46,4 +46,4 @@ void Texture::MarkValid(bool valid) {
     if (!valid) State.store(LoadState::Failed);
 }
 
-}   // namespace CubeDemo
+}   // namespace Cubewright

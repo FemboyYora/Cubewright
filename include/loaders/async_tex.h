@@ -3,7 +3,7 @@
 #include "loaders/fwd.h"
 #include "resources/texture.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 using TexPtrArray = std::vector<TexturePtr>;
 // 乱七八糟的别名

@@ -1,7 +1,7 @@
 // include/core/camera.h
 #pragma once
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Camera {
 public:

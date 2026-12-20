@@ -3,12 +3,12 @@
 #include "main/init_inc.h"
 #include "main/global_variables.h"
 #include "core/settings.h"
+#include "graphics/rt_render.h"
+#include "graphics/rt_path_tracer.h"
+#include "graphics/rt_backend.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
-// 自动加载测试场景标志与场景名（仅-testload调试参数置位）
-bool DEBUG_TEST_LOAD = false;
-string DEBUG_TEST_SCENE = "Flat-Grassland";
 
 // Init函数
 GLFWwindow* Init(int argc, char* argv[]) {
@@ -57,8 +57,6 @@ void parsing_arguments(int argc, char* argv[]) {
         if(arg == "-debug1") DEBUG_INFO_LV = 1; // 调试信息详细等级:1
         if(arg == "-debug2") DEBUG_INFO_LV = 2; // 调试信息详细等级:2
         if(arg == "-nolod") DEBUG_LOD_ENABLED = false; // 关闭LOD（性能对比用）
-        if(arg == "-testload") { DEBUG_TEST_LOAD = true; DEBUG_TEST_SCENE = "Flat-Grassland"; }
-        if(arg.rfind("-testload=", 0) == 0) { DEBUG_TEST_LOAD = true; DEBUG_TEST_SCENE = arg.substr(10); }
     }
 }
 // 程序核心初始化(如GLFW,GLAD,ThreadModules,etc.)
@@ -68,7 +66,7 @@ void init_program_core() {
     unsigned int cores = std::thread::hardware_concurrency();
     if (cores == 0) cores = 2;
     const unsigned int MAX_THREADS = DEBUG_SYNC_MODE ? 1 : cores;
-    CubeDemo::Loaders::Resource::Init(MAX_THREADS);
+    Cubewright::Loaders::Resource::Init(MAX_THREADS);
 
 /* ----------OpenGL检查------------ */
     if (!glfwInit()) {
@@ -101,4 +99,4 @@ void init_camera() {
     }
     Camera::SaveCamera(camera);
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

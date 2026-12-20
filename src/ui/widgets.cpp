@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "ui/widgets.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 bool WrappedButton(const char* label, const ImVec2& size_arg) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
@@ -68,4 +68,4 @@ bool WrappedButton(const char* label, const ImVec2& size_arg) {
     return pressed;
 }
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

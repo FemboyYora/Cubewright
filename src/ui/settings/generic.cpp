@@ -5,7 +5,7 @@
 #include "managers/ui.h"
 #include "core/settings.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 当前选中的语言索引（由Lang::Current()推断）
 static int s_SelectedLanguage = 0;
@@ -59,4 +59,4 @@ void GenericSettings::Render() {
         UIMng::SetTheme(selectedTheme); // 即时生效；落盘由"应用设置"统一处理
     }
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

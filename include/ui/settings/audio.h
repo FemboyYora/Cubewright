@@ -1,10 +1,10 @@
 // include/ui/settings/audio.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class SettingPanel;
 class AudioSettings {
     friend class SettingPanel;
     static void Render();
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

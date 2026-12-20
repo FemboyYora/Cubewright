@@ -1,7 +1,7 @@
 // include/loaders/progress_tracker.h
 #pragma once
 
-namespace CubeDemo::Loaders {
+namespace Cubewright::Loaders {
 
 class ProgressTracker {
 public:
@@ -48,4 +48,4 @@ private:
     mutable std::mutex m_Mutex;
     std::function<void(float)> m_ProgressCB;
 };
-}   // namespace CubeDemo::Loaders
+}   // namespace Cubewright::Loaders

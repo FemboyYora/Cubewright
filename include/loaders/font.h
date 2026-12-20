@@ -1,10 +1,10 @@
 // include/loaders/font.h
 #pragma once
 #include "loaders/fwd.h"
-using FL = CubeDemo::Loaders::Font;
+using FL = Cubewright::Loaders::Font;
 using IFGRB = ImFontGlyphRangesBuilder;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 class Loaders::Font {
 public:

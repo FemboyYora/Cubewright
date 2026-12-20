@@ -8,11 +8,11 @@
 
 namespace fs = std::filesystem;
 
-namespace CubeDemo {
+namespace Cubewright {
     extern bool RAY_TRACING_ENABLED, RT_DEBUG;
 }
 
-namespace CubeDemo::Managers {
+namespace Cubewright::Managers {
 
 void SceneMng::Init(const string& sceneDir) {
     m_sceneDir = sceneDir;
@@ -121,4 +121,4 @@ SceneMng::~SceneMng() {
     }
     m_scenes.clear(); // 清空场景列表
 }
-} // namespace CubeDemo::Managers
+} // namespace Cubewright::Managers

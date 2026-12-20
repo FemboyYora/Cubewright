@@ -8,7 +8,7 @@
 
 using TID = std::thread::id;
 
-namespace CubeDemo {
+namespace Cubewright {
 class Diagnostic {
 public:
     // 线程状态枚举

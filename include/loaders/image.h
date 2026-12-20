@@ -3,9 +3,9 @@
 #include "loaders/texture.h"
 #include "loaders/resource.h"
 
-using IL = CubeDemo::Loaders::Image;
+using IL = Cubewright::Loaders::Image;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 // 图像数据结构体
 class Loaders::Image {

@@ -4,9 +4,9 @@
 #include "core/monitor.h"
 #include "graphics/renderer.h"
 
-using MONITOR = CubeDemo::System::MONITOR;
+using MONITOR = Cubewright::System::MONITOR;
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 // 渲染调试面板
 void DebugPanel::Render(Camera* camera) {
    const ImGuiWindowFlags window_flags = 

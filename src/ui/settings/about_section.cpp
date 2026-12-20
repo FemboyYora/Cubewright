@@ -3,9 +3,9 @@
 #include "ui/settings/about_section.h"
 #include "loaders/image.h"
 
-namespace CubeDemo { extern const char* APPLICATION_VERSION; }
+namespace Cubewright { extern const char* APPLICATION_VERSION; }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 关于页Logo：把应用图标PNG上传为GL纹理，静态缓存，只加载一次
 static ImTextureID GetLogoTex() {
@@ -37,7 +37,7 @@ void AboutSection::Render() {
     }
     
     // 版本号来自APPLICATION_VERSION，文本模板来自语言文件
-    const string versionText = LF("settings.about.version", CubeDemo::APPLICATION_VERSION);
+    const string versionText = LF("settings.about.version", Cubewright::APPLICATION_VERSION);
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(versionText.c_str()).x) * 0.5f);
     ImGui::Text("%s", versionText.c_str());
     

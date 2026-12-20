@@ -1,7 +1,7 @@
 // src/threads/diagnostic.cpp
 #include "pch.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 // 单例访问
 Diagnostic& Diagnostic::Get() {
     static Diagnostic instance;

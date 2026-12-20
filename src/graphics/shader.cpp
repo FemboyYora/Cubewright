@@ -8,7 +8,7 @@
 using ifs = std::ifstream;
 namespace fs = std::filesystem;
 
-namespace CubeDemo {
+namespace Cubewright {
 
 namespace {
     // GLSL标准没有#include，这里在CPU侧做一个轻量预处理器。
@@ -264,4 +264,4 @@ void Shader::SetInt(const string& name, int value) const {
 void Shader::SetBool(const string& name, bool value) {
     glUniform1i(glGetUniformLocation(m_ID, name.c_str()), static_cast<int>(value));
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

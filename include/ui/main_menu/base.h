@@ -2,7 +2,7 @@
 #pragma once
 #include "scenes/base.h"
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 class MainMenuBase {
 protected:
@@ -28,4 +28,4 @@ protected:
     static constexpr float WINDOW_SPACING = 30.0f;
 };
 }
-using MainMenuBase = CubeDemo::UI::MainMenu::MainMenuBase;
+using MainMenuBase = Cubewright::UI::MainMenu::MainMenuBase;

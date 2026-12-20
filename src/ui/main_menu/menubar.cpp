@@ -5,7 +5,7 @@
 #include "ui/settings/window.h"
 #include "utils/font_defines.h"
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 void Menubar::Render() {
 
@@ -45,4 +45,4 @@ void Menubar::Render() {
     }
     ImGui::PopStyleVar(2);
 }
-}   // namespace CubeDemo::UI::MainMenu
+}   // namespace Cubewright::UI::MainMenu

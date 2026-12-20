@@ -3,7 +3,7 @@
 #include <ctime>
 #include "utils/time.h"
 
-namespace CubeDemo::Utils::Time {
+namespace Cubewright::Utils::Time {
 
 // 获取当前时间对应的问候语
 string get_time_greeting() {
@@ -24,4 +24,4 @@ string get_time_greeting() {
         return L("greeting.late");
     }
 }
-} // namespace CubeDemo::Utils::Time
+} // namespace Cubewright::Utils::Time

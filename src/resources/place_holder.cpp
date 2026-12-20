@@ -2,7 +2,7 @@
 #include "pch.h"
 #include "resources/place_holder.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 namespace {
     // 生成棋盘纹理数据
@@ -71,4 +71,4 @@ TexturePtr PlaceHolder::Create(const string& path, const string& type) {
     s_TexturePool[path] = placeholder;
     return placeholder;
 }
-} // namespace CubeDemo
+} // namespace Cubewright

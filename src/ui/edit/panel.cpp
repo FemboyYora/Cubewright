@@ -10,13 +10,13 @@
 #include "ui/edit/picking.h"
 
 // 外部变量声明
-namespace CubeDemo {
+namespace Cubewright {
     extern std::vector<Model*> MODEL_POINTERS;
     extern SceneMng* SCENE_MNG;
     extern ModelMng* MODEL_MNG;
 }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 鼠标拾取后要跳转到的标签页：-1=无0=场景管理1=模型列表2=预制体列表
 static int s_JumpTab = -1;
@@ -183,4 +183,4 @@ void EditPanel::CtrlPanel(Camera* camera) {
     }
     ImGui::End();  // 结束窗口
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

@@ -6,7 +6,7 @@
 using Task = std::function<void()>;
 using TID = std::thread::id;
 
-namespace CubeDemo {
+namespace Cubewright {
 class TaskQueue {
 public:
     // 记录运行状态（全局生命周期，主线程队列与IO队列共用同一标志）
@@ -43,7 +43,7 @@ private:
     steady_clock::time_point lastEnqueueTime_;
 };
 
-}   // namespace CubeDemo
+}   // namespace Cubewright
 
 // 模板具体实现
 #include "threads/task_queue.inl"

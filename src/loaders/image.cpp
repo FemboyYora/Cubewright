@@ -6,7 +6,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 
 ImagePtr IL::Load(const string& path) {
 
@@ -87,4 +87,4 @@ ImagePtr IL::LoadWindowIcon(const string& path) {
     data->channels = 4;
     return data;
 }
-}   // namespace CubeDemo
+}   // namespace Cubewright

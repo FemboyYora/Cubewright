@@ -2,7 +2,7 @@
 #pragma once
 #include "main/rendering.h"
 
-namespace CubeDemo {
+namespace Cubewright {
     class Camera;
     // 程序清理
     void Cleanup(GLFWwindow* window, Camera* camera);

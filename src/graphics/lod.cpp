@@ -6,7 +6,7 @@
 #include <limits>
 #include <tuple>
 
-namespace CubeDemo {
+namespace Cubewright {
 namespace {
 
 /* ----------------QEM内部数据结构---------------- */
@@ -422,4 +422,4 @@ void LODStats::Report(unsigned int infoLevel) {
               << "%" << std::dec << std::endl;
 }
 
-} // namespace CubeDemo
+} // namespace Cubewright

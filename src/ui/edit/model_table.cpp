@@ -12,12 +12,12 @@
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
 
-namespace CubeDemo {
-    extern std::vector<::CubeDemo::Model*> MODEL_POINTERS;
+namespace Cubewright {
+    extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
     extern Managers::SceneMng* SCENE_MNG;
 }
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 constexpr float CARD_SPACING_X = 8.0f;   // 卡片所在单元格的左右内边距
 constexpr float CARD_SPACING_Y = 16.0f;  // 卡片所在单元格的上下内边距
 
@@ -564,4 +564,4 @@ void CMTP::Cleanup() {
         s_FBO_Inited = false;
     }
 }
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

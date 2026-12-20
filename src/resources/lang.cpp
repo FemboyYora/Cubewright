@@ -3,7 +3,7 @@
 #include "resources/lang.h"
 #include <filesystem>
 
-namespace CubeDemo {
+namespace Cubewright {
 
 string Lang::s_Current = "zh_cn";
 std::unordered_map<string, string> Lang::s_Strings;
@@ -139,4 +139,4 @@ const string& Lang::Get(const string& key) {
     return key;
 }
 
-} // namespace CubeDemo
+} // namespace Cubewright

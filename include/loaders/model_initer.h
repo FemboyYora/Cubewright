@@ -2,13 +2,16 @@
 #pragma once
 #include "utils/json_config.h"
 
-namespace CubeDemo {
+namespace Cubewright {
 class Model;
 }
 
-namespace CubeDemo::Loaders {
+namespace Cubewright::Loaders {
 class Model;
-using ML = ::CubeDemo::Loaders::Model;
+using ML = ::Cubewright::Loaders::Model;
+
+// 光追几何 + BVH 后台构建任务（定义于 model_initer.cpp，可在 IO 线程完成纯 CPU 工作）
+struct ModelRTBuildJob;
 
 class ModelIniter {
 public:
@@ -25,6 +28,9 @@ public:
     static float GetLoadProgress();
     // 置位全局取消标志（退出/强制中止在途IO任务时调用）
     static void CancelAll() { s_CancelFlag.store(true); }
+    // 清理/中止前调用：等待在途的光追 BVH 后台构建结束并丢弃结果，
+    // 避免模型被释放后 IO 线程仍在读取其几何数据。
+    static void WaitPendingRT();
     // 按需加载单个预制体模型（放置自定义模型预制体时调用）
     static void LoadPrefabModel(const string& objPath, const Utils::ModelConfig& config);
 
@@ -33,7 +39,7 @@ private:
     // 这样即使超时后s_Tasks.clear()，仍在飞行的回调也持有shared_ptr，
     // 对象不会被提前销毁 —— 消除悬空指针；最后一个持有者统一释放资源 —— 消除泄漏。
     struct LoadGuard {
-        ::CubeDemo::Model* model = nullptr;   // 成功时转移给全局MODEL_POINTERS
+        ::Cubewright::Model* model = nullptr;   // 成功时转移给全局MODEL_POINTERS
         ML* loader = nullptr;                 // 始终由guard析构释放
         std::atomic<bool> done{false};
         std::atomic<bool> failed{false};
@@ -59,17 +65,28 @@ private:
     static void WaitForAll(std::vector<ModelLoadTask>& tasks, const timepoint_steady& start_time);
     static void CollectResults(std::vector<ModelLoadTask>& tasks);
     static void CheckForTimeout(const timepoint_steady& start_time);
-    static void ValidateModelData(::CubeDemo::Model* model);
+    static void ValidateModelData(::Cubewright::Model* model);
     static void LoadSingleModel(const string& model_path, const Utils::ModelConfig& config);
     // 旧的单模型加载接口（保留兼容）
     static void LoadModelData(std::atomic<bool>& model_loaded, ML* model_loader, bool async_mode);
     static void WaitForModelLoad(std::atomic<bool>& model_loaded);
 
+    // 光追阶段：模型全部收集后投递 IO 线程整理几何 + 构建 TinyBVH；主线程轮询并上传 SSBO
+    static void StartRayTracingBuild();
+    static bool PollRayTracingBuild();
+
     inline static std::vector<ModelLoadTask> s_Tasks;
     inline static size_t s_CompletedTasks = 0;
     inline static timepoint_steady s_LoadStart{};
     inline static bool s_LoadBegun = false;
-};
-}   // namespace CubeDemo
+    inline static bool s_ModelsCollected = false;
 
-using MIL = CubeDemo::Loaders::ModelIniter;
+    // 光追异步阶段状态：0=未开始，1=IO线程构建中，2=主线程已接管并上传完成
+    inline static int s_RTStage = 0;
+    inline static std::shared_ptr<ModelRTBuildJob> s_RTJob;
+    inline static timepoint_steady s_ModelsDoneTime{};
+    inline static timepoint_steady s_RTDoneTime{};
+};
+}   // namespace Cubewright
+
+using MIL = Cubewright::Loaders::ModelIniter;

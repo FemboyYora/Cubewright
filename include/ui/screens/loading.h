@@ -1,7 +1,7 @@
 // include/ui/screens/loading.h
 #pragma once
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 class LoadingScreen {
 public:
     inline static bool s_Inited = false;
@@ -37,4 +37,4 @@ public:
     // 兼容旧调用
     static void Render(bool async_mode);
 };
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

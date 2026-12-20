@@ -11,7 +11,7 @@
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
 // 单个菜单大按钮：渐变卡片+左侧图标+文字，悬停高亮，主题感知
 static bool DrawMenuButton(const char* id, const char* icon, const char* label, ImVec2 size, ImU32 accent) {
@@ -165,4 +165,4 @@ void PausePanel::DrawFooter() {
     ImGui::TextColored(Theme::TextFaint(), "%s", copyright);
 }
 
-} // namespace CubeDemo::UI
+} // namespace Cubewright::UI

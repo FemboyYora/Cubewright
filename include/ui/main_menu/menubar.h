@@ -2,9 +2,9 @@
 #pragma once
 #include "ui/main_menu/base.h"
 
-namespace CubeDemo::UI::MainMenu {
+namespace Cubewright::UI::MainMenu {
 
 class Menubar : public MainMenuBase {
 public: static void Render();
 };
-}   // namespace CubeDemo::UI
+}   // namespace Cubewright::UI

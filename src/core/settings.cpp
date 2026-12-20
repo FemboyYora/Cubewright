@@ -1,8 +1,13 @@
 // src/core/settings.cpp
 #include "pch.h"
 #include "core/settings.h"
+#include "graphics/rt_backend.h"
+#include "graphics/rt_path_tracer.h"
 
-namespace CubeDemo {
+namespace Cubewright {
+    extern bool RT_DEBUG;
+    extern bool RT_PATH_TRACING;
+    extern bool RT_HYBRID;
 
 namespace {
 // 分辨率选项（与UI下拉顺序一致）
@@ -32,6 +37,7 @@ AppSettings MakeDefaultSettings() {
     d.mouseSensitivity = 0.1f; // 与Camera构造默认值一致
     d.invertMouseY = false;
     d.theme = 0;               // 默认深色
+    d.renderPipeline = 0;      // 默认光栅化
     d.language = "zh_cn";      // 默认简体中文
     for (int i = 0; i < ACTION_COUNT; ++i) d.keys[i] = DEFAULT_KEYS[i];
     return d;
@@ -72,12 +78,14 @@ bool Settings::Load() {
         if (j.contains("mouseSensitivity")) d.mouseSensitivity = j["mouseSensitivity"].get<float>();
         if (j.contains("invertMouseY"))   d.invertMouseY   = j["invertMouseY"].get<bool>();
         if (j.contains("theme"))          d.theme          = j["theme"].get<int>();
+        if (j.contains("renderPipeline")) d.renderPipeline = j["renderPipeline"].get<int>();
         if (j.contains("language"))       d.language       = j["language"].get<string>();
 
         // 范围收敛，防止损坏配置导致异常行为
         d.resolution = std::clamp(d.resolution, 0, RESOLUTION_COUNT - 1);
         d.hudSize = std::clamp(d.hudSize, 1, 4);
         d.theme = std::clamp(d.theme, 0, 2);
+        d.renderPipeline = std::clamp(d.renderPipeline, 0, 2);
 
         if (j.contains("keys") && j["keys"].is_array()) {
             const auto& ka = j["keys"];
@@ -105,6 +113,7 @@ bool Settings::Save() {
     j["mouseSensitivity"] = d.mouseSensitivity;
     j["invertMouseY"]     = d.invertMouseY;
     j["theme"]            = d.theme;
+    j["renderPipeline"]   = d.renderPipeline;
     j["language"]         = d.language;
     json keys = json::array();
     for (int i = 0; i < ACTION_COUNT; ++i) keys.push_back(d.keys[i]);
@@ -146,6 +155,36 @@ void Settings::ApplyLoading() {
     DEBUG_SYNC_MODE = !Data().asyncLoading;
 }
 
+int Settings::ApplyRenderPipeline() {
+    AppSettings& d = Data();
+    int pipeline = std::clamp(d.renderPipeline, 0, 2);
+
+    // 无 RTX 时强制回退到光栅化：避免把"路径追踪"配置带到没有硬件光追的机器上。
+    if (pipeline != 0 && !RT::PTBackends::OptiX().Initialize()) {
+        pipeline = 0;
+    }
+    d.renderPipeline = pipeline; // 回退后写回，保证下次保存的是安全值
+
+    RT_DEBUG = false;
+    RT_PATH_TRACING = false;
+    RT_HYBRID = false;
+    switch (pipeline) {
+        case 1: // 光线追踪（单次 RT + 光栅化混合）
+            RT_HYBRID = true;
+            RT::PTBackends::SetCurrent(&RT::PTBackends::OptiX());
+            break;
+        case 2: // 路径追踪
+            RT_PATH_TRACING = true;
+            RT::PTBackends::SetCurrent(&RT::PTBackends::OptiX());
+            RT::PathTracer::RequestReset();
+            break;
+        default: // 0 光栅化
+            RT::PTBackends::SetCurrent(&RT::PTBackends::GL());
+            break;
+    }
+    return pipeline;
+}
+
 void Settings::ApplyControl(Camera* camera) {
     if (!camera) camera = Camera::GetCamera();
     if (camera) camera->attribute.mouseSensvty = Data().mouseSensitivity;
@@ -155,6 +194,7 @@ void Settings::ApplyAll(Camera* camera) {
     ApplyVideo();
     ApplyControl(camera);
     ApplyLoading();
+    ApplyRenderPipeline();
 }
 
 void Settings::ResetAndApply(Camera* camera) {
@@ -265,4 +305,4 @@ int Settings::ResolutionHeight(int index) {
     return RESOLUTIONS[index][1];
 }
 
-} // namespace CubeDemo
+} // namespace Cubewright

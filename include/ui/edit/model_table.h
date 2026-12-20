@@ -2,9 +2,9 @@
 #pragma once
 #include "resources/fwd.h"
 
-namespace CubeDemo::UI {
+namespace Cubewright::UI {
 
-// 模型列表面板类(CMTP = CubeDemo::UI::ModelTablePanel)
+// 模型列表面板类(CMTP = Cubewright::UI::ModelTablePanel)
 class ModelTablePanel {
 public:
     // 核心渲染函数-面板入口点
@@ -49,5 +49,5 @@ private:
     static void InitFramebuffer();
 };
 
-} // namespace CubeDemo::UI
-using CMTP = CubeDemo::UI::ModelTablePanel;
+} // namespace Cubewright::UI
+using CMTP = Cubewright::UI::ModelTablePanel;
