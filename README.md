@@ -22,17 +22,7 @@
 
 ## 📸画面预览
 
-  <img src="docs/images/preview_1_1.png" alt="超平坦—白天1（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_1_2.png" alt="超平坦—白天2（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_2_1.png" alt="超平坦—夜晚1（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_2_2.png" alt="超平坦—夜晚2（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_2_3.png" alt="超平坦—夜晚3（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_2_4.png" alt="超平坦—夜晚3（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_3.png" alt="森林—夜晚（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_4.png" alt="Cornell Box（路径追踪）" style="height: 80px;">
-  <img src="docs/images/preview_5.png" alt="主界面" style="height: 80px;">
-  <img src="docs/images/preview_6.png" alt="浅色主题风格" style="height: 80px;">
-  <img src="docs/images/preview_7.png" alt="预设库面板与编辑面板" style="height: 80px;">
+  <img src="docs/images/preview_1_1.png" alt="超平坦—白天1（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_1_2.png" alt="超平坦—白天2（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_2_1.png" alt="超平坦—夜晚1（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_2_2.png" alt="超平坦—夜晚2（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_2_3.png" alt="超平坦—夜晚3（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_2_4.png" alt="超平坦—夜晚3（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_3.png" alt="森林—夜晚（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_4.png" alt="Cornell Box（路径追踪）" style="height: 80px;"> <img src="docs/images/preview_5.png" alt="主界面" style="height: 80px;"> <img src="docs/images/preview_6.png" alt="浅色主题风格" style="height: 80px;"> <img src="docs/images/preview_7.png" alt="预设库面板与编辑面板" style="height: 80px;">
 
 ## 🚀快速开始
 

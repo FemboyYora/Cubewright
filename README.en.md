@@ -22,17 +22,7 @@ Author: **FemboyYora** · Repository: [github.com/FemboyYora/Cubewright](https:/
 
 ## 📸 Gallery
 
-  <img src="docs/images/preview_1_1.png" alt="Flat-Grassland — Daytime 1 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_1_2.png" alt="Flat-Grassland — Daytime 2 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_2_1.png" alt="Flat-Grassland — Night 1 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_2_2.png" alt="Flat-Grassland — Night 2 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_2_3.png" alt="Flat-Grassland — Night 3 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_2_4.png" alt="Flat-Grassland — Night 4 (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_3.png" alt="Forest — Night (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_4.png" alt="Cornell Box (Path Tracing)" style="height: 80px;">
-  <img src="docs/images/preview_5.png" alt="Main Menu" style="height: 80px;">
-  <img src="docs/images/preview_6.png" alt="Light Theme Style" style="height: 80px;">
-  <img src="docs/images/preview_7.png" alt="Preset Library and Edit Panel" style="height: 80px;">
+  <img src="docs/images/preview_1_1.png" alt="Flat-Grassland — Daytime 1 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_1_2.png" alt="Flat-Grassland — Daytime 2 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_2_1.png" alt="Flat-Grassland — Night 1 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_2_2.png" alt="Flat-Grassland — Night 2 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_2_3.png" alt="Flat-Grassland — Night 3 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_2_4.png" alt="Flat-Grassland — Night 4 (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_3.png" alt="Forest — Night (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_4.png" alt="Cornell Box (Path Tracing)" style="height: 80px;"> <img src="docs/images/preview_5.png" alt="Main Menu" style="height: 80px;"> <img src="docs/images/preview_6.png" alt="Light Theme Style" style="height: 80px;"> <img src="docs/images/preview_7.png" alt="Preset Library and Edit Panel" style="height: 80px;">
 
 
 ## 🚀 Getting Started
