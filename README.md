@@ -14,7 +14,7 @@
 [![Version](https://img.shields.io/badge/Version-1.2.0%20Beta-f97316?style=flat-square)](#更新日志)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
-作者：**FemboyYora（男娘沫兮花落喵）**·仓库：[github.com/FemboyYora/Cubewright](https://github.com/FemboyYora/Cubewright)
+作者：**FemboyYora（男娘沫兮花落喵）** · 仓库：[github.com/FemboyYora/Cubewright](https://github.com/FemboyYora/Cubewright)
 
 </div>
 
