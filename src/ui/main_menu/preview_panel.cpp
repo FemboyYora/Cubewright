@@ -1,5 +1,6 @@
 // src/ui/main_menu/preview_panel.cpp
 #include "pch.h"
+#include "graphics/vk.h"
 #include "ui/widgets.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/preview_panel.h"
@@ -122,7 +123,7 @@ void PreviewPanel::Render() {
         ImGui::BeginChild("PreviewImageCol", ImVec2(imageColW, contentH), false,
             ImGuiWindowFlags_NoScrollbar);
         {
-            GLuint texID = scene.preview->ID.load();
+            const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
             ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
 
             // 预览图尺寸：受本栏宽高双重约束，居中显示

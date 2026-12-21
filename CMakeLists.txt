@@ -46,22 +46,14 @@ if(NOT EXISTS "${PDT_I_DIR}tinybvh/tiny_bvh.h")
     message(FATAL_ERROR "未找到 TinyBVH: ${PDT_I_DIR}tinybvh/tiny_bvh.h")
 endif()
 
-# 添加glad的源文件
-add_library(glad STATIC
-    "${PDT_I_DIR}glad/glad.c"
-)
-# 设置Glad包含目录
-target_include_directories(glad PUBLIC
-    ${PDT_I_DIR}
-)
-# 添加imgui的源文件
+# 添加imgui的源文件（Vulkan 后端）
 add_library(imgui STATIC
     "${PDT_I_DIR}imgui/imgui.cpp"
     "${PDT_I_DIR}imgui/imgui_draw.cpp"
     "${PDT_I_DIR}imgui/imgui_tables.cpp"
     "${PDT_I_DIR}imgui/imgui_widgets.cpp"
     "${PDT_I_DIR}imgui/backends/imgui_impl_glfw.cpp"
-    "${PDT_I_DIR}imgui/backends/imgui_impl_opengl3.cpp"
+    "${PDT_I_DIR}imgui/backends/imgui_impl_vulkan.cpp"
 )
 # 设置imgui包含目录
 target_include_directories(imgui PUBLIC
@@ -69,6 +61,7 @@ target_include_directories(imgui PUBLIC
     ${PDT_I_DIR}/imgui
     ${PDT_I_DIR}/imgui/backends
 )
+target_compile_definitions(imgui PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 
 # 添加子目录(用于添加项目目录的源文件)
 add_subdirectory(src)
@@ -84,6 +77,7 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 # 设置项目的include目录
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_SOURCE_DIR}/include   # 项目include目录
+    ${PDT_I_DIR}/NRD/Include      # NVIDIA NRD 降噪库头文件（PDT-C/include/NRD）
     ${PDT_I_DIR}                  # 第三方库目录
     ${PDT_I_DIR}/assimp           # assimp库目录
     ${PDT_I_DIR}/stb              # stb库目录
@@ -97,10 +91,13 @@ target_link_directories(${PROJECT_NAME} PRIVATE
 
 # 链接静态链接库
 target_link_libraries(${PROJECT_NAME} PRIVATE 
-    glad imgui glfw3 assimp.dll  # 项目依赖的基本静态库
+    imgui glfw3 assimp.dll       # 项目依赖的基本静态库
+    "${PDT_L_DIR}libNRD.a"       # NVIDIA NRD 降噪库（REBLUR/RELAX 内嵌 SPIR-V，PDT-C/lib）
+    "${PDT_I_DIR}../bin/vulkan-1.dll"  # Vulkan 运行时（PDT-C/bin）
     setupapi                     # 修复windows API链接问题
 )
 
 # 添加必要的宏定义
 target_compile_definitions(${PROJECT_NAME} PRIVATE
+    VK_USE_PLATFORM_WIN32_KHR
 )

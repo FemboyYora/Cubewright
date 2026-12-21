@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "resources/texture.h"
 #include "threads/task_queue.h"
+#include "graphics/vk.h"
 
 namespace Cubewright {
 
@@ -12,37 +13,28 @@ Texture::Texture()
       m_RetryCount(0) {}
 
 Texture::~Texture() {
-    // 在主线程释放OpenGL资源；工作线程析构时改为投递（非阻塞，避免死锁）
-    GLuint id = ID.exchange(0);
+    // 在主线程释放Vulkan纹理；工作线程析构时投递任务（先等待GPU空闲，避免销毁仍在使用的资源）
+    unsigned int id = ID.exchange(0);
     if (id == 0) return;
 
-    auto deleteGL = [id]() { glDeleteTextures(1, &id); };
+    // 不在析构时阻塞等待GPU：登记到后端延迟队列，下一帧帧首（上一帧围栏已等待）统一释放。
+    // 场景清理/退出路径会先WaitIdle再释放模型，登记的纹理由后端在后续BeginFrame/Shutdown清理。
+    auto destroyTex = [id]() { VK::DestroyTextureDeferred(id); };
     if (TaskQueue::IsMainThread()) {
-        deleteGL();
+        destroyTex();
     } else {
-        // 捕获id值而非this，避免悬空指针；删除延后到主线程帧执行
-        TaskQueue::AddTasks(deleteGL, false);
+        // 捕获id而非this，避免悬空指针
+        TaskQueue::AddTasks(destroyTex, false);
     }
 }
 
-void Texture::Bind(unsigned int slot = 0) const {
-    if(!TaskQueue::IsMainThread()) {
-        throw std::runtime_error("纹理绑定必须在主线程!");
-    }
-    
-    if(!m_Valid.load(std::memory_order_acquire)) {
-        glBindTexture(GL_TEXTURE_2D, 0);
-        return;
-    }
-    
-    GLuint current_id = ID.load(); // 原子加载
-    glActiveTexture(GL_TEXTURE0 + slot);
-    glBindTexture(GL_TEXTURE_2D, current_id);
+void Texture::Bind(unsigned int slot) const {
+    // Vulkan下纹理通过描述符集合绑定（VK::RecordModelDraw），此处保留空实现兼容旧调用
+    (void)slot;
 }
 
 void Texture::MarkValid(bool valid) {
     m_Valid.store(valid, std::memory_order_release);
-    // 状态同步
     if (!valid) State.store(LoadState::Failed);
 }
 

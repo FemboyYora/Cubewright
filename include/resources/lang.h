@@ -31,7 +31,7 @@ public:
     };
     static const std::vector<LanguageInfo>& Available();
 
-    // 格式化查询：把文本中的{0} {1} ...依次替换为参数
+    // 格式化查询：把文本中的{0}{1}...依次替换为参数
     template<typename... Args>
     static string Fmt(const string& key, Args&&... args) {
         string text = Get(key);

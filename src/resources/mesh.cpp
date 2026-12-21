@@ -2,85 +2,48 @@
 #include "resources/texture.h"
 #include "resources/place_holder.h"
 #include "graphics/lod.h"
+#include "graphics/vk.h"
 
 namespace Cubewright {
 
 // 外部变量声明
 extern bool DEBUG_SYNC_MODE;
 
-// OpenGL错误检查函数(注意，这是个普通函数，不是成员函数)
-void OpenGL_error_check(GLenum err, bool notice) {
-    notice = true; string error;
-
-    switch (err) {
-        case GL_INVALID_ENUM: error = "GL_INVALID_ENUM"; break;
-        case GL_INVALID_VALUE: error = "GL_INVALID_VALUE"; break;
-        case GL_INVALID_OPERATION: error = "GL_INVALID_OPERATION"; break;
-        case GL_INVALID_FRAMEBUFFER_OPERATION: error = "GL_INVALID_FRAMEBUFFER_OPERATION"; break;
-        case GL_OUT_OF_MEMORY: error = "GL_OUT_OF_MEMORY"; break;
-        default: error = "未知错误";
-    }
-
-    std::cerr << "[OpenGL错误] 在Mesh构造函数中: " << error << " (0x" << std::hex << err << ")" << std::dec << std::endl;
-}
-
-// 普通版本的构造函数（只保存CPU数据，不做任何GL调用）
-// 原因：异步加载时网格在IO工作线程构造，没有OpenGL上下文，若在此调用gl*会导致驱动崩溃（nvoglv64 SIGSEGV）。
-// GL资源改由主线程调用UploadGL()创建。
+// 普通版本的构造函数（只保存CPU数据，不做任何GPU调用）
+// 原因：异步加载时网格在IO工作线程构造，GPU资源改由主线程调用UploadGL()创建。
 Mesh::Mesh(
     const VertexArray& vertices, const UnsignedArray& indices,
     const TexPtrArray& textures, MaterialPtr material
 )   : m_textures(textures),
       m_indexCount(indices.size()),
-      m_Indices(indices),
       m_Material(material),
-      m_VAO(0), m_VBO(0), m_EBO(0)
+      m_VBO(0), m_EBO(0)
 {
+    m_Indices = indices;
     this->Vertices = vertices;
 }
 
-// 上传一份几何数据到GL，写出VAO/VBO/EBO。仅主线程调用。
+// 上传一份几何数据到Vulkan缓冲，写出VBO/EBO。仅主线程调用。
 static void UploadGeometry(
     const VertexArray& vertices, const UnsignedArray& indices,
-    unsigned& vao, unsigned& vbo, unsigned& ebo
+    unsigned& vbo, unsigned& ebo
 ) {
-    if (vao != 0 || vertices.empty() || indices.empty()) return;
-
-    glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    glGenBuffers(1, &ebo);
-    glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), &vertices[0], GL_STATIC_DRAW);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned), &indices[0], GL_STATIC_DRAW);
-
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, Normal));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, TexCoords));
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, Tangent));
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, emitColor));
-
-    glBindVertexArray(0);
+    if (vbo != 0 || ebo != 0 || vertices.empty() || indices.empty()) return;
+    vbo = VK::CreateVertexBuffer(vertices.data(), vertices.size() * sizeof(Vertex));
+    ebo = VK::CreateIndexBuffer(indices.data(), indices.size() * sizeof(unsigned));
+    if (vbo == 0 || ebo == 0) {
+        std::cerr << "[错误] 网格顶点/索引缓冲创建失败!" << std::endl;
+    }
 }
 
-// 在主线程创建并上传GL资源（含所有LOD层级）
+// 在主线程创建并上传GPU资源（含所有LOD层级）
 void Mesh::UploadGL() {
-    UploadGeometry(Vertices, m_Indices, m_VAO, m_VBO, m_EBO);
+    UploadGeometry(Vertices, m_Indices, m_VBO, m_EBO);
     for (auto& lod : m_LODs)
-        UploadGeometry(lod.Vertices, lod.Indices, lod.VAO, lod.VBO, lod.EBO);
-
-    GLenum err; static bool notice = false;
-    while (notice == false && (err = glGetError()) != GL_NO_ERROR) OpenGL_error_check(err, notice);
+        UploadGeometry(lod.Vertices, lod.Indices, lod.VBO, lod.EBO);
 }
 
-// CPU阶段生成简化网格（可在IO工作线程调用，无任何GL操作）
+// CPU阶段生成简化网格（可在IO工作线程调用，无任何GPU操作）
 void Mesh::BuildLODs(const std::vector<float>& ratios) {
     m_LODs.clear();
     if (Vertices.empty() || m_Indices.empty()) return;
@@ -116,9 +79,9 @@ size_t Mesh::LODIndexCount(int level) const {
 }
 
 // 提供一个默认的构造函数
-Mesh::Mesh() 
+Mesh::Mesh()
     : m_textures{}, m_Indices{},
-      m_indexCount(0), m_VAO(0), m_VBO(0), m_EBO(0) // 设置为空数据
+      m_indexCount(0), m_VBO(0), m_EBO(0)
 {}
 
 // 纹理更新
@@ -127,14 +90,12 @@ void Mesh::UpdateTextures(const TexPtrArray& newTextures) {
     m_textures = newTextures;
 }
 
-// 更新所有顶点的自发光颜色并刷新VBO（主线程调用）
+// 更新所有顶点的自发光颜色并刷新顶点缓冲（主线程调用）
 void Mesh::UpdateEmitColor(const vec3& color) {
     if (Vertices.empty()) return;
     for (auto& v : Vertices) v.emitColor = color;
     if (m_VBO != 0) {
-        glBindBuffer(GL_ARRAY_BUFFER, m_VBO);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, Vertices.size() * sizeof(Vertex), Vertices.data());
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        VK::UpdateBuffer(static_cast<VK::BufHandle>(m_VBO), Vertices.data(), Vertices.size() * sizeof(Vertex));
     }
 }
 
@@ -143,90 +104,66 @@ void Mesh::Draw(Shader* shader) const {
     Draw(shader, 0);
 }
 
-// 绘制指定LOD层级；纹理/材质共享，仅切换几何VAO/索引数
+// 绘制指定LOD层级；纹理/材质共享，仅切换几何缓冲/索引数
 void Mesh::Draw(Shader* shader, int lodLevel) const {
-
     // 选中该层级的几何
-    unsigned vao = m_VAO;
+    unsigned vbo = m_VBO;
+    unsigned ebo = m_EBO;
     unsigned indexCount = static_cast<unsigned>(m_indexCount);
     if (lodLevel > 0 && !m_LODs.empty()) {
         const size_t idx = static_cast<size_t>(lodLevel - 1);
         if (idx < m_LODs.size()) {
             const auto& lod = m_LODs[idx];
-            vao = lod.VAO;
+            vbo = lod.VBO;
+            ebo = lod.EBO;
             indexCount = static_cast<unsigned>(lod.indexCount);
         }
     }
 
-     // VAO惰性创建：Draw一定在主线程，可安全上传GL资源
-    if(vao == 0) {
+    // 缓冲惰性创建：Draw一定在主线程，可安全上传GPU资源
+    if (vbo == 0 || ebo == 0) {
         const_cast<Mesh*>(this)->UploadGL();
-        vao = (lodLevel > 0 && !m_LODs.empty() && static_cast<size_t>(lodLevel - 1) < m_LODs.size())
-            ? m_LODs[static_cast<size_t>(lodLevel - 1)].VAO : m_VAO;
-        if (vao == 0) {
-            std::cerr << "[错误] 无效的VAO!" << std::endl;
+        vbo = m_VBO;
+        ebo = m_EBO;
+        indexCount = static_cast<unsigned>(m_indexCount);
+        if (lodLevel > 0 && !m_LODs.empty()) {
+            const size_t idx = static_cast<size_t>(lodLevel - 1);
+            if (idx < m_LODs.size()) {
+                vbo = m_LODs[idx].VBO;
+                ebo = m_LODs[idx].EBO;
+                indexCount = static_cast<unsigned>(m_LODs[idx].indexCount);
+            }
+        }
+        if (vbo == 0 || ebo == 0) {
+            std::cerr << "[错误] 无效的网格缓冲!" << std::endl;
             return;
         }
-        if (lodLevel > 0 && !m_LODs.empty() && static_cast<size_t>(lodLevel - 1) < m_LODs.size())
-            indexCount = static_cast<unsigned>(m_LODs[static_cast<size_t>(lodLevel - 1)].indexCount);
-    }
-     // 在绑定纹理前启用混合
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); // 标准混合模式
-
-    // 计数器初始化
-    unsigned int
-        diffuse_count = 1,
-        specular_count = 1,
-        normal_count = 1,
-        ao_count = 1;
-
-     // 遍历所有纹理
-    for (size_t i = 0; i < m_textures.size(); ++i) {
-
-        glActiveTexture(GL_TEXTURE0 + i); // 激活对应纹理单元
-
-        const auto& tex = m_textures[i];
-        string type = tex->Type;
-        string uniform_name;
-
-        if(!m_textures[i] || !m_textures[i]->m_Valid.load()) {
-            std::cerr << "[警告] 跳过无效纹理: 索引" << i << std::endl;
-            continue;
-        }
-
-        /* 动态生成uniform名称
-            注意：名称后缀有数字,因此在glsl代码设置uniform时,一定要加上数字后缀
-            如：texture_diffuse1,texture_specular1.
-        */
-
-        if (type == "texture_diffuse") {
-            uniform_name = type + std::to_string(diffuse_count++);
-        } else if (type == "texture_specular") {
-            uniform_name = type + std::to_string(specular_count++);
-        } else if (type == "texture_normal") {
-            uniform_name = type + std::to_string(normal_count++);
-        } else if (type == "texture_ao") {
-            uniform_name = type + std::to_string(ao_count++);
-        } else {
-            uniform_name = type + "_unknown";
-        }
-
-        // 设置Shader参数并绑定纹理
-        shader->SetInt(uniform_name.c_str(), i);
-        tex->Bind(i);
     }
 
-    // 绘制网格
-    glBindVertexArray(vao);
-    glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
+    // 选择漫反射贴图（Vulkan着色器只需texture_diffuse1）
+    VK::TexHandle diffuse = 0;
+    for (const auto& tex : m_textures) {
+        if (!tex || !tex->m_Valid.load(std::memory_order_acquire)) continue;
+        if (tex->Type.rfind("texture_diffuse", 0) == 0) {
+            diffuse = static_cast<VK::TexHandle>(tex->ID.load());
+            break;
+        }
+    }
+    if (diffuse == 0) {
+        for (const auto& tex : m_textures) {
+            if (!tex || !tex->m_Valid.load(std::memory_order_acquire)) continue;
+            diffuse = static_cast<VK::TexHandle>(tex->ID.load());
+            break;
+        }
+    }
+
+    VK::RecordModelDraw(shader,
+                        static_cast<VK::BufHandle>(vbo),
+                        static_cast<VK::BufHandle>(ebo),
+                        indexCount,
+                        diffuse);
     extern unsigned int DEBUG_INFO_LV;
     LODStats::Record(lodLevel, indexCount / 3);
-
-    // 重置纹理单元
-    glActiveTexture(GL_TEXTURE0);
-
 }
 
 // 构造函数的移动实现
@@ -234,12 +171,12 @@ Mesh::Mesh(Mesh&& other) noexcept
     : Vertices(std::move(other.Vertices)),
       m_Indices(std::move(other.m_Indices)),
       m_textures(std::move(other.m_textures)),
-      m_VAO(other.m_VAO), m_VBO(other.m_VBO), m_EBO(other.m_EBO),
+      m_VBO(other.m_VBO), m_EBO(other.m_EBO),
       m_indexCount(other.m_indexCount),
       m_Material(other.m_Material),
       m_LODs(std::move(other.m_LODs))
 {
-    other.m_VAO = other.m_VBO = other.m_EBO = 0;
+    other.m_VBO = other.m_EBO = 0;
     other.m_indexCount = 0;
 }
 
@@ -247,18 +184,17 @@ Mesh::Mesh(Mesh&& other) noexcept
 Mesh& Mesh::operator=(Mesh&& other) noexcept {
     if(this != &other) {
         ReleaseGLResources();
-        
+
         Vertices = std::move(other.Vertices);
         m_Indices = std::move(other.m_Indices);
         m_textures = std::move(other.m_textures);
-        m_VAO = other.m_VAO;
         m_VBO = other.m_VBO;
         m_EBO = other.m_EBO;
         m_indexCount = other.m_indexCount;
         m_Material = other.m_Material;
         m_LODs = std::move(other.m_LODs);
 
-        other.m_VAO = other.m_VBO = other.m_EBO = 0;
+        other.m_VBO = other.m_EBO = 0;
         other.m_indexCount = 0;
     }
     return *this;
@@ -273,65 +209,26 @@ Mesh& Mesh::operator<<(const Mesh& other) {
     m_indexCount = other.m_indexCount;
     m_Material = other.m_Material;
 
-    // 重新生成OpenGL资源
-    glGenVertexArrays(1, &m_VAO);
-    glGenBuffers(1, &m_VBO);
-    glGenBuffers(1, &m_EBO);
-
-    // 绑定并复制顶点数据
-    glBindVertexArray(m_VAO);
-    glBindBuffer(GL_ARRAY_BUFFER, m_VBO);
-    glBufferData(GL_ARRAY_BUFFER, Vertices.size() * sizeof(Vertex), Vertices.data(), GL_STATIC_DRAW);
-
-    // 绑定并复制索引数据
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_EBO);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, m_Indices.size() * sizeof(unsigned), m_Indices.data(), GL_STATIC_DRAW);
-
-    // 设置顶点属性指针（与构造函数一致）
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)0);
-    
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, Normal));
-    
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, TexCoords));
-    
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, Tangent));
-
-    // emitColor
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, emitColor));
-
-    glBindVertexArray(0);
-
-    // 检查OpenGL错误
-    GLenum err;
-    while ((err = glGetError()) != GL_NO_ERROR) {
-        std::cerr << "[OpenGL Error] 在拷贝构造函数中: 0x" << std::hex << err << std::dec << std::endl;
-    }
+    // 重新生成Vulkan缓冲资源
+    m_VBO = 0;
+    m_EBO = 0;
+    UploadGeometry(Vertices, m_Indices, m_VBO, m_EBO);
     return *this;
 }
 
 void Mesh::ReleaseGLResources() {
-     if (m_VAO) {
-        glDeleteVertexArrays(1, &m_VAO);
-        m_VAO = 0;
-    }
     if (m_VBO) {
-        glDeleteBuffers(1, &m_VBO);
+        VK::DestroyBuffer(static_cast<VK::BufHandle>(m_VBO));
         m_VBO = 0;
     }
     if (m_EBO) {
-        glDeleteBuffers(1, &m_EBO);
+        VK::DestroyBuffer(static_cast<VK::BufHandle>(m_EBO));
         m_EBO = 0;
     }
     for (auto& lod : m_LODs) {
-        if (lod.VAO) glDeleteVertexArrays(1, &lod.VAO);
-        if (lod.VBO) glDeleteBuffers(1, &lod.VBO);
-        if (lod.EBO) glDeleteBuffers(1, &lod.EBO);
-        lod.VAO = lod.VBO = lod.EBO = 0;
+        if (lod.VBO) VK::DestroyBuffer(static_cast<VK::BufHandle>(lod.VBO));
+        if (lod.EBO) VK::DestroyBuffer(static_cast<VK::BufHandle>(lod.EBO));
+        lod.VBO = lod.EBO = 0;
     }
 }
 
@@ -339,10 +236,10 @@ Mesh::~Mesh() {
     ReleaseGLResources();
 }
 
-// 乱七八糟的Getters
+// Getters
 const UnsignedArray& Mesh::GetIndices() const { return m_Indices; }
-unsigned int Mesh::GetVAO() const { return m_VAO; }
+unsigned int Mesh::GetVAO() const { return 0; }
 unsigned int Mesh::GetVBO() const { return m_VBO; }
 unsigned int Mesh::GetEBO() const { return m_EBO; }
-unsigned int Mesh::GetIndexCount() const { return m_indexCount; }
+unsigned int Mesh::GetIndexCount() const { return static_cast<unsigned int>(m_indexCount); }
 }

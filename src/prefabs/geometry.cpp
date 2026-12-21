@@ -26,7 +26,7 @@ PrimitiveData MakeCube() {
     PrimitiveData d;
     unsigned base = 0;
     for (const auto& f : faces) {
-        // 四角：中心 ±u/2±v/2，面位于n*0.5
+        // 四角：中心±u/2±v/2，面位于n*0.5
         const vec3 c = f.n * 0.5f;
         const vec3 corners[4] = {
             c - f.u*0.5f - f.v*0.5f,

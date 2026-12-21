@@ -1,6 +1,6 @@
 // src/graphics/rt_bvh.cpp
-// TinyBVH 单翻译单元实现入口 + 场景两级加速结构（TLAS/BLAS）的 CPU 构建（在 IO 线程调用）。
-// 本文件以 -O2 -mavx2 -mfma 编译并跳过预编译头，避免指令集扩展泄漏到其他翻译单元。
+// TinyBVH单翻译单元实现入口+场景两级加速结构（TLAS/BLAS）的CPU构建（在IO线程调用）。
+// 本文件以-O2-mavx2-mfma编译并跳过预编译头，避免指令集扩展泄漏到其他翻译单元。
 #include "graphics/rt_bvh.h"
 
 #define TINYBVH_IMPLEMENTATION
@@ -22,7 +22,7 @@ extern unsigned int DEBUG_INFO_LV;
 namespace Cubewright::RT {
 namespace {
 
-using TinyGPUBVH = tinybvh::BVH_GPU; // 公开别名 = impl::BVH_GPU<float, uint32_t>
+using TinyGPUBVH = tinybvh::BVH_GPU; // 公开别名=impl::BVH_GPU<float,uint32_t>
 using TinyNode = TinyGPUBVH::BVHNode;
 
 static_assert(sizeof(RTVec4) == sizeof(tinybvh::bvhvec4),
@@ -31,7 +31,7 @@ static_assert(alignof(RTVec4) == alignof(tinybvh::bvhvec4),
               "RTVec4 必须与 tinybvh::bvhvec4 保持相同对齐");
 static_assert(sizeof(RTBVHNode) == sizeof(TinyNode),
               "RTBVHNode 必须与 TinyBVH 的 GPU 节点大小一致");
-// TinyBVH 的 Vec3 只按 4 字节对齐；RTBVHNode 为匹配 SSBO 的 vec4 访问提升到 16 字节对齐。
+// TinyBVH的Vec3只按4字节对齐；RTBVHNode为匹配SSBO的vec4访问提升到16字节对齐。
 static_assert(sizeof(RTBVHNode) == 64, "RTBVHNode 必须为 64 字节");
 static_assert(alignof(RTBVHNode) == 16, "RTBVHNode 必须 16 字节对齐");
 static_assert(offsetof(RTBVHNode, lminLeft) == offsetof(TinyNode, lmin),
@@ -56,7 +56,7 @@ inline float BitcastFloat(uint32_t u) {
     return v;
 }
 
-// TLAS 叶子引用：最高位 1，低 31 位为实例索引（与 BLAS 叶子编码区分，由着色器按层级解释）。
+// TLAS叶子引用：最高位1，低31位为实例索引（与BLAS叶子编码区分，由着色器按层级解释）。
 constexpr uint32_t kTLASLeafFlag = 0x80000000u;
 
 struct RefBounds {
@@ -85,8 +85,8 @@ RTBounds MergeBounds(const RTBounds& a, const RTBounds& b) {
     return out;
 }
 
-// 中位数分割构建 TLAS（实例规模通常为几十到几百，nth_element 已足够且构建很快）。
-// 返回该子树根引用与包围盒；内部节点在 nodes 中的下标即返回 ref（叶子直接返回叶子引用）。
+// 中位数分割构建TLAS（实例规模通常为几十到几百，nth_element已足够且构建很快）。
+// 返回该子树根引用与包围盒；内部节点在nodes中的下标即返回ref（叶子直接返回叶子引用）。
 RefBounds BuildTLASNode(TLASBuildContext& ctx, size_t begin, size_t end, size_t depth) {
     if (depth > ctx.maxDepth) ctx.maxDepth = depth;
 
@@ -139,9 +139,11 @@ RefBounds BuildTLASNode(TLASBuildContext& ctx, size_t begin, size_t end, size_t 
 void SceneTLAS::Clear() {
     std::vector<RTBVHNode>().swap(m_tlasNodes);
     std::vector<RTInstance>().swap(m_instances);
+    std::vector<RTInstanceSnapshot>().swap(m_instanceSnapshots);
     std::vector<RTBVHNode>().swap(m_blasNodes);
     std::vector<RTVec4>().swap(m_blasTriangles);
     std::vector<RTVec2>().swap(m_blasUVs);
+    std::vector<RTVec4>().swap(m_blasNormals);
     m_stats = TLASStats{};
     m_ready = false;
 }
@@ -154,6 +156,7 @@ void SceneTLAS::Build(const StaticScene& scene) {
     const std::vector<RTVec4>& sourceVertices = scene.GetTriangleVertices();
     const std::vector<uint32_t>& sourceMaterials = scene.GetTriangleMaterialIndices();
     const std::vector<RTVec2>& sourceUVs = scene.GetTriangleUVs();
+    const std::vector<RTVec4>& sourceNormals = scene.GetTriangleNormals();
 
     if (sceneInstances.empty() || sourceVertices.empty()) {
         m_ready = true;
@@ -165,13 +168,14 @@ void SceneTLAS::Build(const StaticScene& scene) {
         return;
     }
 
-    // ---------- 1. 逐实例构建 BLAS（TinyBVH BVH_GPU，世界空间三角形） ----------
+    // ----------1.逐实例构建BLAS（TinyBVH BVH_GPU，世界空间三角形）----------
     std::vector<RTBounds> instanceBounds;
     instanceBounds.reserve(sceneInstances.size());
     m_instances.reserve(sceneInstances.size());
 
     size_t validPrimTotal = 0;
     const bool hasSourceUVs = sourceUVs.size() >= sourceMaterials.size() * 3;
+    const bool hasSourceNormals = sourceNormals.size() >= sourceMaterials.size() * 3;
 
     for (size_t instIdx = 0; instIdx < sceneInstances.size(); ++instIdx) {
         const RTSceneInstance& srcInst = sceneInstances[instIdx];
@@ -181,7 +185,7 @@ void SceneTLAS::Build(const StaticScene& scene) {
         if (triCount == 0) continue;
         if (sourceVertices.size() < (srcInst.firstTriangle + triCount) * 3) continue;
 
-        // 单个 BLAS 叶子三角形槽位只有 24 位（与 TinyBVH BVH_GPU 叶子编码一致）
+        // 单个BLAS叶子三角形槽位只有24位（与TinyBVH BVH_GPU叶子编码一致）
         if (triCount > 0xFFFFFFu) {
             std::cerr << "[RT] 场景TLAS/BLAS: 实例 " << instIdx << " 三角形数超过 24 位上限 ("
                       << triCount << ")，已跳过该实例" << std::endl;
@@ -200,37 +204,50 @@ void SceneTLAS::Build(const StaticScene& scene) {
             continue;
         }
 
-        // 追加 BLAS 节点（子引用保持 BLAS 内相对下标，着色器访问时加 nodeOffset）
+        // 追加BLAS节点（子引用保持BLAS内相对下标，着色器访问时加nodeOffset）
         const uint32_t nodeOffset = static_cast<uint32_t>(m_blasNodes.size());
         m_blasNodes.resize(nodeOffset + nodeCount);
         std::memcpy(&m_blasNodes[nodeOffset], gpuBvh.bvhNode, nodeCount * sizeof(RTBVHNode));
 
-        // 追加重排后的三角形（每三角形 3 个 RTVec4：v0 / e1 / e2）
+        // 追加重排后的三角形（每三角形3个RTVec4：v0/e1/e2）
         const uint32_t triOffset = static_cast<uint32_t>(m_blasTriangles.size() / 3);
         m_blasTriangles.resize(static_cast<size_t>(triOffset + triCount) * 3);
         std::memcpy(&m_blasTriangles[static_cast<size_t>(triOffset) * 3],
                     gpuBvh.orderedVerts.data, triCount * 3 * sizeof(RTVec4));
 
-        // 追加角点 UV，并把全局材质索引写入 e1.w
+        // 追加角点UV/角点平滑法线，并把全局材质索引写入e1.w
         m_blasUVs.resize(static_cast<size_t>(triOffset + triCount) * 3);
+        m_blasNormals.resize(static_cast<size_t>(triOffset + triCount) * 3);
         for (size_t i = 0; i < triCount; ++i) {
             const size_t localSlot = static_cast<size_t>(triOffset) + i;
             const uint32_t origPrim = BitcastU32(m_blasTriangles[localSlot * 3].w);
-            const size_t globalPrim = srcInst.firstTriangle +
-                (origPrim < triCount ? origPrim : 0u);
+            const bool validOrig = origPrim < triCount;
+            const size_t globalPrim = srcInst.firstTriangle + (validOrig ? origPrim : 0u);
             const uint32_t materialIndex =
                 globalPrim < sourceMaterials.size() ? sourceMaterials[globalPrim] : 0u;
-            if (origPrim < triCount) ++validPrimTotal;
+            if (validOrig) ++validPrimTotal;
             m_blasTriangles[localSlot * 3 + 1].w = BitcastFloat(materialIndex);
 
             RTVec2* dstUV = &m_blasUVs[localSlot * 3];
-            if (hasSourceUVs && origPrim < triCount) {
+            if (validOrig && hasSourceUVs) {
                 const RTVec2* srcUV = &sourceUVs[globalPrim * 3];
                 dstUV[0] = srcUV[0];
                 dstUV[1] = srcUV[1];
                 dstUV[2] = srcUV[2];
             } else {
                 dstUV[0] = dstUV[1] = dstUV[2] = RTVec2{};
+            }
+
+            // 角点平滑法线（世界空间）与三角形槽位一一对应，供closest-hit插值着色法线，
+            // 消除平面着色的多边形网格感（对应path_tracer.cu的normals缓冲）
+            RTVec4* dstN = &m_blasNormals[localSlot * 3];
+            if (validOrig && hasSourceNormals) {
+                const RTVec4* srcN = &sourceNormals[globalPrim * 3];
+                dstN[0] = srcN[0];
+                dstN[1] = srcN[1];
+                dstN[2] = srcN[2];
+            } else {
+                dstN[0] = dstN[1] = dstN[2] = RTVec4{};
             }
         }
 
@@ -240,6 +257,13 @@ void SceneTLAS::Build(const StaticScene& scene) {
         inst.id = static_cast<uint32_t>(m_instances.size());
         inst.pad = 0;
         m_instances.push_back(inst);
+        // 快照身份与实例一一对齐：动态物体跨快照匹配（运动向量）+历史重置策略判定
+        RTInstanceSnapshot snap;
+        snap.key = srcInst.modelKey;
+        snap.firstTriangle = srcInst.firstTriangle;
+        snap.triangleCount = triCount;
+        snap.matrix = srcInst.modelMatrix;
+        m_instanceSnapshots.push_back(snap);
         instanceBounds.push_back(srcInst.bounds);
     }
 
@@ -253,9 +277,9 @@ void SceneTLAS::Build(const StaticScene& scene) {
         return;
     }
 
-    // ---------- 2. 在实例包围盒上构建 TLAS ----------
+    // ----------2.在实例包围盒上构建TLAS----------
     if (m_instances.size() == 1) {
-        // 着色器约定 root 固定为内部节点 0：单实例时构造一个内部根，两个子引用都指向实例 0
+        // 着色器约定root固定为内部节点0：单实例时构造一个内部根，两个子引用都指向实例0
         const RTBounds& b = instanceBounds[0];
         const uint32_t leaf = kTLASLeafFlag; // instance 0
         RTBVHNode root;

@@ -1,13 +1,14 @@
 // src/resources/place_holder.cpp
 #include "pch.h"
 #include "resources/place_holder.h"
+#include "graphics/vk.h"
 
 namespace Cubewright {
 
 namespace {
-    // 生成棋盘纹理数据
-    std::array<unsigned char, 32 * 32 * 3> GenerateCheckerboardData() {
-        std::array<unsigned char, 32 * 32 * 3> data{};
+    // 生成RGBA8棋盘纹理数据
+    std::array<unsigned char, 32 * 32 * 4> GenerateCheckerboardData() {
+        std::array<unsigned char, 32 * 32 * 4> data{};
         const unsigned char light[3] = {0xF0, 0xF0, 0xF0};  // 浅色(浅灰)
         const unsigned char dark[3] = {0x40, 0x40, 0x40};   // 深色(深灰)
         const int cellSize = 4;  // 每个棋格子的大小(像素)
@@ -17,13 +18,14 @@ namespace {
                 int cellX = x / cellSize;
                 int cellY = y / cellSize;
                 bool isLight = (cellX + cellY) % 2 == 0;
-                
-                int index = (y * 32 + x) * 3;
+
+                int index = (y * 32 + x) * 4;
                 const unsigned char* color = isLight ? light : dark;
-                
-                data[index] = color[0];
+
+                data[index]     = color[0];
                 data[index + 1] = color[1];
                 data[index + 2] = color[2];
+                data[index + 3] = 255;
             }
         }
         return data;
@@ -35,36 +37,21 @@ TexturePtr PlaceHolder::Create(const string& path, const string& type) {
     placeholder->Path = path;
     placeholder->Type = type;
     placeholder->State.store(LoadState::Placeholder);
-    
-    // OpenGL资源只能主线程创建：主线程直接执行，工作线程投递到主线程队列（非阻塞）
-    auto createGL = [placeholder]() {
-        // 生成棋盘纹理数据
+
+    // Vulkan资源只能在主线程创建：主线程直接执行，工作线程投递到主线程队列（非阻塞）
+    auto createGPU = [placeholder]() {
         auto data = GenerateCheckerboardData();
-
-        GLuint textureID;
-        glGenTextures(1, &textureID);
-        glBindTexture(GL_TEXTURE_2D, textureID);
-
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 32, 32, 0,
-                     GL_RGB, GL_UNSIGNED_BYTE, data.data());
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, 0);
-
-        placeholder->ID = textureID;
-        placeholder->MarkValid(true);
-        placeholder->State.store(LoadState::Ready);
+        unsigned int handle = VK::CreateTextureRGBA(data.data(), 32, 32, true);
+        placeholder->ID.store(handle);
+        placeholder->MarkValid(handle != 0);
+        placeholder->State.store(handle != 0 ? LoadState::Ready : LoadState::Failed);
     };
 
     if (TaskQueue::IsMainThread()) {
-        createGL();
+        createGPU();
     } else {
         // 工作线程：投递后立即返回（状态保持Placeholder，等待线程会轮询到Ready）
-        TaskQueue::AddTasks(createGL, true);
+        TaskQueue::AddTasks(createGPU, true);
     }
 
     std::lock_guard lock(s_TextureMutex);

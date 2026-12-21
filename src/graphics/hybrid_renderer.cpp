@@ -1,84 +1,108 @@
 // src/graphics/hybrid_renderer.cpp
+// 混合渲染（Vulkan版）：光栅化到离屏场景通道，再由Vulkan计算着色器（rt_hybrid.comp）
+// 对每个像素投射主射线/阴影射线/AO射线，生成遮蔽因子图像，最后在帧末合成通道中
+// 将光栅化颜色×阴影可见度×AO输出到交换链。
 #include "pch.h"
 #include "graphics/hybrid_renderer.h"
-#include "graphics/shader.h"
-#include "graphics/rt_backend.h"
+#include "graphics/rt_bvh.h"
+#include "graphics/vk.h"
+
+#include <cstring>
+#include <iostream>
 
 namespace Cubewright::RT {
 namespace {
 
+constexpr uint32_t kGroupSize = 8;
+constexpr const char* kHybridSpv = "../resources/shaders/spv/compute/rt_hybrid.comp.spv";
+
+// 与rt_hybrid.comp.refl一致（成员偏移0..84）
+struct HybridUbo {
+    vec3 camPos;
+    vec3 camRight;
+    vec3 camUp;
+    vec3 camFront;
+    float tanHalfFovY;
+    float aspect;
+    float tMax;
+    vec2 resolution;
+    int aoSamples;
+    float aoRadius;
+    int lightCount;
+    uint32_t frame;
+};
+static_assert(sizeof(HybridUbo) == 84, "HybridUbo 布局必须与 rt_hybrid.comp.refl 一致");
+
 struct HybridState {
-    GLuint fbo = 0;
-    GLuint sceneColor = 0;
-    GLuint sceneDepth = 0;
-    Shader* composite = nullptr;
-    GLuint quadVAO = 0, quadVBO = 0;
+    VK::ComputePipeline pipe{};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+
+    VK::ImgHandle occlusionImg = 0;
+    VK::BufHandle materialBuf = 0;
+    VK::BufHandle lightBuf = 0;
+    VK::BufHandle uboBuf = 0;
+
     int width = 0, height = 0;
-    bool initFailed = false;
+    uint32_t frame = 0;
+    bool computeFailed = false;
 };
 
 HybridState g;
 HybridRenderer::Settings gParams;
 
-void EnsureResources(int width, int height) {
-    if (g.initFailed) return;
-    if (!g.composite) {
-        g.composite = new Shader(VSH_PATH + string("screen_quad.glsl"),
-                                 FSH_PATH + string("hybrid_composite.glsl"));
-        GLint linked = GL_FALSE;
-        glGetProgramiv(g.composite->GetID(), GL_LINK_STATUS, &linked);
-        if (linked != GL_TRUE) {
-            std::cerr << "[Hybrid] 合成着色器链接失败" << std::endl;
-            delete g.composite; g.composite = nullptr; g.initFailed = true;
-            return;
+void UploadStorage(VK::BufHandle& h, const void* data, size_t bytes) {
+    if (bytes == 0) return;
+    if (h && VK::GetBufferSize(h) >= bytes) {
+        VK::UpdateBuffer(h, data, bytes);
+    } else {
+        if (h) VK::DestroyBuffer(h);
+        h = VK::CreateStorageBuffer(data, bytes);
+    }
+}
+
+bool EnsureCompute(int width, int height) {
+    if (g.computeFailed || !VK::IsReady()) return false;
+    if (g.pipe.pipeline == VK_NULL_HANDLE) {
+        g.pipe = VK::CreateComputePipeline("hybridocc", kHybridSpv);
+        if (g.pipe.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[Hybrid] 遮蔽计算管线创建失败，退回无遮蔽合成" << std::endl;
+            g.computeFailed = true;
+            return false;
         }
     }
-    if (g.quadVAO == 0) {
-        const float quad[] = {
-            -1.f, 1.f, 0.f, 1.f,
-            -1.f,-1.f, 0.f, 0.f,
-             1.f,-1.f, 1.f, 0.f,
-            -1.f, 1.f, 0.f, 1.f,
-             1.f,-1.f, 1.f, 0.f,
-             1.f, 1.f, 1.f, 1.f
-        };
-        glGenVertexArrays(1, &g.quadVAO);
-        glGenBuffers(1, &g.quadVBO);
-        glBindVertexArray(g.quadVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, g.quadVBO);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-        glBindVertexArray(0);
+    if (g.set == VK_NULL_HANDLE) g.set = VK::AllocSet("hybridocc", true);
+    if (g.set == VK_NULL_HANDLE) { g.computeFailed = true; return false; }
+    if (!g.uboBuf) g.uboBuf = VK::CreateUniformBuffer(112);
+    if (!g.materialBuf) {
+        const uint8_t dummyMat[sizeof(RTMaterial)] = {};
+        g.materialBuf = VK::CreateStorageBuffer(dummyMat, sizeof(dummyMat));
     }
-    if (g.fbo && g.width == width && g.height == height) return;
-    if (g.fbo) {
-        glDeleteFramebuffers(1, &g.fbo);
-        glDeleteTextures(1, &g.sceneColor);
-        glDeleteRenderbuffers(1, &g.sceneDepth);
+    if (!g.lightBuf) {
+        const uint8_t dummyLight[sizeof(RTLight)] = {};
+        g.lightBuf = VK::CreateStorageBuffer(dummyLight, sizeof(dummyLight));
     }
-    g.width = width; g.height = height;
-    glGenFramebuffers(1, &g.fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
-    glGenTextures(1, &g.sceneColor);
-    glBindTexture(GL_TEXTURE_2D, g.sceneColor);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.sceneColor, 0);
-    glGenRenderbuffers(1, &g.sceneDepth);
-    glBindRenderbuffer(GL_RENDERBUFFER, g.sceneDepth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g.sceneDepth);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::cerr << "[Hybrid] 场景 FBO 不完整" << std::endl;
-        g.initFailed = true;
+    if (!g.occlusionImg || g.width != width || g.height != height) {
+        if (g.occlusionImg) { VK::DestroyFloatImage(g.occlusionImg); g.occlusionImg = 0; }
+        g.occlusionImg = VK::CreateFloatImage(width, height);
+        if (!g.occlusionImg) { g.computeFailed = true; return false; }
+        VK::ClearFloatImage(g.occlusionImg, 0.0f, 0.0f, 0.0f, 0.0f);
+        g.width = width;
+        g.height = height;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return g.pipe.pipeline != VK_NULL_HANDLE && g.occlusionImg != 0 &&
+           g.uboBuf != 0 && g.materialBuf != 0 && g.lightBuf != 0;
+}
+
+// 无计算着色器时的回退：全零遮蔽因子（合成器输出纯光栅画面）
+void EnsureFallback(int width, int height) {
+    if (g.occlusionImg && g.width == width && g.height == height) return;
+    if (g.occlusionImg) { VK::DestroyFloatImage(g.occlusionImg); g.occlusionImg = 0; }
+    g.occlusionImg = VK::CreateFloatImage(width, height);
+    if (g.occlusionImg) {
+        VK::ClearFloatImage(g.occlusionImg, 0.0f, 0.0f, 0.0f, 0.0f);
+        g.width = width;
+        g.height = height;
+    }
 }
 
 } // namespace
@@ -86,109 +110,88 @@ void EnsureResources(int width, int height) {
 HybridRenderer::Settings& HybridRenderer::Params() { return gParams; }
 
 bool HybridRenderer::BeginScene(int width, int height) {
-    if (g.initFailed || width <= 0 || height <= 0) return false;
-    EnsureResources(width, height);
-    if (g.initFailed || !g.composite) return false;
-    glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
-    glViewport(0, 0, width, height);
-    // 光栅化画到 FBO 时必须开启深度测试（上一帧合成 pass 可能关闭过），
-    // 否则模型内部面无视深度互相覆盖，出现"内部纹理透出/黑线框"。
-    glEnable(GL_DEPTH_TEST);
-    // 必须清空 FBO：Renderer::BeginFrame 的 glClear 发生在绑定本 FBO 之前，
-    // 清的是默认 framebuffer。不清会导致光栅化画面逐帧累积（重影/残影）。
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (width <= 0 || height <= 0) return false;
+    if (!VK::IsReady()) return false;
+    // 开始离屏场景光栅化通道（清除颜色/深度并设置视口；负高度视口对齐GL坐标约定）
+    VK::BeginSceneRaster(width, height);
     return true;
 }
 
 void HybridRenderer::Composite(const TLASBuffer& tlas, const StaticScene& scene,
                                const Camera* camera, const PathTracerEnv& env,
                                const std::vector<RTLight>& lights, int width, int height) {
-    if (!g.composite) return;
+    (void)env;
+    if (!VK::IsReady()) return;
+    // 结束光栅化通道：场景颜色转入可采样布局
+    VK::EndSceneRaster();
+    if (width <= 0 || height <= 0) return;
 
-    // 保存 GL 状态：合成 pass 会临时关闭 depth/cull/blend，结束后必须恢复，
-    // 否则下一帧光栅化画到 FBO 时深度测试仍是关闭的，导致模型内部纹理乱透出、
-    // 与地面绘制顺序错乱（表现为"朝天空露内部贴图 / 朝地面黑线框"）。
-    const GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST);
-    const GLboolean cullWas  = glIsEnabled(GL_CULL_FACE);
-    const GLboolean blendWas = glIsEnabled(GL_BLEND);
-
-    // 调用 OptiX 单次 RT 得到遮蔽因子纹理
-    OptiXBackend::HybridParams hp;
-    hp.aoSamples = gParams.aoSamples;
-    hp.aoRadius = gParams.aoRadius;
-    hp.aoStrength = gParams.aoStrength;
-    hp.shadowStrength = gParams.shadowStrength;
-    GLuint occTex = PTBackends::OptiX().RenderHybrid(tlas, scene, camera, env, lights, width, height, hp);
-
-    // 回到默认 framebuffer
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, width, height);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
-
-    // DLL 失败：直接把光栅化画面 blit 到屏幕，不做混合（避免错误遮蔽导致黑屏）
-    if (!occTex) {
-        g.composite->Use();
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g.sceneColor);
-        g.composite->SetInt("uScene", 0);
-        // uShadowStrength=0 且 uAOStrength=0 ⇒ 遮蔽因子恒为 1，原样输出
-        g.composite->SetFloat("uShadowStrength", 0.0f);
-        g.composite->SetFloat("uAOStrength", 0.0f);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, g.sceneColor);
-        g.composite->SetInt("uOcclusion", 1);
-        glBindVertexArray(g.quadVAO);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glBindVertexArray(0);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
-        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
-        glUseProgram(0);
-        // 恢复光栅化所需的 GL 状态
-        if (depthWas) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-        if (cullWas)  glEnable(GL_CULL_FACE);  else glDisable(GL_CULL_FACE);
-        if (blendWas) glEnable(GL_BLEND);      else glDisable(GL_BLEND);
+    if (!camera || !tlas.IsValid() || !EnsureCompute(width, height)) {
+        EnsureFallback(width, height);
+        if (g.occlusionImg) VK::PresentHybrid(g.occlusionImg, 0.0f, 0.0f);
         return;
     }
 
-    g.composite->Use();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g.sceneColor);
-    g.composite->SetInt("uScene", 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, occTex ? occTex : g.sceneColor);
-    g.composite->SetInt("uOcclusion", 1);
-    g.composite->SetFloat("uShadowStrength", gParams.shadowStrength);
-    g.composite->SetFloat("uAOStrength", gParams.aoStrength);
+    // ----------上传材质/灯光SSBO----------
+    const std::vector<RTMaterial>& materials = scene.GetMaterials();
+    const RTMaterial dummyMat{};
+    UploadStorage(g.materialBuf,
+                  materials.empty() ? static_cast<const void*>(&dummyMat) : static_cast<const void*>(materials.data()),
+                  materials.empty() ? sizeof(RTMaterial) : materials.size() * sizeof(RTMaterial));
 
-    glBindVertexArray(g.quadVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
+    const RTLight dummyLight{};
+    UploadStorage(g.lightBuf,
+                  lights.empty() ? static_cast<const void*>(&dummyLight) : static_cast<const void*>(lights.data()),
+                  lights.empty() ? sizeof(RTLight) : lights.size() * sizeof(RTLight));
 
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glUseProgram(0);
+    // ----------绑定描述符----------
+    VK::UpdateStorageBuffer(g.set, 0, tlas.GetTLASNodeSSBO());
+    VK::UpdateStorageBuffer(g.set, 1, tlas.GetInstanceSSBO());
+    VK::UpdateStorageBuffer(g.set, 2, tlas.GetBLASNodeSSBO());
+    VK::UpdateStorageBuffer(g.set, 3, tlas.GetTriangleSSBO());
+    VK::UpdateStorageBuffer(g.set, 4, g.materialBuf);
+    VK::UpdateStorageBuffer(g.set, 5, g.lightBuf);
+    VK::UpdateStorageImage(g.set, 6, VK::GetFloatView(g.occlusionImg));
+    VK::UpdateUniformBuffer(g.set, 7, g.uboBuf);
 
-    // 恢复光栅化所需的 GL 状态（关键：否则下一帧 FBO 里深度测试仍关闭）
-    if (depthWas) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    if (cullWas)  glEnable(GL_CULL_FACE);  else glDisable(GL_CULL_FACE);
-    if (blendWas) glEnable(GL_BLEND);      else glDisable(GL_BLEND);
+    // ----------更新uniform----------
+    HybridUbo ubo{};
+    ubo.camPos = camera->Position;
+    ubo.camRight = camera->direction.right;
+    ubo.camUp = camera->direction.up;
+    ubo.camFront = camera->direction.front;
+    ubo.tanHalfFovY = std::tan(glm::radians(camera->attribute.zoom) * 0.5f);
+    ubo.aspect = static_cast<float>(width) / static_cast<float>(height);
+    ubo.tMax = camera->frustumPlane.far_plane;
+    ubo.resolution = vec2(static_cast<float>(width), static_cast<float>(height));
+    ubo.aoSamples = std::clamp(gParams.aoSamples, 1, 32);
+    ubo.aoRadius = std::clamp(gParams.aoRadius, 0.01f, 1000.0f);
+    ubo.lightCount = static_cast<int>(lights.size());
+    ubo.frame = g.frame++;
+    VK::UpdateBuffer(g.uboBuf, &ubo, sizeof(ubo));
+
+    // ----------调度遮蔽计算----------
+    const uint32_t gx = static_cast<uint32_t>((width + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
+    const uint32_t gy = static_cast<uint32_t>((height + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
+    VK::DispatchCompute(g.pipe, g.set, gx, gy, 1);
+
+    // 提交混合呈现：EndFrame通道中光栅颜色×阴影×AO
+    VK::PresentHybrid(g.occlusionImg, gParams.shadowStrength, gParams.aoStrength);
 }
 
-bool HybridRenderer::IsReady() { return g.composite != nullptr && !g.initFailed; }
+bool HybridRenderer::IsReady() { return VK::IsReady(); }
 
 void HybridRenderer::Release() {
-    if (g.fbo) glDeleteFramebuffers(1, &g.fbo);
-    if (g.sceneColor) glDeleteTextures(1, &g.sceneColor);
-    if (g.sceneDepth) glDeleteRenderbuffers(1, &g.sceneDepth);
-    if (g.quadVAO) glDeleteVertexArrays(1, &g.quadVAO);
-    if (g.quadVBO) glDeleteBuffers(1, &g.quadVBO);
-    if (g.composite) delete g.composite;
-    g = HybridState{};
+    if (g.set != VK_NULL_HANDLE) { VK::FreePersistentSet(g.set); g.set = VK_NULL_HANDLE; }
+    VK::DestroyComputePipeline(g.pipe);
+    if (g.occlusionImg) { VK::DestroyFloatImage(g.occlusionImg); g.occlusionImg = 0; }
+    if (g.materialBuf) { VK::DestroyBuffer(g.materialBuf); g.materialBuf = 0; }
+    if (g.lightBuf) { VK::DestroyBuffer(g.lightBuf); g.lightBuf = 0; }
+    if (g.uboBuf) { VK::DestroyBuffer(g.uboBuf); g.uboBuf = 0; }
+    g.width = 0;
+    g.height = 0;
+    g.frame = 0;
+    g.computeFailed = false;
 }
 
 } // namespace Cubewright::RT

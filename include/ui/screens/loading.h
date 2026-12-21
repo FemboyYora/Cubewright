@@ -13,7 +13,7 @@ public:
     inline static string s_targetSceneID;
     inline static float s_progress = 0.0f;
 
-    enum class Phase { Idle, Prepare, Loading, Finalize };
+    enum class Phase { Idle, Prepare, Loading, Finalize, Warmup };
     inline static Phase s_phase = Phase::Idle;
 
     static void Init();

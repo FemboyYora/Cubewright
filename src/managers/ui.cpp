@@ -15,7 +15,7 @@ int UIMng::s_Theme = 0; // 默认深色
 // 初始化UI管理器
 void UIMng::Init() {
 
-    /* --------基础工具初始化-------- */
+    /* --------基础工具初始化--------*/
     // 初始化ImGui库
     InitImGui();
 
@@ -26,7 +26,7 @@ void UIMng::Init() {
     // 加载自定义字体
     FL::LoadFonts();
 
-    /* --------面板初始化-------- */
+    /* --------面板初始化--------*/
     using namespace UI;
     // 主菜单初始化
     MainMenuPanel::Init();
@@ -46,7 +46,7 @@ void UIMng::RenderLoop(GLFWwindow* window, Camera* camera) {
 
     using namespace UI;
 
-    // 每帧重置交互编辑标志：面板控件 active 时会在本帧重新置位，供随后场景渲染读取
+    // 每帧重置交互编辑标志：面板控件active时会在本帧重新置位，供随后场景渲染读取
     extern bool RT_INTERACTIVE_EDIT;
     RT_INTERACTIVE_EDIT = false;
 
@@ -84,10 +84,9 @@ void UIMng::InitImGui() {
     ImGuiIO& io = ImGui::GetIO(); (void)io;
 
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    // 初始化ImGui的GLFW后端
-    ImGui_ImplGlfw_InitForOpenGL(WINDOW::GetWindow(), true);
-    // 初始化ImGui的OpenGL3后端，指定着色器版本
-    ImGui_ImplOpenGL3_Init("#version 460"); 
+    // 初始化ImGui的GLFW后端（Vulkan平台）
+    ImGui_ImplGlfw_InitForVulkan(WINDOW::GetWindow(), true);
+    // Vulkan后端（ImGui_ImplVulkan）在主流程中通过VK::InitImGuiBackend()完成初始化
 }
 
 // 配置ImGui的样式（theme:0=深色,其余=浅色系）
@@ -197,9 +196,6 @@ void UIMng::RenderResolutionError() {
     int width = WINDOW::GetWidth();
     int height = WINDOW::GetHeight();
     
-    // 设置全屏黑色背景
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     
     // 设置文本渲染(这里使用ImGui作为示例)
     ImGui::SetNextWindowPos(ImVec2(0, 0));

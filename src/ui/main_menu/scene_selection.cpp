@@ -1,5 +1,6 @@
 // src/ui/main_menu/scene_selection.cpp
 #include "pch.h"
+#include "graphics/vk.h"
 #include "ui/main_menu/scene_selection.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
@@ -63,8 +64,8 @@ void SceneSelection::Render() {
     }
 
     // =====卡片尺寸自适应=====
-    // 面板宽=窗口宽* 25%，但卡片宽原先固定US::S(CARD_WIDTH)（按屏幕缩放）。
-    // 当程序窗口明显小于屏幕时，面板变窄而卡片不变 → 第二列被面板边界裁掉。
+    // 面板宽=窗口宽*25%，但卡片宽原先固定US::S(CARD_WIDTH)（按屏幕缩放）。
+    // 当程序窗口明显小于屏幕时，面板变窄而卡片不变→第二列被面板边界裁掉。
     // 因此卡片宽、高都必须依据面板实际可用空间收敛，保证两列完整可见。
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const int rows = (static_cast<int>(matched.size()) + 1) / 2;
@@ -73,7 +74,7 @@ void SceneSelection::Render() {
     const float designH = US::S(CARD_HEIGHT);
     const float cellPadX = US::S(CARD_SPACING_X);
     const float colGap = ImGui::GetStyle().ItemSpacing.x;
-    // 两列：2*cardW +两侧cell padding +列间距<=可用宽
+    // 两列：2*cardW+两侧cell padding+列间距<=可用宽
     const float fitW = (avail.x - cellPadX * 2.0f - colGap) * 0.5f;
     const float cardW = std::clamp(std::min(designW, fitW), US::S(70.0f), designW);
 
@@ -151,7 +152,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     }
     
     // 预览图
-    GLuint texID = scene.preview->ID.load();
+    const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
     ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
     
     // 计算预览图位置（居中）

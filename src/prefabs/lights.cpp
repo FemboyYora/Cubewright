@@ -4,7 +4,7 @@
 
 namespace Cubewright::Prefabs {
 
-/* ---------设置着色器--------- */
+/* ---------设置着色器---------*/
 
 void DL::Init() {}
 

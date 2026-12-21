@@ -1,13 +1,14 @@
 // src/graphics/rt_render.cpp
-// 光追主射线调试渲染器：调度 compute/rt_primary.glsl，并把结果绘制到屏幕。
+// 光追主射线调试渲染器（Vulkan计算管线）：调度rt_primary.spv，并通过PresentDebug全屏显示。
 #include "pch.h"
 #include "graphics/rt_render.h"
 #include "graphics/rt_bvh.h"
-#include "graphics/shader.h"
+#include "graphics/vk.h"
 
 #include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <iostream>
 
 namespace Cubewright {
 extern unsigned int DEBUG_INFO_LV;
@@ -18,124 +19,73 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kGroupSize = 8; // 与 rt_primary.glsl 的 local_size 一致
-constexpr int kStatsBinding = 5;   // 统计 SSBO binding（TLAS/BLAS 0..4，统计 5，图像 6/7）
-constexpr int kPrimaryImageBinding = 6;
-constexpr int kStatsImageBinding = 7;
+constexpr uint32_t kGroupSize = 8; // 与rt_primary.slang的local_size一致
+constexpr const char* kPrimarySpv = "../resources/shaders/spv/compute/rt_primary.comp.spv";
+
+// 主射线调试UBO（68字节，偏移与rt_primary.comp.refl一致）
+struct PrimaryUbo {
+    vec3 camPos;
+    vec3 camRight;
+    vec3 camUp;
+    vec3 camFront;
+    float tanHalfFovY;
+    float aspect;
+    float tMax;
+    vec2 resolution;
+};
+static_assert(sizeof(PrimaryUbo) == 68, "PrimaryUbo 大小必须与 rt_primary 反射 (68 字节) 一致");
 
 struct DebugRendererState {
-    Shader* compute = nullptr;
-    Shader* display = nullptr;
+    VK::ComputePipeline compute{};
+    VkDescriptorSet set = VK_NULL_HANDLE;
 
-    GLuint primaryTex = 0; // rgba32f：法线 + 深度
-    GLuint statsTex = 0;   // rgba32f：遍历统计 + 材质索引
-    GLuint statsSSBO = 0;  // uint[4] 全局计数
-    GLuint timerQuery = 0; // GL_TIME_ELAPSED
-    GLuint quadVAO = 0;
-    GLuint quadVBO = 0;
+    VK::ImgHandle primaryImg = 0; // rgba32f：法线+深度
+    VK::ImgHandle statsImg = 0;   // rgba32f：遍历统计+材质索引
+    VK::BufHandle statsBuf = 0;   // uint[4]全局计数
+    VK::BufHandle uboBuf = 0;     // PrimaryUbo
 
     int width = 0, height = 0;
     int logFrame = 0;
     bool initFailed = false; // 着色器创建失败后不再每帧重试，避免刷屏
-    int glErrorReports = 0;
     DebugStats stats;
 };
 
 DebugRendererState g;
 
-bool IsProgramLinked(const Shader* shader) {
-    if (!shader) return false;
-    GLint linked = GL_FALSE;
-    glGetProgramiv(shader->GetID(), GL_LINK_STATUS, &linked);
-    return linked == GL_TRUE;
-}
-
-// 创建程序并检查链接状态；失败时释放并返回 nullptr
-Shader* CreateProgram(Shader* shader, const char* tag) {
-    if (!IsProgramLinked(shader)) {
-        std::cerr << "[RT] " << tag << " 程序链接失败，光追调试视图不可用" << std::endl;
-        delete shader;
-        return nullptr;
-    }
-    return shader;
-}
-
-void DestroyTextures() {
-    if (g.primaryTex) {
-        glDeleteTextures(1, &g.primaryTex);
-        g.primaryTex = 0;
-    }
-    if (g.statsTex) {
-        glDeleteTextures(1, &g.statsTex);
-        g.statsTex = 0;
-    }
+void DestroyImages() {
+    if (g.primaryImg) { VK::DestroyFloatImage(g.primaryImg); g.primaryImg = 0; }
+    if (g.statsImg) { VK::DestroyFloatImage(g.statsImg); g.statsImg = 0; }
     g.width = 0;
     g.height = 0;
 }
 
-void CreateImageTexture(GLuint& tex, int width, int height) {
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    // rgba32f：深度/遍历计数需要完整浮点精度，不压缩
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-}
-
 void EnsureResources(int width, int height) {
-    if (g.initFailed) return;
-    if (!g.compute) {
-        g.compute = CreateProgram(new Shader(CSH_PATH + string("rt_primary.glsl"), GL_COMPUTE_SHADER),
-                                  "主射线计算着色器");
+    if (g.initFailed || !VK::IsReady()) return;
+    if (g.compute.pipeline == VK_NULL_HANDLE) {
+        g.compute = VK::CreateComputePipeline("primary", kPrimarySpv);
+        if (g.compute.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[RT] 主射线计算管线创建失败，光追调试视图不可用" << std::endl;
+        }
     }
-    if (!g.display) {
-        g.display = CreateProgram(new Shader(VSH_PATH + string("screen_quad.glsl"),
-                                             FSH_PATH + string("rt_debug.glsl")),
-                                  "光追调试显示着色器");
-    }
-    if (!g.compute || !g.display) {
+    if (g.compute.pipeline == VK_NULL_HANDLE) {
         g.initFailed = true;
         return;
     }
-
-    if (!g.statsSSBO) {
-        glGenBuffers(1, &g.statsSSBO);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, g.statsSSBO);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t) * 4, nullptr, GL_DYNAMIC_DRAW);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (g.set == VK_NULL_HANDLE) g.set = VK::AllocSet("primary", true);
+    if (g.set == VK_NULL_HANDLE) {
+        g.initFailed = true;
+        return;
     }
-    if (!g.timerQuery) glGenQueries(1, &g.timerQuery);
-
-    if (!g.quadVAO) {
-        const float quadVertices[] = {
-            // 位置 x,y     纹理坐标 u,v
-            -1.0f,  1.0f, 0.0f, 1.0f,
-            -1.0f, -1.0f, 0.0f, 0.0f,
-             1.0f, -1.0f, 1.0f, 0.0f,
-            -1.0f,  1.0f, 0.0f, 1.0f,
-             1.0f, -1.0f, 1.0f, 0.0f,
-             1.0f,  1.0f, 1.0f, 1.0f
-        };
-        glGenVertexArrays(1, &g.quadVAO);
-        glGenBuffers(1, &g.quadVBO);
-        glBindVertexArray(g.quadVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, g.quadVBO);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-        glBindVertexArray(0);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (!g.statsBuf) {
+        const uint32_t zeros[4] = {0u, 0u, 0u, 0u};
+        g.statsBuf = VK::CreateStorageBuffer(zeros, sizeof(zeros));
     }
+    if (!g.uboBuf) g.uboBuf = VK::CreateUniformBuffer(sizeof(PrimaryUbo));
 
-    if (width != g.width || height != g.height || !g.primaryTex || !g.statsTex) {
-        DestroyTextures();
-        CreateImageTexture(g.primaryTex, width, height);
-        CreateImageTexture(g.statsTex, width, height);
+    if (width != g.width || height != g.height || !g.primaryImg || !g.statsImg) {
+        DestroyImages();
+        g.primaryImg = VK::CreateFloatImage(width, height);
+        g.statsImg = VK::CreateFloatImage(width, height);
         g.width = width;
         g.height = height;
     }
@@ -164,143 +114,95 @@ const DebugStats& DebugRenderer::Stats() {
 }
 
 bool DebugRenderer::IsReady() {
-    return g.compute != nullptr && g.display != nullptr;
+    return g.compute.pipeline != VK_NULL_HANDLE && !g.initFailed;
 }
 
 void DebugRenderer::Release() {
-    // 着色器析构会 glDeleteProgram；须在 GL 上下文销毁前调用
-    if (g.compute) { delete g.compute; g.compute = nullptr; }
-    if (g.display) { delete g.display; g.display = nullptr; }
-    DestroyTextures();
-    if (g.statsSSBO) { glDeleteBuffers(1, &g.statsSSBO); g.statsSSBO = 0; }
-    if (g.timerQuery) { glDeleteQueries(1, &g.timerQuery); g.timerQuery = 0; }
-    if (g.quadVBO) { glDeleteBuffers(1, &g.quadVBO); g.quadVBO = 0; }
-    if (g.quadVAO) { glDeleteVertexArrays(1, &g.quadVAO); g.quadVAO = 0; }
+    if (g.set != VK_NULL_HANDLE) { VK::FreePersistentSet(g.set); g.set = VK_NULL_HANDLE; }
+    VK::DestroyComputePipeline(g.compute);
+    DestroyImages();
+    if (g.statsBuf) { VK::DestroyBuffer(g.statsBuf); g.statsBuf = 0; }
+    if (g.uboBuf) { VK::DestroyBuffer(g.uboBuf); g.uboBuf = 0; }
     g.stats = DebugStats{};
     g.logFrame = 0;
     g.initFailed = false;
-    g.glErrorReports = 0;
 }
 
 void DebugRenderer::Render(const TLASBuffer& tlas, const Camera* camera) {
     if (!camera || !tlas.IsValid()) return;
+    if (!VK::IsReady()) return;
 
     const int width = WINDOW::GetWidth();
     const int height = WINDOW::GetHeight();
     if (width <= 0 || height <= 0) return;
 
     EnsureResources(width, height);
-    if (!g.compute || !g.display) return;
+    if (!g.compute.pipeline || !g.set || !g.statsBuf || !g.uboBuf ||
+        !g.primaryImg || !g.statsImg) return;
 
     const auto cpuStart = Clock::now();
     const DebugSettings& settings = Settings();
 
-    // ---------- 1. 清零统计计数 ----------
-    const uint32_t zeros[4] = {0u, 0u, 0u, 0u};
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g.statsSSBO);
-    glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_RGBA32UI, 0,
-                         static_cast<GLsizeiptr>(sizeof(zeros)), GL_RGBA_INTEGER,
-                         GL_UNSIGNED_INT, zeros);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
-    // ---------- 2. 绑定 TLAS/BLAS SSBO 与输出图像 ----------
-    tlas.Bind(0, 1, 2, 3, 4);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kStatsBinding, g.statsSSBO);
-    glBindImageTexture(kPrimaryImageBinding, g.primaryTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-    glBindImageTexture(kStatsImageBinding, g.statsTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-
-    // ---------- 3. 计算着色器 uniform ----------
-    g.compute->Use();
-    g.compute->SetVec3("uCamPos", camera->Position);
-    g.compute->SetVec3("uCamRight", camera->direction.right);
-    g.compute->SetVec3("uCamUp", camera->direction.up);
-    g.compute->SetVec3("uCamFront", camera->direction.front);
-    g.compute->SetFloat("uTanHalfFovY", std::tan(glm::radians(camera->attribute.zoom) * 0.5f));
-    g.compute->SetFloat("uAspect", static_cast<float>(width) / static_cast<float>(height));
-    g.compute->SetFloat("uTMax", camera->frustumPlane.far_plane);
-    g.compute->SetVec2("uResolution", vec2(static_cast<float>(width), static_cast<float>(height)));
-
-    // ---------- 4. 保存/切换 GL 状态并调度 ----------
-    const GLboolean depthWasEnabled = glIsEnabled(GL_DEPTH_TEST);
-    const GLboolean cullWasEnabled = glIsEnabled(GL_CULL_FACE);
-    const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
-
-    glBeginQuery(GL_TIME_ELAPSED, g.timerQuery);
-    const GLuint groupsX = static_cast<GLuint>((width + kGroupSize - 1) / kGroupSize);
-    const GLuint groupsY = static_cast<GLuint>((height + kGroupSize - 1) / kGroupSize);
-    glDispatchCompute(groupsX, groupsY, 1);
-    glEndQuery(GL_TIME_ELAPSED);
-
-    // 图像写入对后续纹理采样可见；SSBO 写入对回读可见
-    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT |
-                    GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-
-    // ---------- 5. 回读全局统计（仅 16 字节；调试视图允许同步） ----------
+    // ----------1.回读上一帧统计（上一帧已由围栏保证完成），再清零当前帧计数----------
     uint32_t counters[4] = {0u, 0u, 0u, 0u};
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g.statsSSBO);
-    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(counters), counters);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    VK::ReadBuffer(g.statsBuf, counters, sizeof(counters));
+    const uint32_t zeros[4] = {0u, 0u, 0u, 0u};
+    VK::UpdateBuffer(g.statsBuf, zeros, sizeof(zeros));
 
-    // ---------- 6. 调试显示：全屏四边形 ----------
-    glViewport(0, 0, width, height);
-    g.display->Use();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g.primaryTex);
-    g.display->SetInt("uPrimary", 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, g.statsTex);
-    g.display->SetInt("uStats", 1);
-    g.display->SetInt("uMode", settings.mode);
-    g.display->SetFloat("uDepthRange", settings.depthRange);
-    g.display->SetFloat("uHeatGain", settings.heatGain);
-
-    glBindVertexArray(g.quadVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
-
-    // 解绑纹理/程序
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glUseProgram(0);
-
-    // 恢复进入前的状态
-    if (depthWasEnabled) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    if (cullWasEnabled) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-    if (blendWasEnabled) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-
-    // ---------- 7. GL 错误检查（仅报告前几次）与计时/统计缓存 ----------
-    const GLenum glErr = glGetError();
-    if (glErr != GL_NO_ERROR && g.glErrorReports < 3) {
-        ++g.glErrorReports;
-        std::cerr << "[RT] 主射线调试渲染出现 GL 错误: 0x" << std::hex << glErr << std::dec << std::endl;
+    {
+        const double pixelCount = static_cast<double>(width) * static_cast<double>(height);
+        g.stats.valid = true;
+        g.stats.width = width;
+        g.stats.height = height;
+        g.stats.avgNodes = static_cast<float>(counters[0] / pixelCount);
+        g.stats.avgBoxTests = static_cast<float>(counters[1] / pixelCount);
+        g.stats.avgTriTests = static_cast<float>(counters[2] / pixelCount);
+        g.stats.hitRate = static_cast<float>(counters[3] / pixelCount);
     }
 
-    GLuint64 elapsedNs = 0;
-    glGetQueryObjectui64v(g.timerQuery, GL_QUERY_RESULT, &elapsedNs);
+    // ----------2.绑定TLAS/BLAS SSBO、统计SSBO与输出图像----------
+    // primary布局：0..3TLAS/BLAS（不含UV），4=统计SSBO，5/6输出图像，7UBO
+    VK::UpdateStorageBuffer(g.set, 0, tlas.GetTLASNodeSSBO());
+    VK::UpdateStorageBuffer(g.set, 1, tlas.GetInstanceSSBO());
+    VK::UpdateStorageBuffer(g.set, 2, tlas.GetBLASNodeSSBO());
+    VK::UpdateStorageBuffer(g.set, 3, tlas.GetTriangleSSBO());
+    VK::UpdateStorageBuffer(g.set, 4, g.statsBuf);
+    VK::UpdateStorageImage(g.set, 5, VK::GetFloatView(g.primaryImg));
+    VK::UpdateStorageImage(g.set, 6, VK::GetFloatView(g.statsImg));
+    VK::UpdateUniformBuffer(g.set, 7, g.uboBuf);
 
-    const double pixelCount = static_cast<double>(width) * static_cast<double>(height);
-    g.stats.valid = true;
-    g.stats.width = width;
-    g.stats.height = height;
-    g.stats.avgNodes = static_cast<float>(counters[0] / pixelCount);
-    g.stats.avgBoxTests = static_cast<float>(counters[1] / pixelCount);
-    g.stats.avgTriTests = static_cast<float>(counters[2] / pixelCount);
-    g.stats.hitRate = static_cast<float>(counters[3] / pixelCount);
+    // ----------3.更新计算着色器uniform----------
+    PrimaryUbo ubo{};
+    ubo.camPos = camera->Position;
+    ubo.camRight = camera->direction.right;
+    ubo.camUp = camera->direction.up;
+    ubo.camFront = camera->direction.front;
+    ubo.tanHalfFovY = std::tan(glm::radians(camera->attribute.zoom) * 0.5f);
+    ubo.aspect = static_cast<float>(width) / static_cast<float>(height);
+    ubo.tMax = camera->frustumPlane.far_plane;
+    ubo.resolution = vec2(static_cast<float>(width), static_cast<float>(height));
+    VK::UpdateBuffer(g.uboBuf, &ubo, sizeof(ubo));
 
+    // ----------4.调度计算----------
+    const uint32_t groupsX = static_cast<uint32_t>((width + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
+    const uint32_t groupsY = static_cast<uint32_t>((height + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
+    VK::TimerBegin();
+    VK::DispatchCompute(g.compute, g.set, groupsX, groupsY, 1);
+    VK::TimerEnd();
+
+    // ----------5.提交调试显示选择（EndFrame中由全屏管线呈现）----------
+    VK::PresentDebug(g.primaryImg, g.statsImg, settings.mode, settings.depthRange, settings.heatGain);
+
+    const double gpuMs = VK::LastGpuTimeMs();
     if (DEBUG_INFO_LV > 0 && (++g.logFrame == 1 || g.logFrame % 60 == 0)) {
         const double cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - cpuStart).count();
-        std::cout << "[RT] 主射线调试(" << ModeName(settings.mode) << ", " << width << "x" << height
+        std::cout << "[RT] 主射线调试(Vulkan, " << ModeName(settings.mode) << ", " << width << "x" << height
                   << "): 平均节点 " << std::fixed << std::setprecision(2) << g.stats.avgNodes
                   << ", 盒测试 " << g.stats.avgBoxTests
                   << ", 三角测试 " << g.stats.avgTriTests
                   << ", 命中率 " << (g.stats.hitRate * 100.0f) << "%"
-                  << ", 计算耗时 " << (static_cast<double>(elapsedNs) / 1e6) << " ms"
-                  << ", 提交+回读 " << cpuMs << " ms" << std::endl;
+                  << ", GPU " << gpuMs << " ms"
+                  << ", 提交 " << cpuMs << " ms" << std::endl;
     }
 }
 

@@ -8,7 +8,7 @@ template<typename Func>
 auto TaskQueue::PushTaskSync(Func&& func) {
     using R = std::invoke_result_t<Func>;
 
-    // 主线程：直接执行（可安全进行OpenGL操作）
+    // 主线程：直接执行（可安全进行Vulkan资源操作）
     if (IsMainThread()) {
         return func();
     }

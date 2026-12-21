@@ -1,237 +1,162 @@
 // src/graphics/shader.cpp
 #include "pch.h"
 #include <filesystem>
-#include <set>
-#include <cctype>
-
-// 别名
-using ifs = std::ifstream;
-namespace fs = std::filesystem;
+#include <fstream>
+#include <sstream>
+#include <mutex>
+#include <unordered_map>
 
 namespace Cubewright {
 
 namespace {
-    // GLSL标准没有#include，这里在CPU侧做一个轻量预处理器。
-    // 支持：#include"相对路径.glsl"（相对当前文件目录，可递归）、#pragma once（去重）。
-    // 注意：#version必须是着色器第一条有效指令，故被include的库文件不要写#version。
-    string LoadWithIncludes(const fs::path& filePath,
-                            std::set<string>& included,
-                            std::set<string>& stack) {
-        const string normalized = filePath.lexically_normal().generic_string();
 
-        // #pragma once：同一编译单元内只展开一次
-        if (included.count(normalized)) return "\n";
+// 模型图形管线缓存：相同(vertSpv,fragSpv)的Shader共享同一VkPipeline（引用计数）。
+// 避免每次放置预制体/加载模型都重新创建着色器模块与图形管线（vkCreateGraphicsPipelines开销较高）。
+struct ModelPipelineCacheEntry {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    int refs = 0;
+};
+std::mutex g_ModelPipelineMutex;
+std::unordered_map<string, ModelPipelineCacheEntry> g_ModelPipelineCache;
 
-        // 防循环include
-        if (stack.count(normalized)) {
-            std::cerr << "[ERROR_SHADER] 循环 include: " << normalized << std::endl;
-            return "\n";
-        }
-
-        ifs file(filePath);
-        if (!file.is_open()) {
-            std::cerr << "[ERROR_SHADER] include 文件读取失败: " << normalized << std::endl;
-            return "\n";
-        }
-
-        bool hasPragmaOnce = false;
-        string line;
-        string result;
-        const fs::path baseDir = filePath.parent_path();
-        stack.insert(normalized);
-
-        while (std::getline(file, line)) {
-            // 识别#pragma once
-            string t = line;
-            size_t a = t.find_first_not_of(" \t");
-            if (a != string::npos) {
-                t.erase(0, a);
-                size_t b = t.find_last_not_of(" \t\r");
-                if (b != string::npos) t.erase(b + 1);
-                if (t == "#pragma once") { hasPragmaOnce = true; continue; }
-            }
-
-            // 识别#include"xxx"
-            const string inc = "#include";
-            a = t.find_first_not_of(" \t");
-            if (a == 0 && t.compare(0, inc.size(), inc) == 0 &&
-                t.size() > inc.size() && std::isspace(static_cast<unsigned char>(t[inc.size()]))) {
-                size_t q1 = t.find('"');
-                size_t q2 = (q1 == string::npos) ? string::npos : t.find('"', q1 + 1);
-                if (q1 != string::npos && q2 != string::npos) {
-                    string rel = t.substr(q1 + 1, q2 - q1 - 1);
-                    // 参数化include不支持：给出明确报错，避免静默出错
-                    if (rel.find('$') != string::npos || rel.find("${") != string::npos) {
-                        std::cerr << "[ERROR_SHADER] 不支持参数化 include: " << rel << std::endl;
-                        result += "\n";
-                        continue;
-                    }
-                    fs::path incPath = baseDir / rel;
-                    result += LoadWithIncludes(incPath, included, stack);
-                    result += "\n";
-                    continue;
-                }
-            }
-            result += line;
-            result += "\n";
-        }
-
-        stack.erase(normalized);
-        if (hasPragmaOnce) included.insert(normalized);
-        return result;
-    }
+// 把Slang路径（.../resources/shaders/<stage>/<name>.slang）映射为SPIR-V/反射表路径：
+//   .../resources/shaders/spv/<stage>/<name>.<vert|frag>.<spv|refl>
+string SpvPathFor(const string& slangPath, const char* stageExt, const char* suffix) {
+    string out = slangPath;
+    // 统一为'/'分隔
+    for (char& c : out) if (c == '\\') c = '/';
+    const string marker = "resources/shaders/";
+    const size_t pos = out.find(marker);
+    if (pos != string::npos)
+        out = out.substr(0, pos + marker.size()) + "spv/" + out.substr(pos + marker.size());
+    const size_t dot = out.find_last_of('.');
+    const size_t slash = out.find_last_of('/');
+    if (dot != string::npos && (slash == string::npos || dot > slash))
+        out = out.substr(0, dot);
+    out += stageExt;
+    out += suffix;
+    return out;
 }
 
-string Shader::Load(const string& path) {
-    std::set<string> included;
-    std::set<string> stack;
-    return LoadWithIncludes(fs::path(path), included, stack);
-}
+} // namespace
 
-//创建着色器program
 Shader::Shader(
     const string& vertex_path, const string& fragment_path,
     const string& geometry_path, const string& compute_path
 ) {
-
-    if(vertex_path.empty() && fragment_path.empty() && geometry_path.empty() && compute_path.empty()) {
-        std::cerr << "[ERROR_SHADER] 着色器路径为空" << std::endl;
+    (void)geometry_path;
+    (void)compute_path;
+    if (vertex_path.empty() || fragment_path.empty()) {
+        if (!vertex_path.empty() || !fragment_path.empty() || !geometry_path.empty() || !compute_path.empty())
+            std::cerr << "[ERROR_SHADER] 着色器路径不完整（Vulkan 模型管线需要顶点与片段着色器）" << std::endl;
         return;
     }
-    std::vector<unsigned int> shaders;
-    m_ID = glCreateProgram();   // 创建着色器程序
-
-    /* ------------加载着色器------------ */
-
-    if(!vertex_path.empty()) shaders.push_back(InitVertexShader(vertex_path));
-    if(!fragment_path.empty()) shaders.push_back(InitFragmentShader(fragment_path));
-    if(!geometry_path.empty()) shaders.push_back(InitGeometryShader(geometry_path));
-    if(!compute_path.empty()) shaders.push_back(InitComputeShader(compute_path));
-
-    // 链接着色器程序
-    glLinkProgram(m_ID);
-    for(const auto& shader : shaders) glDeleteShader(shader);
-}
-
-// 创建专属着色器
-Shader::Shader(const string& path, GLenum type) {
-
-    if(path.empty()) {
-        std::cerr << "[ERROR_SHADER] 着色器路径为空" << std::endl;
+    if (!VK::IsReady()) {
+        std::cerr << "[ERROR_SHADER] Vulkan 后端未初始化，无法创建着色器: " << vertex_path << std::endl;
         return;
     }
-
-    m_ID = glCreateProgram();   // 创建着色器程序
-
-    unsigned int shader =
-        type == GL_VERTEX_SHADER   ? InitVertexShader(path)   :
-        type == GL_GEOMETRY_SHADER ? InitGeometryShader(path) :
-        type == GL_FRAGMENT_SHADER ? InitFragmentShader(path) :
-        type == GL_COMPUTE_SHADER  ? InitComputeShader(path)  :
-        0;
-
-    if(shader == 0) return;  // 编译失败处理
-    
-    // 链接着色器程序
-    glLinkProgram(m_ID);
-    glDeleteShader(shader);
-}
-
-unsigned int Shader::CompileShader(GLenum type, const string& source) {
-    unsigned int shader = glCreateShader(type);
-    const char* src = source.c_str();
-    glShaderSource(shader, 1, &src, nullptr);
-    glCompileShader(shader);
-    
-    // 错误检查
-    GLint success; char infoLog[512];
-
-    string err_type_str =
-        type == GL_VERTEX_SHADER   ? "VERTEX"   :
-        type == GL_GEOMETRY_SHADER ? "GEOMETRY" :
-        type == GL_FRAGMENT_SHADER ? "FRAGMENT" :
-        type == GL_COMPUTE_SHADER  ? "COMPUTE"  :
-        "UNKNOWN";
-
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-    if (!success) {
-        glGetShaderInfoLog(shader, 512, NULL, infoLog);
-        std::cerr << "着色器编译错误 (" << err_type_str << "):\n" << infoLog << std::endl;
-        return 0; // 返回0表示编译失败
-    }
-    return shader;
-}
-
-// 初始化顶点着色器程序
-int Shader::InitVertexShader(const string& path) {
-    if(path.empty()) return -1;
-    
-    string vert_code = Load(path);
-    if(vert_code.empty()) {
-        std::cerr << "[ERROR_SHADER] 顶点着色器内容为空: " << path << std::endl;
-        return -1;
-    }
-    unsigned int vert_shader = CompileShader(GL_VERTEX_SHADER, vert_code);  // 正确指定类型
-    if(vert_shader == 0) return -1;  // 编译失败处理
-    
-    glAttachShader(m_ID, vert_shader);
-    return vert_shader;
-}
-// 初始化片段着色器程序
-int Shader::InitFragmentShader(const string& path) {
-    if(path.empty()) return -1;
-    
-    string frag_code = Load(path);
-    if(frag_code.empty()) {
-        std::cerr << "[ERROR_SHADER] 片段着色器内容为空: " << path << std::endl;
-        return -1;
-    }
-    unsigned int frag_shader = CompileShader(GL_FRAGMENT_SHADER, frag_code);  // 正确指定类型
-    if(frag_shader == 0) return -1;  // 编译失败处理
-    
-    glAttachShader(m_ID, frag_shader);
-    return frag_shader;
-}
-// 初始化几何着色器程序
-int Shader::InitGeometryShader(const string& path) {
-    if(path.empty()) return -1;
-    
-    string geom_code = Load(path);
-    if(geom_code.empty()) {
-        std::cerr << "[ERROR_SHADER] 几何着色器内容为空: " << path << std::endl;
-        return -1;
+    const string vs = SpvPathFor(vertex_path, ".vert", ".spv");
+    const string fs = SpvPathFor(fragment_path, ".frag", ".spv");
+    const string cacheKey = vs + "|" + fs;
+    {
+        std::lock_guard<std::mutex> lock(g_ModelPipelineMutex);
+        auto it = g_ModelPipelineCache.find(cacheKey);
+        if (it != g_ModelPipelineCache.end() && it->second.pipeline != VK_NULL_HANDLE) {
+            m_Pipeline = it->second.pipeline;
+            ++it->second.refs;
+            m_PipelineCacheKey = cacheKey;
+        } else {
+            VkPipeline created = VK_NULL_HANDLE;
+            if (!VK::CreateModelPipeline(vs, fs, &created) || created == VK_NULL_HANDLE) return;
+            ModelPipelineCacheEntry e;
+            e.pipeline = created;
+            e.refs = 1;
+            g_ModelPipelineCache[cacheKey] = e;
+            m_Pipeline = created;
+            m_PipelineCacheKey = cacheKey;
+        }
     }
 
-    unsigned int geom_shader = CompileShader(GL_GEOMETRY_SHADER, geom_code);  // 正确指定类型
-    if(geom_shader == 0) return -1;  // 编译失败处理
-    
-    glAttachShader(m_ID, geom_shader);
-    return geom_shader;
-}
-// 初始化计算着色器程序
-int Shader::InitComputeShader(const string& path) {
-    if(path.empty()) return -1;
-    
-    string comp_code = Load(path);
-    if(comp_code.empty()) {
-        std::cerr << "[ERROR_SHADER] 计算着色器内容为空: " << path << std::endl;
-        return -1;
+    // 读取UBO反射表：顶点优先，顶点无UBO时用片段
+    if (!LoadReflection(SpvPathFor(vertex_path, ".vert", ".refl"))) {
+        if (!LoadReflection(SpvPathFor(fragment_path, ".frag", ".refl"))) {
+            std::cerr << "[ERROR_SHADER] 未能读取反射表（无 UBO 成员）: " << vertex_path << std::endl;
+        }
     }
-    unsigned int comp_shader = CompileShader(GL_COMPUTE_SHADER, comp_code);  // 正确指定类型
-    if(comp_shader == 0) return -1;  // 编译失败处理
-    
-    glAttachShader(m_ID, comp_shader);
-    return comp_shader;
+    if (m_UboSize > 0) m_UboShadow.assign(m_UboSize, 0);
 }
 
-Shader::~Shader() { glDeleteProgram(m_ID); }
+Shader::~Shader() {
+    Destroy();
+}
 
-void Shader::Use() const { glUseProgram(m_ID); }
+void Shader::Destroy() {
+    if (m_Pipeline == VK_NULL_HANDLE) return;
+    std::lock_guard<std::mutex> lock(g_ModelPipelineMutex);
+    if (!m_PipelineCacheKey.empty()) {
+        auto it = g_ModelPipelineCache.find(m_PipelineCacheKey);
+        if (it != g_ModelPipelineCache.end() && it->second.pipeline == m_Pipeline) {
+            if (--it->second.refs <= 0) {
+                VkDevice dev = VK::Device();
+                if (dev != VK_NULL_HANDLE) vkDestroyPipeline(dev, m_Pipeline, nullptr);
+                g_ModelPipelineCache.erase(it);
+            }
+            m_Pipeline = VK_NULL_HANDLE;
+            m_PipelineCacheKey.clear();
+            return;
+        }
+    }
+    // 未命中缓存（异常路径）：直接销毁
+    VkDevice dev = VK::Device();
+    if (dev != VK_NULL_HANDLE) vkDestroyPipeline(dev, m_Pipeline, nullptr);
+    m_Pipeline = VK_NULL_HANDLE;
+    m_PipelineCacheKey.clear();
+}
+
+bool Shader::LoadReflection(const string& reflPath) {
+    std::ifstream f(reflPath);
+    if (!f.is_open()) return false;
+    uint32_t size = 0;
+    std::unordered_map<string, uint32_t> offsets;
+    string line;
+    while (std::getline(f, line)) {
+        if (line.empty()) continue;
+        std::istringstream iss(line);
+        string key;
+        iss >> key;
+        if (key == "@size") {
+            iss >> size;
+            continue;
+        }
+        uint32_t off = 0;
+        string code;
+        if (!(iss >> off >> code)) continue;
+        offsets.emplace(key, off);
+    }
+    if (size == 0) return false;
+    m_UboSize = size;
+    m_Offsets = std::move(offsets);
+    return true;
+}
+
+void Shader::WriteMember(const string& name, const void* data, size_t bytes) const {
+    if (m_UboSize == 0 || m_UboShadow.empty() || !data) return;
+    auto it = m_Offsets.find(name);
+    if (it == m_Offsets.end()) return;
+    const uint64_t off = it->second;
+    if (off + bytes > m_UboSize) return;
+    memcpy(m_UboShadow.data() + off, data, bytes);
+}
+
+void Shader::Use() const {
+    VK::SetActiveShader(const_cast<Shader*>(this));
+}
 
 void Shader::ApplyCamera(const Camera* camera, float aspect) const {
+    if (!camera) return;
     mat4 projection = glm::perspective(
         glm::radians(camera->attribute.zoom),
-        aspect,    // 使用宽高比而不是固定分辨率
+        aspect,
         camera->frustumPlane.near_plane,
         camera->frustumPlane.far_plane
     );
@@ -239,29 +164,29 @@ void Shader::ApplyCamera(const Camera* camera, float aspect) const {
     SetMat4("view", camera->GetViewMat());
 }
 
-// 乱七八糟的Setters
-void Shader::SetViewPos(const vec3& pos) { SetVec3("viewPos", pos); }
-void Shader::SetLightSpaceMat(const mat4& matrix) { SetMat4("lightSpaceMatrix", matrix); }
+void Shader::SetViewPos(const vec3& pos) const { SetVec3("viewPos", pos); }
+void Shader::SetLightSpaceMat(const mat4& matrix) const { SetMat4("lightSpaceMatrix", matrix); }
 
 void Shader::SetMat4(const string& name, const mat4& mat) const {
-    glUniformMatrix4fv( glGetUniformLocation(m_ID, name.c_str()), 1, GL_FALSE, &mat[0][0] );
+    WriteMember(name, &mat[0][0], sizeof(float) * 16);
 }
-void Shader::SetVec2(const string& name, const vec2& value) {
-    glUniform2fv( glGetUniformLocation(m_ID, name.c_str()), 1, &value[0] );
+void Shader::SetVec2(const string& name, const vec2& value) const {
+    WriteMember(name, &value[0], sizeof(float) * 2);
 }
-void Shader::SetVec3(const string& name, const vec3& value) {
-    glUniform3fv( glGetUniformLocation(m_ID, name.c_str()), 1, &value[0] );
+void Shader::SetVec3(const string& name, const vec3& value) const {
+    WriteMember(name, &value[0], sizeof(float) * 3);
 }
-void Shader::SetVec4(const string& name, const vec4& value) {
-    glUniform4fv( glGetUniformLocation(m_ID, name.c_str()), 1, &value[0] );
+void Shader::SetVec4(const string& name, const vec4& value) const {
+    WriteMember(name, &value[0], sizeof(float) * 4);
 }
-void Shader::SetFloat(const string& name, float value) {
-    glUniform1f(glGetUniformLocation(m_ID, name.c_str()), value);
+void Shader::SetFloat(const string& name, float value) const {
+    WriteMember(name, &value, sizeof(float));
 }
 void Shader::SetInt(const string& name, int value) const {
-    glUniform1i(glGetUniformLocation(m_ID, name.c_str()), value);
+    WriteMember(name, &value, sizeof(int));
 }
-void Shader::SetBool(const string& name, bool value) {
-    glUniform1i(glGetUniformLocation(m_ID, name.c_str()), static_cast<int>(value));
+void Shader::SetBool(const string& name, bool value) const {
+    const int v = value ? 1 : 0;
+    WriteMember(name, &v, sizeof(int));
 }
 }   // namespace Cubewright

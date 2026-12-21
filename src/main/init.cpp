@@ -5,7 +5,7 @@
 #include "core/settings.h"
 #include "graphics/rt_render.h"
 #include "graphics/rt_path_tracer.h"
-#include "graphics/rt_backend.h"
+#include "graphics/vk.h"
 
 namespace Cubewright {
 
@@ -13,11 +13,17 @@ namespace Cubewright {
 // Init函数
 GLFWwindow* Init(int argc, char* argv[]) {
 
-    /* 解析参数 */
+    /* 解析参数*/
     if(argc != 0) parsing_arguments(argc, argv);
 
     init_program_core();    // 程序核心
     WINDOW::Init(1920, 1080, "Cubewright");
+    if (!VK::Init(WINDOW::GetWindow())) {
+        std::cerr << "[INITER_ERROR] Vulkan 初始化失败" << std::endl;
+        exit(EXIT_FAILURE);
+    }
+    std::cout << "Vulkan: " << VK::VersionString() << std::endl;
+    std::cout << "GPU: " << VK::DeviceName() << std::endl;
     Renderer::Init();       // 渲染器
     init_managers();        // 场景与预制体
     init_camera();          // 摄像机
@@ -30,12 +36,15 @@ GLFWwindow* Init(int argc, char* argv[]) {
 
     SCENE_MNG->Init();      // 场景管理器
     UIMng::Init();          // GUI（此处创建ImGui上下文）
+    if (!VK::InitImGuiBackend()) {
+        std::cerr << "[INITER_ERROR] ImGui Vulkan 后端初始化失败" << std::endl;
+    }
     // 应用主题：UIMng::Init()已按Data().theme配置了初始样式，这里同步响应式基准
     UIMng::SetTheme(Settings::Data().theme);
     // 应用设置：必须在UIMng::Init()之后，因为ApplyVideo会使用ImGui::GetIO()
     Settings::ApplyAll(Camera::GetCamera());
 
-    /* ----------结束------------ */
+    /* ----------结束------------*/
     std::cout << "[INITER] 初始化阶段结束\n" << std::endl;
 
     // 返回窗口
@@ -59,7 +68,7 @@ void parsing_arguments(int argc, char* argv[]) {
         if(arg == "-nolod") DEBUG_LOD_ENABLED = false; // 关闭LOD（性能对比用）
     }
 }
-// 程序核心初始化(如GLFW,GLAD,ThreadModules,etc.)
+// 程序核心初始化（GLFW、线程池等）
 void init_program_core() {
 
     // 分配线程数量：默认异步模式用CPU核心数，同步安全模式只需1个
@@ -68,7 +77,7 @@ void init_program_core() {
     const unsigned int MAX_THREADS = DEBUG_SYNC_MODE ? 1 : cores;
     Cubewright::Loaders::Resource::Init(MAX_THREADS);
 
-/* ----------OpenGL检查------------ */
+    // 初始化GLFW（仅窗口/输入，不创建任何图形上下文；渲染上下文由Vulkan后端创建）
     if (!glfwInit()) {
         std::cerr << "[INITER_ERROR] GLFW初始化失败" << std::endl;
         exit(EXIT_FAILURE);

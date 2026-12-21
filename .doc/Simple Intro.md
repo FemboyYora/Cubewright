@@ -1,9 +1,9 @@
 # （一）项目介绍
 项目名：Cubewright（方寸造物）
 程序语言：C/C++ (标准库版本: C++23)
-使用的图形库：OpenGL 4.6
-开发依赖库：OpenGL三件套(GLFW + Glad + GLM), JSON, DearImGui, Assimp, STB_image
-简介：一个3D图形渲染的游戏引擎项目，使用OpenGL图形库以探索游戏开发和计算机图形学的知识。
+使用的图形 API：Vulkan 1.3（计算着色器+动态渲染）
+开发依赖库：Vulkan, GLFW, GLM, JSON, DearImGui, Assimp, STB_image, TinyBVH, NRD, Slang
+简介：一个3D图形渲染的游戏引擎项目，使用 Vulkan 与 Slang 着色器探索游戏开发和计算机图形学的知识。
 基础操作说明：WASD移动, Space/Shift上升/下降, 鼠标滚轮调整FOV, 按住ALT呼出鼠标, F11切换全屏模式
 面板说明：F3调试面板，E编辑模式面板，C预设库面板，ESC暂停菜单与设置面板
 
@@ -23,9 +23,10 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
    "lod": { "enabled": true, "ratios": [0.40, 0.15], "thresholds": [0.22, 0.07] }
    ```
    其中 ratios 为 LOD1/LOD2 相对原始顶点数的保留比例; thresholds 为屏幕空间覆盖率阈值(低于阈值切到更粗层级). 命令行 `-nolod` 可整体关闭 LOD 以便性能对比, `-debug2` 会输出各帧三角形分层统计.
+5. 路径追踪: 基于 Vulkan 计算着色器的迭代式蒙特卡洛路径追踪(支持 NEE 直接光采样、俄罗斯轮盘赌、纹理数组采样与 alpha 裁剪); 两级 TLAS/BLAS 加速结构, 场景模型/变换/网格变化时在 IO 线程异步重建; 降噪支持 NVIDIA NRD (REBLUR_DIFFUSE_SPECULAR, 带 G-buffer 与刚体运动向量) 与引导图 À-Trous 滤波; 自动曝光、ACES/Reinhard/Linear 色调映射与精确 sRGB 输出. 另有光追混合模式(光追阴影 + AO)与主射线遍历调试视图. 设置 > 图像中可切换管线与全部参数.
 
 ## TODO
-1. 实现全局光照(屏幕光遮蔽): 包括阴影, 全局光照衰减, 全局光照遮挡, 全局光照反射等.
+1. ~~实现全局光照(屏幕光遮蔽): 包括阴影, 全局光照衰减, 全局光照遮挡, 全局光照反射等~~ (已实现路径追踪与光追阴影/AO 混合; 屏幕空间后处理如 Bloom/体积光/SSR 待续).
 2. 骨骼与动画系统: 实现了骨骼系统(基于Assimp库), 包括骨骼重定向、绑定、关键帧、线性/非线性动画等.
 3. 物理引擎: 实现基本的物理引擎(基于Bullet库), 包括刚体、碰撞体、触发体、摩擦力、重力、弹簧、滑动摩擦力、碰撞反馈、碰撞检测等.
 4. 性能优化
@@ -135,7 +136,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 └── resources/ (资源文件)
     ├── animations/ (动画文件)
     │   └── (动画元数据文件, 暂无内容)
-    ├── shaders/ (glsl格式的着色器源码文件)
+    ├── shaders/ (Slang 着色器源码文件 .slang 与编译产物 spv/)
     │   ├── core/ (核心着色器)
     │   │   ├── fragment/ (片段着色器)
     │   │   ├── vertex/ (顶点着色器)

@@ -2,6 +2,9 @@
 // 预设库数据表：7个预制体的元数据+可编辑参数，取代硬编码数组。
 #pragma once
 #include "prefabs/geometry.h"
+#include "utils/json_config.h"
+
+namespace Cubewright { class Model; }
 
 namespace Cubewright::Prefabs {
 
@@ -40,8 +43,18 @@ struct PresetParams {
 const std::vector<PresetEntry>& AllPresets();
 
 // 放置：根据预制体类型+参数，在当前场景相机前方创建实例
-// 返回是否成功
-bool PlacePreset(const PresetEntry& entry, const PresetParams& params, class Camera* camera);
+// preloadedModel：加载收尾恢复存档时传入预加载好的自定义模型，避免同步加载
+// asyncCustomModel：运行期点击放置自定义模型时异步加载（加载完成后自动登记实例，不阻塞当前帧）
+bool PlacePreset(const PresetEntry& entry, const PresetParams& params, class Camera* camera,
+                 ::Cubewright::Model* preloadedModel = nullptr, bool asyncCustomModel = true);
+
+// 场景存档中的自定义模型预制体预加载描述（加载阶段与场景模型并行异步加载）
+struct CustomPrefabPreload {
+    string key;               // 匹配存档条目的键
+    string modelPath;         // 模型文件完整路径
+    Utils::ModelConfig config;
+};
+std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir);
 
 // 最近放置的对象（供“应用设置”修改）。放置时自动记录。
 // 一个handle对应一个已放置实例；类型与PresetEntry.type一致。
@@ -57,13 +70,13 @@ struct PlacedHandle {
 PlacedHandle LastPlaced();
 
 // 把当前参数应用到指定已放置对象（变换/颜色/自发光/光源强度与尺寸）
-// updateVisual=false 时跳过几何体颜色纹理/自发光的重上传，仅更新变换——供拖拽 transform 时每帧轻量实时调用
+// updateVisual=false时跳过几何体颜色纹理/自发光的重上传，仅更新变换——供拖拽transform时每帧轻量实时调用
 bool ApplyParams(const PlacedHandle& handle, const PresetParams& params, bool updateVisual = true);
 
 // 已放置的预制体实例（供编辑面板“预制体列表”展示与编辑）
 struct PlacedInstance {
     string id;          // 稳定唯一id，如"point_light_2"
-    string name;        // 显示名，自动编号："点光"、"点光2" ...
+    string name;        // 显示名，自动编号："点光"、"点光2"...
     string typeName;    // 类型可读名，如"点光"
     PresetType type;
     int presetIndex = 0; // 对应AllPresets()的下标

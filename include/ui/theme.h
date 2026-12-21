@@ -6,7 +6,7 @@ namespace Cubewright::UI {
 
 // 主题调色板：把散落在各UI文件里的硬编码颜色集中管理。
 // 每个语义色根据当前主题（UIMng::IsLightTheme()）返回深色或浅色版本。
-// 用法：Theme::Text() /Theme::CardBg()等，返回ImVec4；需要ImU32时用ImColor(Theme::X())。
+// 用法：Theme::Text()/Theme::CardBg()等，返回ImVec4；需要ImU32时用ImColor(Theme::X())。
 namespace Theme {
 
 inline bool Light() { return UIMng::IsLightTheme(); }

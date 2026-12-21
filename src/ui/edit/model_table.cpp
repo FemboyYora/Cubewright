@@ -11,6 +11,8 @@
 #include "utils/graphic_drawing.inl"
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
+#include "graphics/vk.h"
+#include "utils/defines.h"
 
 namespace Cubewright {
     extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
@@ -196,11 +198,13 @@ void CMTP::ModelCard(const string& model_name, float width, float height) {
         ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : 
         ImVec4(0.8f, 0.8f, 0.8f, 1.0f);
 
-    unsigned int previewID = 0;
+    // Vulkan后端下Texture::ID是VK纹理句柄，ImGui绘制需要转换后的ImGui纹理ID（VkDescriptorSet）；
+    // 直接把原始句柄当ImTextureID传入会在模型列表绘制卡片时绑定无效描述符集导致崩溃。
+    unsigned long long previewID = 0;
     if (auto it = s_PreviewTextures.find(model_name); it != s_PreviewTextures.end()) {
         const TexturePtr& preview = it->second;
         if (preview && preview->State.load() == Texture::LoadState::Ready) {
-            previewID = preview->ID.load();
+            previewID = VK::GetImGuiTextureId(preview->ID.load());
         }
     }
 
@@ -295,7 +299,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
     
     ImGui::Spacing(); // 减少间距
     
-    // 模型控制区域 
+    // 模型控制区域
     // 查找对应的模型实例
     Model* targetModel = nullptr;
     for (auto* model : MODEL_POINTERS) {
@@ -318,73 +322,47 @@ void CMTP::RenderModelDetail(Camera* camera) {
 void CMTP::RenderPreviewFor(Model* model) {
     using namespace glm;
 
-    // 确保FBO已初始化
+    // 确保预览着色器已初始化
     if (!s_FBO_Inited) InitFramebuffer();
 
-    // 保存当前OpenGL状态
-    GLint last_framebuffer;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &last_framebuffer);
-    GLint last_viewport[4];
-    glGetIntegerv(GL_VIEWPORT, last_viewport);
-    GLboolean last_depth_test = glIsEnabled(GL_DEPTH_TEST);
-    GLint last_program;
-    glGetIntegerv(GL_CURRENT_PROGRAM, &last_program);
-    GLint last_texture;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
-    GLboolean last_cull_face = glIsEnabled(GL_CULL_FACE);
-    GLboolean last_blend = glIsEnabled(GL_BLEND);
-
     const ImVec2 preview_size = ImGui::GetContentRegionAvail();
+    // 离屏预览目标为固定方形（1024x1024），显示区域取内容区内的最大正方形以避免拉伸
+    const float side = std::max(1.0f, std::min(preview_size.x, preview_size.y));
 
-    // 调整FBO纹理大小以匹配预览窗口
-    if (preview_size.x > 0 && preview_size.y > 0) {
-        glBindTexture(GL_TEXTURE_2D, m_Texture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, (int)preview_size.x, (int)preview_size.y, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glBindRenderbuffer(GL_RENDERBUFFER, m_RBO);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (int)preview_size.x, (int)preview_size.y);
-        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    if (preview_size.x > 0.0f && preview_size.y > 0.0f && m_PreviewShader) {
+        // 开始Vulkan离屏预览通道（固定1024x1024，清除颜色/深度，负高度视口对齐GL相机约定）
+        VK::BeginPreviewRaster();
+
+        mat4 projection = perspective(radians(45.0f), 1.0f, 0.1f, 100.0f);
+        mat4 view = lookAt(vec3(0.0f, 1.0f, 3.0f), vec3(0.0f, 0.0f, 0.0f), vec3(0.0f, 1.0f, 0.0f));
+
+        m_PreviewShader->Use();
+        m_PreviewShader->SetMat4("projection", projection);
+        m_PreviewShader->SetMat4("view", view);
+
+        if (model) {
+            mat4 modelMat = mat4(1.0f);
+            modelMat = translate(modelMat, vec3(0.0f, -1.0f, 0.0f));
+            modelMat = scale(modelMat, model->m_Scale * 0.3f);
+            modelMat = rotate(modelMat, model->m_Rotation.x, vec3(1.0f, 0.0f, 0.0f));
+            modelMat = rotate(modelMat, model->m_Rotation.y, vec3(0.0f, 1.0f, 0.0f));
+            modelMat = rotate(modelMat, model->m_Rotation.z, vec3(0.0f, 0.0f, 1.0f));
+            m_PreviewShader->SetMat4("model", modelMat);
+            m_PreviewShader->SetInt("texture_diffuse1", 0);
+
+            mat4 originalModelMatrix = model->GetModelMatrix();
+            model->SetModelMatrix(modelMat);
+            model->DrawCall(nullptr, false);
+            model->SetModelMatrix(originalModelMatrix);
+        }
+
+        // 结束预览通道（颜色转入可采样布局）
+        VK::EndPreviewRaster();
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, m_Framebuffer);
-    glViewport(0, 0, (int)preview_size.x, (int)preview_size.y);
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_DEPTH_TEST);
-
-    mat4 projection = perspective(radians(45.0f),
-        preview_size.x / std::max(preview_size.y, 1.0f), 0.1f, 100.0f);
-    mat4 view = lookAt(vec3(0.0f, 1.0f, 3.0f), vec3(0.0f, 0.0f, 0.0f), vec3(0.0f, 1.0f, 0.0f));
-
-    m_PreviewShader->Use();
-    m_PreviewShader->SetMat4("projection", projection);
-    m_PreviewShader->SetMat4("view", view);
-
-    if (model) {
-        mat4 modelMat = mat4(1.0f);
-        modelMat = translate(modelMat, vec3(0.0f, -1.0f, 0.0f));
-        modelMat = scale(modelMat, model->m_Scale * 0.3f);
-        modelMat = rotate(modelMat, model->m_Rotation.x, vec3(1.0f, 0.0f, 0.0f));
-        modelMat = rotate(modelMat, model->m_Rotation.y, vec3(0.0f, 1.0f, 0.0f));
-        modelMat = rotate(modelMat, model->m_Rotation.z, vec3(0.0f, 0.0f, 1.0f));
-        m_PreviewShader->SetMat4("model", modelMat);
-        m_PreviewShader->SetInt("texture_diffuse1", 0);
-
-        mat4 originalModelMatrix = model->GetModelMatrix();
-        model->SetModelMatrix(modelMat);
-        model->DrawCall(nullptr, false);
-        model->SetModelMatrix(originalModelMatrix);
-    }
-
-    glBindFramebuffer(GL_FRAMEBUFFER, last_framebuffer);
-    glViewport(last_viewport[0], last_viewport[1], last_viewport[2], last_viewport[3]);
-    if (last_depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    if (last_cull_face) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-    if (last_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    glUseProgram(last_program);
-    glBindTexture(GL_TEXTURE_2D, last_texture);
-
-    ImGui::Image(ImTextureRef((ImTextureID)(intptr_t)m_Texture), preview_size, ImVec2(0, 1), ImVec2(1, 0));
+    const ImTextureID previewTex = reinterpret_cast<ImTextureID>(
+        static_cast<uintptr_t>(VK::PreviewImGuiId()));
+    ImGui::Image(ImTextureRef(previewTex), ImVec2(side, side));
 }
 
 // 模型预览渲染（复用RenderPreviewFor）
@@ -409,40 +387,16 @@ void CMTP::RenderModelPreview() {
                        IM_COL32(150, 150, 150, 180), hintStr.c_str());
 }
 
-// 初始化帧缓冲
+// 初始化预览着色器（Vulkan离屏目标由VK后端内部管理）
 void CMTP::InitFramebuffer() {
     if (s_FBO_Inited) return;
-    
-    // 创建帧缓冲
-    glGenFramebuffers(1, &m_Framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, m_Framebuffer);
-    
-    // 创建纹理附件
-    glGenTextures(1, &m_Texture);
-    glBindTexture(GL_TEXTURE_2D, m_Texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 800, 600, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_Texture, 0);
-    
-    // 创建渲染缓冲对象（用于深度和模板附件）
-    glGenRenderbuffers(1, &m_RBO);
-    glBindRenderbuffer(GL_RENDERBUFFER, m_RBO);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 800, 600);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_RBO);
-    
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::cerr << "Framebuffer is not complete!" << std::endl;
-    }
-    
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    
+
     // 创建简化的预览着色器
     m_PreviewShader = new Shader(
-        VSH_PATH + string("model/preview.glsl"),
-        FSH_PATH + string("model/preview.glsl")
+        VSH_PATH + string("model/preview.slang"),
+        FSH_PATH + string("model/preview.slang")
     );
-    
+
     s_FBO_Inited = true;
 }
 
@@ -536,7 +490,10 @@ void CMTP::ModelActions(Model* model, Camera* camera) {
     // 删除按钮
     ImGui::PushID(("##Remove_"+ model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_TRASH " ") + L("edit.delete_model")).c_str(), buttonSize)) {
+        m_SelectedModel.clear(); // 先清空选中，删除后本函数立刻返回，避免继续访问已删除的model
         model->Delete();
+        ImGui::PopID();
+        return;
     }
     ImGui::PopID();
 
@@ -557,10 +514,8 @@ void CMTP::SelectModelByName(const string& name) {
 
 void CMTP::Cleanup() {
     if (s_FBO_Inited) {
-        glDeleteFramebuffers(1, &m_Framebuffer);
-        glDeleteTextures(1, &m_Texture);
-        glDeleteRenderbuffers(1, &m_RBO);
         delete m_PreviewShader;
+        m_PreviewShader = nullptr;
         s_FBO_Inited = false;
     }
 }

@@ -2,7 +2,6 @@
 #include "pch.h"
 #include "ui/settings/video.h"
 #include "core/settings.h"
-#include "graphics/rt_backend.h"
 #include "graphics/rt_path_tracer.h"
 #include "graphics/rt_render.h"
 #include "graphics/hybrid_renderer.h"
@@ -15,64 +14,37 @@ namespace Cubewright {
 namespace Cubewright::UI {
 
 namespace {
-    // 渲染管线值：0=光栅化(Raster) 1=光线追踪(空壳) 2=路径追踪(Path)
-    // 唯一数据源是 Settings::Data().renderPipeline（持久化到 settings.json）。
+    // 渲染管线值：0=光栅化(Raster)1=光线追踪(空壳)2=路径追踪(Path)
+    // 唯一数据源是Settings::Data().renderPipeline（持久化到settings.json）。
     constexpr int PIPE_RASTER = 0, PIPE_RAY = 1, PIPE_PATH = 2;
 
-    // RTX 可用性：OptiX 初始化是幂等的，首次探测后缓存结果（避免每帧 LoadLibrary/cwo_init）。
-    // 设置面板渲染时 GL 上下文是当前，可安全初始化。
-    static int s_RTXAvailable = -1; // -1=未探测 0=不可用 1=可用
-    static bool ProbeRTX() {
-        if (s_RTXAvailable < 0) {
-            s_RTXAvailable = RT::PTBackends::OptiX().Initialize() ? 1 : 0;
-        }
-        return s_RTXAvailable != 0;
-    }
-
-    // 自定义"渲染管线"下拉：光追/路径追踪在无 RTX 时置灰不可选
+    // 渲染管线下拉：全部基于Vulkan后端（光栅化/混合/路径追踪），无额外硬件门槛
     static void RenderPipelineCombo() {
         const char* labels[3] = {
             L("settings.video.pipeline_raster").c_str(),
             L("settings.video.pipeline_ray").c_str(),
             L("settings.video.pipeline_path").c_str()
         };
-        const bool rtx = ProbeRTX();
         auto& cfg = Settings::Data();
-        // 无 RTX 时强制显示光栅化（防御：启动时 ApplyRenderPipeline 已回退，这里再兜底）
-        const int current = rtx ? std::clamp(cfg.renderPipeline, 0, 2) : PIPE_RASTER;
-        if (!rtx && cfg.renderPipeline != PIPE_RASTER) cfg.renderPipeline = PIPE_RASTER;
+        const int current = std::clamp(cfg.renderPipeline, 0, 2);
         ImGui::Text(L("settings.video.pipeline").c_str());
         ImGui::SetNextItemWidth(US::S(200.0f));
         if (ImGui::BeginCombo("##RenderPipeline", labels[current])) {
             for (int i = 0; i < 3; ++i) {
-                const bool disabled = (i != 0) && !rtx; // 光栅化始终可选
-                if (disabled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-                if (ImGui::Selectable(labels[i], current == i,
-                                      disabled ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None)) {
-                    if (!disabled && i != current) {
-                        cfg.renderPipeline = i;
-                        Settings::ApplyRenderPipeline(); // 统一应用（含后端/全局开关/重置）
-                    }
+                if (ImGui::Selectable(labels[i], current == i) && i != current) {
+                    cfg.renderPipeline = i;
+                    Settings::ApplyRenderPipeline();
                 }
-                if (disabled) ImGui::PopStyleColor();
             }
             ImGui::EndCombo();
         }
-        if (!rtx) {
-            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.4f, 1.0f), "%s",
-                               L("settings.video.pipeline_no_rtx").c_str());
-            if (!RT::PTBackends::OptiX().LastError().empty()) {
-                ImGui::TextDisabled("%s", RT::PTBackends::OptiX().LastError().c_str());
-            }
-        }
     }
 
-    // ---------------- 以下为原 F3 光追参数区（迁移而来） ----------------
+    // ----------------以下为原F3光追参数区（迁移而来）----------------
 
     static void RenderRayDebugParams(); // 前向声明（调试视图在路径追踪参数区顶部调用）
 
-    static void RenderPathTracingParams(bool rtx) {
-        (void)rtx;
+    static void RenderPathTracingParams() {
         // 主射线调试视图：替代渐进路径追踪，显示法线/深度等调试信息
         if (ImGui::Checkbox(L("settings.video.ray_debug").c_str(), &RT_DEBUG)) {
             RT_PATH_TRACING = !RT_DEBUG;
@@ -84,52 +56,68 @@ namespace {
             return;
         }
 
-        // 路径追踪后端：仅 RTX 时可切换（GLSL compute / OptiX RT Core）
-        {
-            const string backendNames = L("panel.pt_backend");
-            const size_t sep = backendNames.find('|');
-            const string nameGL = sep == string::npos ? backendNames : backendNames.substr(0, sep);
-            const string nameOptix = sep == string::npos ? string() : backendNames.substr(sep + 1);
-            const char* kBackendNames[2] = { nameGL.c_str(), nameOptix.c_str() };
-            int backend = RT::PTBackends::Current()->Kind() == RT::PTBackendKind::OptiX ? 1 : 0;
-            if (ImGui::Combo(L("panel.pt_backend_label").c_str(), &backend, kBackendNames, 2)) {
-                RT::PTBackends::SetCurrent(backend == 1
-                    ? static_cast<RT::IPTBackend*>(&RT::PTBackends::OptiX())
-                    : static_cast<RT::IPTBackend*>(&RT::PTBackends::GL()));
-                RT::PathTracer::RequestReset();
-            }
-            if (backend == 1) {
-                const string err = RT::PTBackends::OptiX().LastError();
-                if (!err.empty()) ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
-                                                     L("panel.pt_backend_err").c_str(), err.c_str());
-            }
-        }
-
         RT::PathTracerSettings& pt = RT::PathTracer::Settings();
         ImGui::SliderInt(L("panel.pt_depth").c_str(), &pt.maxDepth, 1, 12);
-        ImGui::SliderFloat(L("panel.pt_exposure").c_str(), &pt.exposure,
-                           0.05f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        // 呈现：手动曝光或自动曝光（对数平均亮度适应+EV补偿），以及色调映射算子
+        ImGui::Checkbox(L("panel.pt_auto_exposure").c_str(), &pt.autoExposure);
+        if (pt.autoExposure) {
+            ImGui::SliderFloat(L("panel.pt_exposure_comp").c_str(), &pt.exposureCompensation,
+                               -4.0f, 4.0f, "%+.2f EV");
+            ImGui::SliderFloat(L("panel.pt_exposure_target").c_str(), &pt.exposureTarget,
+                               0.02f, 0.8f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        } else {
+            ImGui::SliderFloat(L("panel.pt_exposure").c_str(), &pt.exposure,
+                               0.05f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        }
+        {
+            const std::string t0 = L("panel.pt_tonemap_aces");
+            const std::string t1 = L("panel.pt_tonemap_reinhard");
+            const std::string t2 = L("panel.pt_tonemap_linear");
+            const char* toneItems[3] = {t0.c_str(), t1.c_str(), t2.c_str()};
+            ImGui::Combo(L("panel.pt_tonemap").c_str(), &pt.toneMapMode, toneItems, 3);
+        }
+        // 外观调校：镜面强度（压油亮高光）/饱和度/对比度（去惨白）
+        if (ImGui::CollapsingHeader(L("panel.pt_look").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::SliderFloat(L("panel.pt_specular_scale").c_str(), &pt.specularScale, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat(L("panel.pt_saturation").c_str(), &pt.saturation, 0.5f, 2.0f, "%.2f");
+            ImGui::SliderFloat(L("panel.pt_contrast").c_str(), &pt.contrast, 0.7f, 1.4f, "%.2f");
+            ImGui::TextColored(ImVec4(0.65f, 0.75f, 0.85f, 1.0f), "%s",
+                               L("panel.pt_look_hint").c_str());
+        }
         ImGui::SliderInt(L("panel.pt_spp").c_str(), &pt.samplesPerFrame, 1, 16);
         ImGui::Checkbox(L("panel.pt_nee").c_str(), &pt.directLighting);
         ImGui::Checkbox(L("panel.pt_rr").c_str(), &pt.russianRoulette);
         ImGui::SliderInt(L("panel.pt_rr_depth").c_str(), &pt.rrStartDepth, 0, 8);
 
-        // 降噪参数按后端区分：OptiX 的 AI 降噪是一次性 invoke，没有"遍数/强度"概念。
-        const bool isOptix = RT::PTBackends::Current()->Kind() == RT::PTBackendKind::OptiX;
-        if (isOptix) {
-            ImGui::Checkbox(L("panel.pt_denoise_optix").c_str(), &pt.denoise);
-            if (pt.denoise) {
-                ImGui::SliderFloat(L("panel.pt_blend").c_str(), &pt.denoiseBlend,
-                                   0.0f, 1.0f, "%.2f");
+        // 降噪：下拉选择降噪器（NRD REBLUR/引导图À-Trous/无降噪）+通用强度与详细参数
+        {
+            const std::string m0 = L("panel.pt_denoise_nrd");
+            const std::string m1 = L("panel.pt_denoise_atrous");
+            const std::string m2 = L("panel.pt_denoise_off");
+            const char* modes[3] = {m0.c_str(), m1.c_str(), m2.c_str()};
+            ImGui::Combo(L("panel.pt_denoise").c_str(), &pt.denoiseMode, modes, 3);
+            if (pt.denoiseMode != 2) {
+                ImGui::SliderFloat(L("panel.pt_denoise_mix").c_str(), &pt.denoiseStrength, 0.0f, 1.0f, "%.2f");
                 ImGui::TextColored(ImVec4(0.65f, 0.75f, 0.85f, 1.0f), "%s",
-                                   L("panel.pt_blend_hint").c_str());
-            }
-        } else {
-            ImGui::Checkbox(L("panel.pt_denoise_glsl").c_str(), &pt.denoise);
-            if (pt.denoise) {
-                ImGui::SliderInt(L("panel.pt_denoise_passes").c_str(), &pt.denoisePasses, 1, 5);
-                ImGui::SliderFloat(L("panel.pt_denoise_strength").c_str(), &pt.denoiseStrength,
-                                   0.1f, 3.0f, "%.2f");
+                                   L("panel.pt_denoise_mix_hint").c_str());
+                if (pt.denoiseMode == 0) {
+                    if (ImGui::CollapsingHeader(L("panel.pt_nrd_params").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::Checkbox(L("panel.pt_nrd_antifirefly").c_str(), &pt.nrdAntiFirefly);
+                        ImGui::SliderInt(L("panel.pt_nrd_max_accum").c_str(), &pt.nrdMaxAccumFrames, 1, 63);
+                        if (pt.nrdMaxFastAccumFrames > pt.nrdMaxAccumFrames)
+                            pt.nrdMaxFastAccumFrames = pt.nrdMaxAccumFrames;
+                        ImGui::SliderInt(L("panel.pt_nrd_max_fast_accum").c_str(), &pt.nrdMaxFastAccumFrames,
+                                         0, pt.nrdMaxAccumFrames);
+                        ImGui::SliderFloat(L("panel.pt_nrd_diffuse_blur").c_str(), &pt.nrdDiffusePrepassBlur,
+                                           0.0f, 60.0f, "%.0f");
+                        ImGui::SliderFloat(L("panel.pt_nrd_specular_blur").c_str(), &pt.nrdSpecularPrepassBlur,
+                                           0.0f, 60.0f, "%.0f");
+                    }
+                } else {
+                    ImGui::SliderInt(L("panel.pt_denoise_passes").c_str(), &pt.denoisePasses, 1, 5);
+                    ImGui::SliderFloat(L("panel.pt_denoise_strength").c_str(), &pt.atrousEdgeTolerance,
+                                       0.1f, 3.0f, "%.2f");
+                }
             }
         }
         if (ImGui::Button(L("panel.pt_reset").c_str())) {
@@ -143,9 +131,19 @@ namespace {
         } else {
             ImGui::Text(L("panel.pt_stats_fmt").c_str(),
                         static_cast<unsigned>(ps.sampleCount), ps.width, ps.height, ps.lastMs);
-            ImGui::Text(L("panel.pt_stats_dn_fmt").c_str(),
-                        ps.denoiseEnabled ? L("panel.pt_on").c_str() : L("panel.pt_off").c_str(),
-                        ps.denoisePasses, ps.lightCount, ps.textureLayers);
+            const char* dnMode = !ps.denoiseEnabled ? L("panel.pt_off").c_str()
+                               : ps.nrdActive ? L("panel.pt_nrd_mode").c_str()
+                                              : L("panel.pt_atrous_mode").c_str();
+            if (ps.denoiseEnabled && !ps.nrdActive) {
+                ImGui::Text(L("panel.pt_stats_dn_atrous_fmt").c_str(),
+                            ps.denoiseEnabled ? L("panel.pt_on").c_str() : L("panel.pt_off").c_str(),
+                            ps.denoisePasses, ps.lightCount, ps.textureLayers);
+            } else {
+                ImGui::Text(L("panel.pt_stats_dn_fmt").c_str(),
+                            dnMode, ps.lightCount, ps.textureLayers);
+            }
+            ImGui::Text(L("panel.pt_stats_exposure_fmt").c_str(),
+                        ps.effectiveExposure, ps.avgLuminance);
         }
     }
 
@@ -216,12 +214,12 @@ void VideoSettings::Render() {
     ImGui::RadioButton("x4", &cfg.hudSize, 4);
     if (cfg.hudSize != hudBefore) changed = true;
 
-    // ---------------- 渲染管线（原 F3 光追内容迁入） ----------------
+    // ----------------渲染管线（原F3光追内容迁入）----------------
     ImGui::Spacing();
     ImGui::Separator();
     RenderPipelineCombo();
 
-    const int pipeline = ProbeRTX() ? std::clamp(cfg.renderPipeline, 0, 2) : PIPE_RASTER;
+    const int pipeline = std::clamp(cfg.renderPipeline, 0, 2);
     if (pipeline == PIPE_RAY) {
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.video.hybrid.title").c_str());
@@ -237,7 +235,7 @@ void VideoSettings::Render() {
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("panel.rt_view_mode").c_str());
         ImGui::Separator();
-        RenderPathTracingParams(ProbeRTX());
+        RenderPathTracingParams();
     }
 
     // 有任何改动立即应用

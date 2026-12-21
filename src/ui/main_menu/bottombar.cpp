@@ -1,5 +1,6 @@
 // src/ui/main_menu/bottombar.cpp
 #include "pch.h"
+#include "graphics/vk.h"
 #include "ui/widgets.h"
 #include "ui/main_menu/bottombar.h" 
 #include "loaders/font.h"
@@ -37,7 +38,7 @@ void Bottombar::Render() {
     ImGui::SameLine(ImGui::GetWindowWidth() - US::S(280.0f));
     const string versionText = LF("menu.version",
         Cubewright::APPLICATION_VERSION,
-        string(reinterpret_cast<const char*>(glGetString(GL_VERSION))));
+        string(VK::VersionString()));
     ImGui::Text("%s", versionText.c_str());
     
     ImGui::EndChild();

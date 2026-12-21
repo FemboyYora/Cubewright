@@ -33,7 +33,7 @@ void ML::LoadModel(const string& path) {
         0.1f
     );
 
-/* -------模型加载------- */
+/* -------模型加载-------*/
     Assimp::Importer importer;
     const aiScene* scene = importer.ReadFile(path, 
         aiProcess_Triangulate | 
@@ -85,7 +85,7 @@ void ML::LoadModel(const string& path) {
         0.8f  // 几何处理中
     );
 
-/* -------生成LOD简化几何（IO线程，纯CPU，不触碰GL）------- */
+/* -------生成LOD简化几何（IO线程，纯CPU，不触碰GL）-------*/
     if (!IsCancelled() && DEBUG_LOD_ENABLED && m_owner->m_LODConfig.enabled) {
         for (auto& mesh : m_owner->GetMeshes()) {
             if (IsCancelled()) return; // 取消：丢弃半截结果，由上层统一清理
@@ -95,7 +95,7 @@ void ML::LoadModel(const string& path) {
 
     if (IsCancelled()) return;
 
-/* -------计算包围球------- */
+/* -------计算包围球-------*/
     m_owner->bounds.Calc(m_owner->GetMeshes());
 
     if(DEBUG_INFO_LV > 1) std::cout << ", 总网格数: " << m_owner->GetMeshes().size() << ", 包围球半径: " << m_owner->bounds.Rad << "\n=== 加载完成 ===\n" << std::endl;

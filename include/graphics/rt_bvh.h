@@ -1,55 +1,66 @@
 // include/graphics/rt_bvh.h
 // 场景两级加速结构（TLAS/BLAS）：
-//   - BLAS：每个模型实例一组 TinyBVH GPU 节点 + 世界空间三角形 + 角点 UV（位于合并数组的连续区间）
-//   - TLAS：所有实例世界包围盒构成的 64 字节节点 BVH（与 TinyBVH GPU 节点布局一致，叶子引用低 31 位为实例索引）
-// CPU 端结果由 IO 线程构建（SceneTLAS），主线程上传为 5 个 SSBO（TLASBuffer）。
+//   -BLAS：每个模型实例一组TinyBVH GPU节点+世界空间三角形+角点UV+角点平滑法线
+//     （位于合并数组的连续区间）
+//   -TLAS：所有实例世界包围盒构成的64字节节点BVH（与TinyBVH GPU节点布局一致，叶子引用低31位为实例索引）
+// CPU端结果由IO线程构建（SceneTLAS），主线程上传为6个SSBO（TLASBuffer）。
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 #include "graphics/rt_scene.h"
+#include "graphics/vk.h"
 
 namespace Cubewright::RT {
 
-// 与 tinybvh::BVH_GPU<float,uint32_t>::BVHNode 内存布局一致（64 字节、16 字节对齐）。
-// 即 Aila & Laine 的 GPU 友好节点格式：内部节点保存两个子节点的包围盒和子引用；
-// 子引用最高位为 1 表示叶子：
-//   - BLAS 节点：叶子 bit24~30 = 三角形数，bit0~23 = 三角形槽位起点；内部节点为 BLAS 内相对节点下标
-//   - TLAS 节点：叶子 bit0~30 = 实例索引（单实例叶子）；内部节点为 TLAS 内相对节点下标（root 固定为 0）
+// 与tinybvh::BVH_GPU<float,uint32_t>::BVHNode内存布局一致（64字节、16字节对齐）。
+// 即Aila&Laine的GPU友好节点格式：内部节点保存两个子节点的包围盒和子引用；
+// 子引用最高位为1表示叶子：
+//   -BLAS节点：叶子bit24~30=三角形数，bit0~23=三角形槽位起点；内部节点为BLAS内相对节点下标
+//   -TLAS节点：叶子bit0~30=实例索引（单实例叶子）；内部节点为TLAS内相对节点下标（root固定为0）
 struct alignas(16) RTBVHNode {
-    RTVec4 lminLeft;   // xyz: 左子 AABB 最小角; w: 左子引用（uint 位模式）
-    RTVec4 lmaxRight;  // xyz: 左子 AABB 最大角; w: 右子引用
-    RTVec4 rminTri;    // xyz: 右子 AABB 最小角; w: 未用（TinyBVH 保留字段）
-    RTVec4 rmaxFirst;  // xyz: 右子 AABB 最大角; w: 未用（TinyBVH 保留字段）
+    RTVec4 lminLeft;   // xyz:左子AABB最小角;w:左子引用（uint位模式）
+    RTVec4 lmaxRight;  // xyz:左子AABB最大角;w:右子引用
+    RTVec4 rminTri;    // xyz:右子AABB最小角;w:未用（TinyBVH保留字段）
+    RTVec4 rmaxFirst;  // xyz:右子AABB最大角;w:未用（TinyBVH保留字段）
 };
 
-// 与着色器 uvec4 gInstances[] 一一对应（16 字节）。
-// nodeOffset / triOffset 均为“本实例 BLAS 连续区间”在合并数组中的起始下标：
-//   BLAS 节点下标直接在合并 BLAS 节点数组上使用 nodeOffset + 局部引用；
-//   三角形与 UV 槽位使用 triOffset + 局部槽位（每三角形 3 个 vec4/vec2）。
+// 与着色器uvec4gInstances[]一一对应（16字节）。
+// nodeOffset/triOffset均为“本实例BLAS连续区间”在合并数组中的起始下标：
+//   BLAS节点下标直接在合并BLAS节点数组上使用nodeOffset+局部引用；
+//   三角形与UV槽位使用triOffset+局部槽位（每三角形3个vec4/vec2）。
 struct RTInstance {
     uint32_t nodeOffset = 0;
     uint32_t triOffset = 0;
-    uint32_t id = 0;     // 实例序号（对应 StaticScene::GetInstances() 下标）
+    uint32_t id = 0;     // 实例序号（对应StaticScene::GetInstances()下标）
     uint32_t pad = 0;
 };
 
 struct TLASStats {
-    size_t instanceCount = 0;      // TLAS 实例数（有有效三角形的模型数）
-    size_t tlasNodeCount = 0;      // TLAS 节点数（内部节点 + 根，叶子内联在父节点中）
-    size_t tlasDepth = 0;          // TLAS 深度
-    size_t blasNodeCount = 0;      // 所有 BLAS 节点总数
-    size_t blasTriangleCount = 0;  // 所有 BLAS 三角形总数
+    size_t instanceCount = 0;      // TLAS实例数（有有效三角形的模型数）
+    size_t tlasNodeCount = 0;      // TLAS节点数（内部节点+根，叶子内联在父节点中）
+    size_t tlasDepth = 0;          // TLAS深度
+    size_t blasNodeCount = 0;      // 所有BLAS节点总数
+    size_t blasTriangleCount = 0;  // 所有BLAS三角形总数
     double buildMs = 0.0;
 };
 
-// 场景两级加速结构（CPU 侧结果，不依赖 TinyBVH 头文件，可安全从 IO 线程移交给主线程）。
+// 每个TLAS实例的快照身份：用于相邻快照间匹配“同一实例的刚体运动”。
+// 与SceneTLAS::m_instances一一对齐（下标=着色器命中的实例号）。
+struct RTInstanceSnapshot {
+    const void* key = nullptr;      // 模型标识（Model指针）
+    size_t firstTriangle = 0;       // 本实例在场景三角形表中的起始三角形
+    size_t triangleCount = 0;       // 本实例三角形数
+    mat4 matrix{1.0f};              // 构建本快照时的模型矩阵（世界=matrix*local）
+};
+
+// 场景两级加速结构（CPU侧结果，不依赖TinyBVH头文件，可安全从IO线程移交给主线程）。
 class SceneTLAS {
 public:
     SceneTLAS() = default;
 
-    // 纯 CPU 构建：对 StaticScene 的每个实例区间用 TinyBVH 单独构建 BLAS，再在实例包围盒上构建 TLAS。
-    // 不做任何 GL 操作，应在 IO 线程调用。
+    // 纯CPU构建：对StaticScene的每个实例区间用TinyBVH单独构建BLAS，再在实例包围盒上构建TLAS。
+    // 不做任何GL操作，应在IO线程调用。
     void Build(const StaticScene& scene);
     void Clear();
 
@@ -64,29 +75,38 @@ public:
     const std::vector<RTBVHNode>& GetTLASNodes() const { return m_tlasNodes; }
     const std::vector<RTInstance>& GetInstances() const { return m_instances; }
     const std::vector<RTBVHNode>& GetBLASNodes() const { return m_blasNodes; }
-    // 合并后的 BLAS 三角形：每三角形 3 个 RTVec4（v0 / e1 / e2），e1.w 为全局材质索引（uint 位模式）
+    // 合并后的BLAS三角形：每三角形3个RTVec4（v0/e1/e2），e1.w为全局材质索引（uint位模式）
     const std::vector<RTVec4>& GetTriangles() const { return m_blasTriangles; }
-    // 与三角形槽位顺序一致的角点 UV（每三角形 3 个 RTVec2）
+    // 与三角形槽位顺序一致的角点UV（每三角形3个RTVec2）
     const std::vector<RTVec2>& GetTriangleUVs() const { return m_blasUVs; }
+    // 与三角形槽位顺序一致的角点平滑法线（每三角形3个RTVec4，xyz=世界空间顶点法线，w=0）
+    // 供路径追踪closest-hit插值着色法线（对应path_tracer.cu的normals缓冲）
+    const std::vector<RTVec4>& GetTriangleNormals() const { return m_blasNormals; }
+    // 每个实例的快照身份（与GetInstances()对齐）：动态物体运动向量与历史重置策略用
+    const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_instanceSnapshots; }
     const TLASStats& GetStats() const { return m_stats; }
 
 private:
     std::vector<RTBVHNode> m_tlasNodes;
     std::vector<RTInstance> m_instances;
+    std::vector<RTInstanceSnapshot> m_instanceSnapshots;
     std::vector<RTBVHNode> m_blasNodes;
     std::vector<RTVec4> m_blasTriangles;
     std::vector<RTVec2> m_blasUVs;
+    std::vector<RTVec4> m_blasNormals;
     TLASStats m_stats;
     bool m_ready = false;
 };
 
-// GPU 侧 SSBO 容器：只能在主线程（GL 上下文当前）调用。
-// 着色器绑定约定（见 Bind 默认参数）：
-//   binding 0: TLAS 节点数组     vec4[nodes*4]
-//   binding 1: TLAS 实例数组     uvec4[instances]（nodeOffset, triOffset, id, pad）
-//   binding 2: BLAS 节点数组     vec4[blasNodes*4]
-//   binding 3: BLAS 三角形数组   vec4[triangles*3]
-//   binding 4: BLAS UV 数组      vec2[triangles*3]
+// GPU侧SSBO容器（Vulkan存储缓冲）：只能在主线程调用。
+// 着色器绑定约定（BindToSet默认基址）：
+//   binding0:TLAS节点数组vec4[nodes*4]
+//   binding1:TLAS实例数组uvec4[instances]（nodeOffset,triOffset,id,pad）
+//   binding2:BLAS节点数组vec4[blasNodes*4]
+//   binding3:BLAS三角形数组vec4[triangles*3]
+//   binding4:BLAS UV数组vec2[triangles*3]
+//   （BLAS平滑法线SSBO单独通过GetNormalSSBO()绑定，不占用连续基址：路径追踪set binding14；
+//     动态实例运动矩阵由PathTracer按TLASBuffer::GetTransitionMotion()逐帧上传，绑定binding18）
 class TLASBuffer {
 public:
     TLASBuffer() = default;
@@ -95,22 +115,22 @@ public:
     TLASBuffer(const TLASBuffer&) = delete;
     TLASBuffer& operator=(const TLASBuffer&) = delete;
 
-    // 依据 CPU 结果创建并填充 5 个 SSBO（空结果时直接返回，IsValid()==false）
+    // 依据CPU结果创建并填充5个SSBO（空结果时直接返回，IsValid()==false）
     void Upload(const SceneTLAS& tlas);
     void Release();
-    void Bind(uint32_t tlasNodeBinding = 0, uint32_t instanceBinding = 1,
-              uint32_t blasNodeBinding = 2, uint32_t triangleBinding = 3,
-              uint32_t uvBinding = 4) const;
+    // 将5个SSBO一次性写入给定计算描述符集（binding base+0..4）
+    void BindToSet(VkDescriptorSet set, uint32_t baseBinding = 0) const;
 
     bool IsValid() const {
         return m_tlasNodeSSBO != 0 && m_instanceSSBO != 0 && m_blasNodeSSBO != 0 &&
-               m_triangleSSBO != 0 && m_uvSSBO != 0;
+               m_triangleSSBO != 0 && m_uvSSBO != 0 && m_normalSSBO != 0;
     }
-    uint32_t GetTLASNodeSSBO() const { return m_tlasNodeSSBO; }
-    uint32_t GetInstanceSSBO() const { return m_instanceSSBO; }
-    uint32_t GetBLASNodeSSBO() const { return m_blasNodeSSBO; }
-    uint32_t GetTriangleSSBO() const { return m_triangleSSBO; }
-    uint32_t GetUVSSBO() const { return m_uvSSBO; }
+    VK::BufHandle GetTLASNodeSSBO() const { return m_tlasNodeSSBO; }
+    VK::BufHandle GetInstanceSSBO() const { return m_instanceSSBO; }
+    VK::BufHandle GetBLASNodeSSBO() const { return m_blasNodeSSBO; }
+    VK::BufHandle GetTriangleSSBO() const { return m_triangleSSBO; }
+    VK::BufHandle GetUVSSBO() const { return m_uvSSBO; }
+    VK::BufHandle GetNormalSSBO() const { return m_normalSSBO; }
 
     size_t TLASNodeCount() const { return m_tlasNodeCount; }
     size_t InstanceCount() const { return m_instanceCount; }
@@ -122,20 +142,37 @@ public:
     size_t BLASNodeBytes() const { return m_blasNodeCount * sizeof(RTBVHNode); }
     size_t TriangleBytes() const { return m_triangleCount * 3 * sizeof(RTVec4); }
     size_t UVBytes() const { return m_triangleCount * 3 * sizeof(RTVec2); }
-    // 每次 Upload 递增（即使 GL buffer 名被复用，也能可靠检测场景几何快照变化）
+    size_t NormalBytes() const { return m_triangleCount * 3 * sizeof(RTVec4); }
+    // 每次Upload递增（即使缓冲句柄被复用，也能可靠检测场景几何快照变化）
     uint64_t GetGeneration() const { return m_generation; }
 
+    // ----------------动态实例运动/快照切换（任务6）----------------
+    // 本次Upload相对“上一次Upload的快照”的实例对应关系：
+    //   -IsLastTransitionRigid()==true：实例集合、顺序与几何区间完全一致，仅模型矩阵变化（纯刚体平移/旋转/缩放）。
+    //     此时GetTransitionMotion()[i]=M_prev*inverse(M_cur)（列主序mat4），着色器用它把当前命中点
+    //     还原到上一帧世界坐标；NRD可依靠运动向量重投影，无需全屏重启历史。
+    //   -false：首次快照或实例增删/重排/几何变化→路径追踪应重置NRD历史；
+    //     GetTransitionMotion()全为单位阵（新实例可另行用哨兵矩阵做像素级失效）。
+    // 场景加载（整场景替换）前应调用ClearSnapshotTracking()，使加载后的首快照必为false。
+    bool IsLastTransitionRigid() const { return m_lastTransitionRigid; }
+    const std::vector<mat4>& GetTransitionMotion() const { return m_transitionMotion; }
+    void ClearSnapshotTracking();
+
 private:
-    uint32_t m_tlasNodeSSBO = 0;
-    uint32_t m_instanceSSBO = 0;
-    uint32_t m_blasNodeSSBO = 0;
-    uint32_t m_triangleSSBO = 0;
-    uint32_t m_uvSSBO = 0;
+    VK::BufHandle m_tlasNodeSSBO = 0;
+    VK::BufHandle m_instanceSSBO = 0;
+    VK::BufHandle m_blasNodeSSBO = 0;
+    VK::BufHandle m_triangleSSBO = 0;
+    VK::BufHandle m_uvSSBO = 0;
+    VK::BufHandle m_normalSSBO = 0;
     size_t m_tlasNodeCount = 0;
     size_t m_instanceCount = 0;
     size_t m_blasNodeCount = 0;
     size_t m_triangleCount = 0;
     uint64_t m_generation = 0;
+    std::vector<RTInstanceSnapshot> m_prevSnapshots; // 上一次Upload的实例快照身份（随TLASBuffer生命周期）
+    std::vector<mat4> m_transitionMotion;            // 本次快照每个实例的prevFromCur矩阵
+    bool m_lastTransitionRigid = false;
 };
 
 } // namespace Cubewright::RT

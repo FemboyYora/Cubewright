@@ -6,7 +6,7 @@
     注意：必须要包含更新频率较低的头文件，否则每次更新这个文件，都要导致预编译头文件(pch.h.gch)重新生成.请谨慎更新！！
 */
 
-/* ---------C++标准库--------- */
+/* ---------C++标准库---------*/
     #include <vector>
     #include <atomic>
     #include <memory>
@@ -29,14 +29,14 @@
     #include "kits/file_system.h"
     #include "kits/times.h"
 
-/* ---------第三方库--------- */
+/* ---------第三方库---------*/
     #include "kits/assimp.h"
     #include "kits/glfw.h"
     #include "kits/glm.h"
     #include "kits/imgui.h"
     #include "kits/json.h"
 
-/* ---------项目头文件--------- */
+/* ---------项目头文件---------*/
     // 核心模块
     #include "core/settings.h"
     #include "resources/lang.h"

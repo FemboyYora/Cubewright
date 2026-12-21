@@ -17,7 +17,7 @@ public:
 
     // 异步加载纹理
     static void LoadAsync(const string& path, const string& type, TexLoadCallback cb);
-    // 同步 加载纹理
+    // 同步加载纹理
     static TexturePtr LoadSync(const string& path, const string& type);
     static void CreateTexAsync(const string& path, const string& type, TexLoadCallback cb);
     static void ClearCache();

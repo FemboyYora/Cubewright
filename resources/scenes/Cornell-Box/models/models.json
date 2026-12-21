@@ -7,8 +7,8 @@
         "icon_path": "cornell_box/icon.png",
         "description": "计算机图形学领域中经典的光线追踪测试场景.",
         "shaders": {
-            "vertex": "model/generic.glsl",
-            "fragment": "model/night.glsl"
+            "vertex": "model/generic.slang",
+            "fragment": "model/night.slang"
         },
         "attributes": {
             "position": [

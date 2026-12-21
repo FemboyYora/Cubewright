@@ -77,14 +77,15 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
     // 以源Material对象地址去重，保证同一材质实例下的所有网格共享同一个索引
     std::unordered_map<const ::Cubewright::Material*, uint32_t> materialMap;
     materialMap.reserve(estimatedMeshes);
-    // 漫反射贴图按路径去重：层索引 = 下标 + 1（层 0 保留给白色兜底）
-    std::unordered_map<string, uint32_t> textureMap;
+    // 漫反射贴图按Texture对象地址去重：纯色预制体贴图Path均为"procedural_solid"，
+    // 若按路径去重会把不同颜色的预制体错误合并到同一纹理层；层索引=下标+1（层0保留给白色兜底）
+    std::unordered_map<const ::Cubewright::Texture*, uint32_t> textureMap;
     textureMap.reserve(estimatedMeshes);
 
     for (auto* model : models) {
         if (!model) continue;
         const mat4& modelMatrix = model->GetModelMatrix();
-        // 法线变换矩阵：inverse-transpose 的上 3x3，保证非均匀缩放下法线仍正确。
+        // 法线变换矩阵：inverse-transpose的上3x3，保证非均匀缩放下法线仍正确。
         // 模型矩阵在加载时写入，这里对可能为零的奇异矩阵做兜底（退化为单位阵）。
         glm::mat3 normalMatrix = glm::mat3(modelMatrix);
         normalMatrix = glm::transpose(glm::inverse(normalMatrix));
@@ -100,16 +101,15 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
 
             if (vertices.empty() || triangleCount == 0) continue;
 
-            // 查找网格的漫反射贴图（普通模型为 texture_diffuse；预制体纯色纹理为 texture_diffuse1）
+            // 查找网格的漫反射贴图（普通模型为texture_diffuse；预制体纯色纹理为texture_diffuse1）
             uint32_t diffuseTextureLayer = 0;
             for (const TexturePtr& tex : mesh.m_textures) {
                 if (!tex) continue;
                 if (tex->Type != "texture_diffuse" && tex->Type != "texture_diffuse1") continue;
-                const string& texPath = tex->Path.empty() ? tex->Type : tex->Path;
-                auto texIt = textureMap.find(texPath);
+                auto texIt = textureMap.find(tex.get());
                 if (texIt == textureMap.end()) {
                     diffuseTextureLayer = static_cast<uint32_t>(m_textures.size()) + 1u;
-                    textureMap.emplace(texPath, diffuseTextureLayer);
+                    textureMap.emplace(tex.get(), diffuseTextureLayer);
                     m_textures.push_back(tex);
                 } else {
                     diffuseTextureLayer = texIt->second;
@@ -187,7 +187,7 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
                 m_triangleNormals.emplace_back(n2.x, n2.y, n2.z, 0.0f);
 
                 m_triangleMaterialIndices.push_back(materialIndex);
-                // 角点 UV 与三角形一一对应，供影子/主射线纹理采样与 alpha 裁剪
+                // 角点UV与三角形一一对应，供影子/主射线纹理采样与alpha裁剪
                 const vec2& uv0 = vertices[i0].TexCoords;
                 const vec2& uv1 = vertices[i1].TexCoords;
                 const vec2& uv2 = vertices[i2].TexCoords;
@@ -215,6 +215,8 @@ void StaticScene::Build(const std::vector<::Cubewright::Model*>& models) {
             inst.firstTriangle = modelFirstTriangle;
             inst.triangleCount = m_triangleMaterialIndices.size() - modelFirstTriangle;
             inst.bounds = modelBounds;
+            inst.modelKey = static_cast<const void*>(model);
+            inst.modelMatrix = modelMatrix;
             m_instances.push_back(inst);
         }
     }

@@ -43,7 +43,7 @@ bool RL::IsIOThread() {
     return false;
 }
 
-// s_Running = true时循环执行
+// s_Running=true时循环执行
 void RL::RunningLoop(Diagnostic& diag, const TID& tid) {
     while (s_Running) {
         // 阻塞等待任务（由条件变量唤醒，无任务时不占用CPU）

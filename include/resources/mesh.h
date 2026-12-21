@@ -18,11 +18,11 @@ struct Vertex {
 using TexPtrArray = std::vector<TexturePtr>;
 using VertexArray = std::vector<Vertex>;
 
-// 一个额外的LOD层级几何（LOD0直接复用Mesh本身的Vertices/m_Indices/m_VAO）
+// 一个额外的LOD层级几何（LOD0直接复用Mesh本身的Vertices/m_Indices/m_VBO）
 struct LODGeometry {
     VertexArray Vertices;
     UnsignedArray Indices;
-    unsigned VAO = 0, VBO = 0, EBO = 0;
+    unsigned VBO = 0, EBO = 0;   // Vulkan缓冲句柄（VK::BufHandle）
     size_t indexCount = 0;
 };
 
@@ -35,7 +35,7 @@ public:
     Mesh();
     // 普通版本的构造函数
     Mesh(const VertexArray& vertices, const UnsignedArray& indices, const TexPtrArray& textures, MaterialPtr material);
-        
+
     // 声明移动构造函数.
     // 注意：noexcept声明该函数​​不抛出异常​​，这是关键设计！若未标记noexcept，标准库（如std::vector扩容）可能回退到低效的拷贝操作.
     Mesh(Mesh&& other) noexcept;
@@ -56,12 +56,12 @@ public:
     // 绘制指定LOD层级（0=原始，>0为简化级）。纹理/材质在所有层级间共享。
     void Draw(Shader* shader, int lodLevel) const;
     void UpdateTextures(const TexPtrArray& newTextures);
-    // 更新所有顶点的自发光颜色并刷新VBO（主线程调用）
+    // 更新所有顶点的自发光颜色并刷新顶点缓冲（主线程调用）
     void UpdateEmitColor(const vec3& color);
-    // 在主线程创建VAO/VBO/EBO并上传顶点数据（异步加载时由主线程回调调用）
+    // 在主线程创建顶点/索引缓冲并上传数据（异步加载时由主线程回调调用）
     void UploadGL();
 
-    // LOD：CPU阶段（IO线程）按ratios生成简化几何，不触碰GL
+    // LOD：CPU阶段（IO线程）按ratios生成简化几何，不触碰GPU
     void BuildLODs(const std::vector<float>& ratios);
     bool HasLODs() const { return !m_LODs.empty(); }
     size_t LODCount() const { return m_LODs.size(); } // 不含LOD0
@@ -75,12 +75,12 @@ public:
     unsigned int GetVBO() const;
     unsigned int GetEBO() const;
     unsigned int GetIndexCount() const;
-    void ReleaseGLResources();
+    void ReleaseGLResources();   // 释放Vulkan缓冲资源
     void SetMaterial(MaterialPtr material) { m_Material = material; }
     MaterialPtr GetMaterial() const { return m_Material; }
 
 private:
-    unsigned m_VAO, m_VBO, m_EBO;
+    unsigned m_VBO = 0, m_EBO = 0;   // Vulkan缓冲句柄（VK::BufHandle）
     size_t m_indexCount;
     mutable std::mutex m_TextureMutex;
     MaterialPtr m_Material; // 网格材质

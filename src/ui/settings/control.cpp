@@ -23,7 +23,7 @@ static void DrawGroupHeader(const char* label) {
     ImGui::Spacing();
 }
 
-// 绘制一行按键绑定：操作名+ [按键按钮] + [重置]
+// 绘制一行按键绑定：操作名+[按键按钮]+[重置]
 static void DrawBindingRow(const char* actionName, BindAction action, float keyBtnW, float labelColW) {
     auto& cfg = Settings::Data();
     int idx = static_cast<int>(action);
@@ -97,6 +97,7 @@ void CtrlSettings::Render() {
     DrawBindingRow(Settings::ActionName(BindAction::EditPanel),   BindAction::EditPanel,   keyBtnW, labelColW);
     DrawBindingRow(Settings::ActionName(BindAction::PresetPanel), BindAction::PresetPanel, keyBtnW, labelColW);
     DrawBindingRow(Settings::ActionName(BindAction::DebugPanel),  BindAction::DebugPanel,  keyBtnW, labelColW);
+    DrawBindingRow(Settings::ActionName(BindAction::Screenshot),  BindAction::Screenshot,  keyBtnW, labelColW);
 
     ImGui::Dummy(US::S(0.0f, 16.0f));
     ImGui::TextColored(Theme::AccentText(), L("settings.control.mouse").c_str());

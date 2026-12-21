@@ -8,7 +8,7 @@ namespace Cubewright {
     void MainLoop(GLFWwindow* window, Camera* camera);
 
     // 输入处理
-    void begin_frame(Camera* camera);
+    bool begin_frame(Camera* camera);
     void end_frame_handling(GLFWwindow* window);
     void handle_input(GLFWwindow* window, Camera* camera);
     void handle_window_settings(GLFWwindow* window);

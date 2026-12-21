@@ -18,7 +18,7 @@ namespace Cubewright::UI {
 constexpr float CARD_SPACING_X = 8.0f;
 constexpr float CARD_SPACING_Y = 16.0f;
 
-static int s_SelectedIndex = -1; // -1 =列表页，>=0 =二级详情页
+static int s_SelectedIndex = -1; // -1=列表页，>=0=二级详情页
 
 // 等比例联动拖拽（与预设库面板一致）
 static void LockedDrag3(const char* id, vec3& v, float speed, float min, float max,
@@ -167,7 +167,9 @@ static void DrawInstancesList() {
 
 static void DrawInstanceDetail(size_t index, Camera* camera) {
     auto& inst = Prefabs::GetInstances()[index];
-    auto& p = inst.params;
+    // 必须拷贝一份参数再编辑：若直接引用inst.params，UpdateInstance内部拿inst.params与
+    // 传入参数比较时会变成“自己和自己比”，导致颜色/自发光等外观变更被误判为未变化而不下发。
+    Prefabs::PresetParams p = inst.params;
     static bool lockScale = true, lockRot = true;
 
     const ImVec2 containerSize = ImGui::GetContentRegionAvail();

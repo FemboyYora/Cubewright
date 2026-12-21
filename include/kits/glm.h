@@ -1,6 +1,11 @@
 // include/kits/glm.h
 #pragma once
 
+// Vulkan深度范围[0,1]：透视/正交投影输出z_ndc∈[0,1]（与Vulkan NDC一致）
+#ifndef GLM_FORCE_DEPTH_ZERO_TO_ONE
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#endif
+
 #include "glm/glm.hpp"
 #include "glm/gtc/matrix_transform.hpp"
 #define GLM_ENABLE_EXPERIMENTAL

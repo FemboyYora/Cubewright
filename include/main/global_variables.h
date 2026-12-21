@@ -12,7 +12,7 @@ SceneMng* SCENE_MNG; LightMng* LIGHT_MNG; ModelMng* MODEL_MNG;
 
 // 同步模式（debug安全模式）：默认关闭，即默认使用异步加载
 bool DEBUG_SYNC_MODE = false, RAY_TRACING_ENABLED = false, RT_DEBUG = false, RT_PATH_TRACING = false;
-// 单次光线追踪 + 混合渲染模式（渲染管线档位 1）
+// 单次光线追踪+混合渲染模式（渲染管线档位1）
 bool RT_HYBRID = false;
 // 编辑面板正在拖动几何预制体变换控件：路径追踪据此跳过防抖，立即重建几何以实时跟手
 bool RT_INTERACTIVE_EDIT = false;

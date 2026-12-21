@@ -16,6 +16,7 @@ enum class BindAction : int {
     EditPanel,
     PresetPanel,
     DebugPanel,
+    Screenshot,
     Count
 };
 
@@ -28,8 +29,8 @@ struct AppSettings {
     bool asyncLoading;          // 异步加载资源（默认开启；关闭为同步安全模式）
     float mouseSensitivity;     // 鼠标灵敏度（相机实际使用值）
     bool invertMouseY;          // 反转鼠标Y轴
-    int theme;                  // 界面主题：0=深色(默认) 1=浅色2=浅色(Skyhelp风格)
-    int renderPipeline;         // 渲染管线：0=光栅化 1=光线追踪(空壳) 2=路径追踪
+    int theme;                  // 界面主题：0=深色(默认)1=浅色2=浅色(Skyhelp风格)
+    int renderPipeline;         // 渲染管线：0=光栅化1=光线追踪(空壳)2=路径追踪
     std::string language;       // 界面语言代码（如zh_cn/en_us）
     int keys[static_cast<int>(BindAction::Count)]; // 各动作当前按键keycode
 };
@@ -50,7 +51,7 @@ public:
     static void ApplyVideo();
     static void ApplyControl(Camera* camera = nullptr);
     static void ApplyLoading();
-    // 应用渲染管线选择；无 RTX 时自动回退到光栅化（0），返回实际生效的管线值
+    // 应用渲染管线选择；无RTX时自动回退到光栅化（0），返回实际生效的管线值
     static int ApplyRenderPipeline();
     static void ApplyAll(Camera* camera = nullptr);
 

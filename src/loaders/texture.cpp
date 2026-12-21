@@ -5,6 +5,7 @@
 #include "loaders/texture.h"
 #include "loaders/resource.h"
 #include "loaders/progress_tracker.h"
+#include "graphics/vk.h"
 
 // 别名
 using TLS = Cubewright::Texture::LoadState;
@@ -141,8 +142,8 @@ void TL::CreateTexAsync(const string& path, const string& type, TexLoadCallback 
         if(DEBUG_INFO_LV > 0) std::cout << "[TEXTURE] 完成加载回调 路径:" << path << " 状态:" << static_cast<int>(tex->State.load()) << std::endl;
 
         if (existing) {
-            // 转移OpenGL资源到占位符
-            existing->ID.store(tex->ID.load());
+            // 转移Vulkan纹理句柄到占位符（清空临时对象句柄，避免析构时重复销毁）
+            existing->ID.store(tex->ID.exchange(0));
             existing->State.store(TLS::Ready);
             cb(existing);
         } else {
@@ -177,7 +178,7 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
         // 失败则退出
         if (tex == nullptr) return nullptr;
 
-        // 如果tex不是nullptr那么将 尝试 执行复用操作
+        // 如果tex不是nullptr那么将尝试执行复用操作
         {
             std::lock_guard lock(m_PrintMutex);
             if (m_PrintedPaths.insert(path).second && DEBUG_INFO_LV > 1) std::cout << "[TEXTURE]  正在检查路径: " << path << std::endl;
@@ -202,7 +203,7 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
         // 加载图像数据
         auto image_data = Image::Load(path);
         
-        // 在主线程执行OpenGL操作
+        // 在主线程执行Vulkan资源创建
         TexturePtr tex;
         if(TaskQueue::IsMainThread()) {
             tex = CreateFromData(image_data, path, type);
@@ -235,10 +236,14 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
     }
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("O2")
+#endif
 TexturePtr TL::CreateFromData(ImagePtr data, const string& path, const string& type) {
     auto& diag = Diagnostic::Get();
     // 确保在主线程创建
-    if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] OpenGL资源必须在主线程创建!");
+    if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] Vulkan 纹理资源必须在主线程创建!");
     // 参数验证
     if(!data || !data->data) if(DEBUG_INFO_LV > 0) throw std::runtime_error("[TEXTURE] 无效的纹理数据: " + path);
 
@@ -257,27 +262,40 @@ try {
     tex->Path = path;
     tex->Type = type;
 
-    GLuint temp_id;
-    glGenTextures(1, &temp_id);
-    tex->ID.store(temp_id); // 使用原子存储
-    glBindTexture(GL_TEXTURE_2D, temp_id);
-    
-    GLenum format = GL_RGBA;
-    switch(data->channels) {
-        case 1: format = GL_RED;  break;
-        case 2: format = GL_RG;   break;
-        case 3: format = GL_RGB;  break;
-        case 4: format = GL_RGBA; break;
-        default: throw std::runtime_error("[TEXTURE] 不支持的通道数: " + std::to_string(data->channels));
+    // 转换为RGBA8并上传到Vulkan纹理（含完整mip链）
+    const int width = data->width;
+    const int height = data->height;
+    if (width <= 0 || height <= 0 || !data->data) {
+        throw std::runtime_error("[TEXTURE] 无效的图像数据: " + path);
+    }
+    const int channels = data->channels;
+    if (channels < 1 || channels > 4) {
+        throw std::runtime_error("[TEXTURE] 不支持的通道数: " + std::to_string(channels));
+    }
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    const uint8_t* src = reinterpret_cast<const uint8_t*>(data->data.get());
+    std::vector<uint8_t> rgba;
+    const uint8_t* uploadPtr = src;
+    if (channels != 4) {
+        // 4通道直接上传、零拷贝；其余通道转为RGBA（紧致指针循环，减少大贴图主线程卡顿）
+        rgba.resize(pixelCount * 4);
+        uint8_t* dst = rgba.data();
+        if (channels == 3) {
+            for (size_t i = 0; i < pixelCount; ++i, src += 3, dst += 4) {
+                dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+            }
+        } else if (channels == 2) {
+            for (size_t i = 0; i < pixelCount; ++i, src += 2, dst += 4) {
+                dst[0] = dst[1] = dst[2] = src[0]; dst[3] = src[1];
+            }
+        } else { // channels == 1
+            for (size_t i = 0; i < pixelCount; ++i, ++src, dst += 4) {
+                dst[0] = dst[1] = dst[2] = src[0]; dst[3] = 255;
+            }
+        }
+        uploadPtr = rgba.data();
     }
 
-    glTexImage2D(GL_TEXTURE_2D, 0, format, data->width, data->height, 0, format, GL_UNSIGNED_BYTE, data->data.get());
-    
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    
     // 更新进度：GPU上传完成50%
     ProgressTracker::Get().UpdateProgress(
         ProgressTracker::TEXTURE_GPU, 
@@ -285,7 +303,11 @@ try {
         0.7f
     );
 
-    glGenerateMipmap(GL_TEXTURE_2D);
+    const unsigned int handle = VK::CreateTextureRGBA(uploadPtr, width, height, true);
+    if (handle == 0) {
+        throw std::runtime_error("[TEXTURE] Vulkan 纹理创建失败: " + path);
+    }
+    tex->ID.store(handle);
 
     // 更新进度：GPU上传完成
     ProgressTracker::Get().FinishResource(
@@ -311,6 +333,9 @@ try {
     if(DEBUG_INFO_LV > 0) std::cerr << "[TEXTURE] 创建失败: " << path << " 原因: " << e.what() << " 通道数: " << (data ? std::to_string(data->channels) : "N/A") << std::endl;
     throw;
 }}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 string TL::GetStatePrint(TexturePtr tex) {
     string name;

@@ -28,10 +28,7 @@ build/*
 #Bin and Resources files
 /bin/*
 /resources/prefabs/*
-!/resources/prefabs/*.json
-# 场景自带模型资源沿用“不入库”策略，仅保留 models.json 配置
-/resources/scenes/*/models/*
-!/resources/scenes/*/models/*.json
+/resources/scenes/*
 /textures/*
 /resources/fonts/*.ttf
 !/resources/fonts/*.json
@@ -42,3 +39,6 @@ build/*
 #Libraries
 /.3rdParty/
 /.3rdParty/*
+
+# Runtime screenshots
+/screenshots/

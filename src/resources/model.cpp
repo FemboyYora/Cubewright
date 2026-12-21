@@ -47,7 +47,7 @@ int Model::SelectLOD(Camera* camera) {
     const int maxLevel = static_cast<int>(thresholds.size());
 
     // 基于当前级平滑推进：变粗糙需低于阈值下界，变精细需高于阈值上界。
-    // 这样在两个方向都保留 ±15%滞回带，避免边界处反复跳变。
+    // 这样在两个方向都保留±15%滞回带，避免边界处反复跳变。
     int level = m_CurrentLOD;
     const float HYST = 0.15f;
     while (level < maxLevel && coverage < thresholds[level] * (1.0f - HYST))
@@ -138,15 +138,15 @@ const void Model::UpdateModelMatrix() {
     m_ModelMatrix = scale(m_ModelMatrix, m_Scale);
 }
 
+// 延迟销毁队列（仅主线程访问）：避免UI同帧渲染预览/拾取仍引用模型GPU资源时立即析构
+static std::vector<Model*> g_PendingModelDeletes;
+
 void Model::Delete() {
     if(m_isLoading.load()) return;
 
-    // 删除前等待在途动态光追重建任务结束，避免 IO 线程读取即将释放的模型几何
-    if (SCENE_MNG) {
-        if (auto* dyn = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene())) {
-            dyn->WaitPendingRayTracingUpdate();
-        }
-    }
+    // 注意：不在此处阻塞等待在途光追重建IO任务（否则删除会卡顿）。
+    // 模型立即从场景逻辑列表移除；真正的delete延迟到ProcessDeferredModelDeletes，
+    // 且会等IO任务读完几何后再释放（见该函数）。
 
     // 找到当前对象在容器中的迭代器
     auto it = std::find(MODEL_POINTERS.begin(), MODEL_POINTERS.end(), this);
@@ -161,7 +161,27 @@ void Model::Delete() {
 
     if(DEBUG_INFO_LV > 0) std::cout << "[DELETER] 删除模型: " << this << " (" << this->GetID() << ")" << std::endl;
 
-    delete this;
+    // 不在当前帧立即delete：
+    // 本帧编辑面板的模型预览已把对该模型VBO/EBO的绘制命令录制进当前命令缓冲（尚未提交），
+    // 立即销毁缓冲/管线会让GPU读取已释放显存导致VkQueueSubmit返回-4（设备丢失）。
+    // 登记到延迟队列，下一帧帧首（上一帧围栏已等待）或场景清理WaitIdle后由
+    // ProcessDeferredModelDeletes()统一delete。
+    g_PendingModelDeletes.push_back(this);
+}
+
+void ProcessDeferredModelDeletes() {
+    if (g_PendingModelDeletes.empty()) return;
+    // IO线程若仍在读取该模型几何，延后到任务结束帧再释放；避免在点击删除时阻塞主线程
+    if (SCENE_MNG) {
+        if (auto* dyn = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene())) {
+            if (dyn->HasInFlightRayTracingUpdate()) return;
+        }
+    }
+    std::vector<Model*> pending;
+    pending.swap(g_PendingModelDeletes);
+    for (Model* m : pending) {
+        if (m) delete m;
+    }
 }
 
 Model::~Model() {

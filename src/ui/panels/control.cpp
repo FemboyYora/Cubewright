@@ -4,7 +4,7 @@
 
 namespace Cubewright::UI {
 
-// 渲染控制面板（F3）。光追/路径追踪相关控件已迁至 设置-图像 > 渲染管线。
+// 渲染控制面板（F3）。光追/路径追踪相关控件已迁至设置-图像>渲染管线。
 void ControlPanel::Render(Camera* camera) {
     ImGui::Begin(L("panel.control").c_str());
 

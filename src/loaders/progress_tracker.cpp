@@ -46,7 +46,7 @@ void Tracker::AddResource(ResourceType type, const string& path, size_t weight) 
         m_TotalWeight += weight;
         
         // 调试日志
-        // std::cout << "[加载进度]添加资源: " << path << "任务类型: " << type << "权重值: " << weight << "共计: " << m_TotalWeight << std::endl;
+        // std::cout<<"[加载进度]添加资源:"<<path<<"任务类型:"<<type<<"权重值:"<<weight<<"共计:"<<m_TotalWeight<<std::endl;
     }
 }
 
@@ -75,7 +75,7 @@ void Tracker::UpdateProgress(ResourceType type, const string& path, float progre
     m_CompletedWeight += static_cast<size_t>(delta);
     
     // 调试输出
-    // std::cout << "[加载进度]进度已经更新.当前处理的资源路径:" << path << "任务类型: " << type << "当前任务的进度: " << effectiveProgress * 100 << "%" << "总体进度: " << GetOverallProgress() * 100 << "%" << std::endl;
+    // std::cout<<"[加载进度]进度已经更新.当前处理的资源路径:"<<path<<"任务类型:"<<type<<"当前任务的进度:"<<effectiveProgress*100<<"%"<<"总体进度:"<<GetOverallProgress()*100<<"%"<<std::endl;
 
     // 触发回调
     if (m_ProgressCB) m_ProgressCB(GetOverallProgress());

@@ -1,6 +1,12 @@
 // include/loaders/model_initer.h
 #pragma once
 #include "utils/json_config.h"
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace Cubewright {
 class Model;
@@ -10,7 +16,7 @@ namespace Cubewright::Loaders {
 class Model;
 using ML = ::Cubewright::Loaders::Model;
 
-// 光追几何 + BVH 后台构建任务（定义于 model_initer.cpp，可在 IO 线程完成纯 CPU 工作）
+// 光追几何+BVH后台构建任务（定义于model_initer.cpp，可在IO线程完成纯CPU工作）
 struct ModelRTBuildJob;
 
 class ModelIniter {
@@ -20,7 +26,7 @@ public:
     // 一次性阻塞加载（保留给-testload/无UI的启动阶段使用）
     static void InitModels();
 
-    /* ----------可分帧推进的加载接口（加载条用，全部在主线程调用）---------- */
+    /* ----------可分帧推进的加载接口（加载条用，全部在主线程调用）----------*/
     static bool BeginLoad();
     static bool TickLoad();
     static void EndLoad();
@@ -28,16 +34,26 @@ public:
     static float GetLoadProgress();
     // 置位全局取消标志（退出/强制中止在途IO任务时调用）
     static void CancelAll() { s_CancelFlag.store(true); }
-    // 清理/中止前调用：等待在途的光追 BVH 后台构建结束并丢弃结果，
-    // 避免模型被释放后 IO 线程仍在读取其几何数据。
+    // 清理/中止前调用：等待在途的光追BVH后台构建结束并丢弃结果，
+    // 避免模型被释放后IO线程仍在读取其几何数据。
     static void WaitPendingRT();
-    // 按需加载单个预制体模型（放置自定义模型预制体时调用）
+    // 按需加载单个预制体模型（同步阻塞，保留给加载收尾失败兜底/无UI路径）
     static void LoadPrefabModel(const string& objPath, const Utils::ModelConfig& config);
+    // 异步加载自定义预制体模型（运行期点击“放置”用）：加载完成后在主线程轮询回调，
+    // 避免在UI帧里阻塞Assimp/贴图解码造成卡顿
+    static void LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& config,
+                                     std::function<void(::Cubewright::Model*)> onDone);
+    // 主循环每帧调用：推进异步预制体加载完成回调（主线程）
+    static void PollPrefabModelLoads();
+    // 场景清理/退出前调用：等待在途异步预制体加载收尾并丢弃结果
+    static void CancelPendingPrefabLoads();
+    // 场景加载阶段预加载好的自定义预制体模型（按存档预制体键取用；取后从表移除）
+    static ::Cubewright::Model* TakePreloadedPrefabModel(const string& key);
 
 private:
     // 加载任务共享守卫：由主线程s_Tasks与在途回调/IO任务共同持有。
     // 这样即使超时后s_Tasks.clear()，仍在飞行的回调也持有shared_ptr，
-    // 对象不会被提前销毁 —— 消除悬空指针；最后一个持有者统一释放资源 —— 消除泄漏。
+    // 对象不会被提前销毁——消除悬空指针；最后一个持有者统一释放资源——消除泄漏。
     struct LoadGuard {
         ::Cubewright::Model* model = nullptr;   // 成功时转移给全局MODEL_POINTERS
         ML* loader = nullptr;                 // 始终由guard析构释放
@@ -54,7 +70,19 @@ private:
         string path;
         Utils::ModelConfig config;
         GuardPtr guard;
+        string preloadKey; // 非空：该任务是场景存档中自定义预制体模型的预加载（收集后登记到s_PreloadedPrefabs）
     };
+
+    // 运行期异步放置自定义预制体的在途任务
+    struct PrefabAsyncJob {
+        GuardPtr guard;
+        string path;
+        std::function<void(::Cubewright::Model*)> onDone;
+        std::atomic<bool> discard{false}; // 场景已清理：加载完成后丢弃结果，不加入新场景
+    };
+    inline static std::unordered_map<string, ::Cubewright::Model*> s_PreloadedPrefabs;
+    inline static std::vector<std::shared_ptr<PrefabAsyncJob>> s_PrefabAsyncJobs;
+    inline static std::atomic<bool> s_PrefabCancel{false};
 
     // 全局协作式取消标志：超时/中止/退出时置位，在途IO任务尽早收尾。
     // 静态存储期，生命周期长于所有loader的裸指针绑定。
@@ -71,7 +99,7 @@ private:
     static void LoadModelData(std::atomic<bool>& model_loaded, ML* model_loader, bool async_mode);
     static void WaitForModelLoad(std::atomic<bool>& model_loaded);
 
-    // 光追阶段：模型全部收集后投递 IO 线程整理几何 + 构建 TinyBVH；主线程轮询并上传 SSBO
+    // 光追阶段：模型全部收集后投递IO线程整理几何+构建TinyBVH；主线程轮询并上传SSBO
     static void StartRayTracingBuild();
     static bool PollRayTracingBuild();
 

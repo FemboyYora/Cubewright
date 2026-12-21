@@ -33,7 +33,7 @@ ImagePtr IL::Load(const string& path) {
     // 保留源文件通道数解码：强制req_comp=4会让部分RGB纹理颜色异常发白。
     // stb_image返回的内存需用stbi_image_free释放，不能交给unique_ptr<unsigned char[]>。
     // 这里统一复制到new[]缓冲区；1/2通道灰度图再展开为RGBA，
-    // 避免部分驱动上GL_RG + mipmap崩溃，同时不影响RGB/RGBA纹理的显示。
+    // 统一转为4通道/RGBA，同时不影响RGB/RGBA纹理的显示。
     unsigned char* raw = stbi_load(
         path.c_str(),
         &data->width,
@@ -48,17 +48,20 @@ ImagePtr IL::Load(const string& path) {
     const int dstChannels = (srcChannels == 1 || srcChannels == 2) ? 4 : srcChannels;
     auto owned = std::make_unique<unsigned char[]>(pixelCount * dstChannels);
 
-    for (size_t i = 0; i < pixelCount; ++i) {
-        const unsigned char* src = raw + i * srcChannels;
-        unsigned char* dst = owned.get() + i * dstChannels;
-        if (srcChannels == 1) {
-            dst[0] = dst[1] = dst[2] = src[0];
-            dst[3] = 255;
-        } else if (srcChannels == 2) {
-            dst[0] = dst[1] = dst[2] = src[0];
-            dst[3] = src[1];
-        } else {
-            std::memcpy(dst, src, srcChannels);
+    if (srcChannels == 3 || srcChannels == 4) {
+        // RGB/RGBA已与目标通道数一致：整块拷贝，避免百万级逐像素memcpy
+        std::memcpy(owned.get(), raw, pixelCount * static_cast<size_t>(srcChannels));
+    } else {
+        for (size_t i = 0; i < pixelCount; ++i) {
+            const unsigned char* src = raw + i * srcChannels;
+            unsigned char* dst = owned.get() + i * dstChannels;
+            if (srcChannels == 1) {
+                dst[0] = dst[1] = dst[2] = src[0];
+                dst[3] = 255;
+            } else { // 2通道：灰度+alpha
+                dst[0] = dst[1] = dst[2] = src[0];
+                dst[3] = src[1];
+            }
         }
     }
 

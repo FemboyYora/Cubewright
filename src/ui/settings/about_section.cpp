@@ -2,26 +2,35 @@
 #include "pch.h"
 #include "ui/settings/about_section.h"
 #include "loaders/image.h"
+#include "graphics/vk.h"
 
 namespace Cubewright { extern const char* APPLICATION_VERSION; }
 
 namespace Cubewright::UI {
 
-// 关于页Logo：把应用图标PNG上传为GL纹理，静态缓存，只加载一次
+// 关于页Logo：把应用图标PNG上传为Vulkan纹理，静态缓存，只加载一次
 static ImTextureID GetLogoTex() {
     static ImTextureID tex = []() -> ImTextureID {
         auto img = IL::LoadWindowIcon("../resources/images/icon/Cubewright.png");
-        if (!img || img->channels != 4) return ImTextureID(0);
-        GLuint glTex = 0;
-        glGenTextures(1, &glTex);
-        glBindTexture(GL_TEXTURE_2D, glTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img->width, img->height, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, img->data.get());
-        return reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(glTex));
+        if (!img || img->width <= 0 || img->height <= 0) return ImTextureID(0);
+        const int w = img->width, h = img->height;
+        if (img->channels != 4) {
+            // 非RGBA输入：展开为RGBA8
+            std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255);
+            const int ch = img->channels;
+            const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
+            for (size_t i = 0; i < n; ++i) {
+                if (ch >= 1) rgba[i*4+0] = img->data[i*ch+0];
+                if (ch >= 2) rgba[i*4+1] = img->data[i*ch+1];
+                if (ch >= 3) rgba[i*4+2] = img->data[i*ch+2];
+                if (ch >= 4) rgba[i*4+3] = img->data[i*ch+3];
+            }
+            const uint64_t id = VK::GetImGuiTextureId(VK::CreateTextureRGBA(rgba.data(), w, h, true));
+            return reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(id));
+        }
+        const uint64_t id = VK::GetImGuiTextureId(
+            VK::CreateTextureRGBA(img->data.get(), w, h, true));
+        return reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(id));
     }();
     return tex;
 }

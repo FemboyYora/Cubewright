@@ -20,21 +20,21 @@ struct alignas(16) RTVec4 {
     constexpr RTVec4(float px, float py, float pz, float pw) : x(px), y(py), z(pz), w(pw) {}
 };
 
-// 三角形角点的 UV 坐标（8 字节，匹配 std430 中 vec2 数组的步长）。
+// 三角形角点的UV坐标（8字节，匹配std430中vec2数组的步长）。
 struct alignas(8) RTVec2 {
     float x = 0.0f, y = 0.0f;
     RTVec2() = default;
     constexpr RTVec2(float px, float py) : x(px), y(py) {}
 };
 
-// 光追材质表条目：16字节对齐，字段按16字节分组，直接打包进 SSBO（48 字节）。
+// 光追材质表条目：16字节对齐，字段按16字节分组，直接打包进SSBO（48字节）。
 struct alignas(16) RTMaterial {
     vec3 diffuse{0.8f};
     float opacity = 1.0f;
     vec3 specular{0.0f};
     float shininess = 1.0f;
     vec3 emission{0.0f};
-    // 漫反射贴图在纹理数组中的层索引（1 基，0 表示无贴图，保留层 0 为白色兜底）
+    // 漫反射贴图在纹理数组中的层索引（1基，0表示无贴图，保留层0为白色兜底）
     uint32_t diffuseTexture = 0;
 };
 
@@ -44,16 +44,21 @@ struct RTBounds {
     bool valid = false;
 };
 
-// 每个模型（实例）在全局三角形表中的一段连续区间与自身世界包围盒，供 TLAS 构建使用。
+// 每个模型（实例）在全局三角形表中的一段连续区间与自身世界包围盒，供TLAS构建使用。
 struct RTSceneInstance {
     size_t firstTriangle = 0;
     size_t triangleCount = 0;
     RTBounds bounds;
+    // 动态物体追踪：稳定实例标识（Model指针）+构建本快照时的模型矩阵（世界=modelMatrix*local）。
+    // 相邻两次快照中key/firstTriangle/triangleCount相同即视为同一实例的刚体运动，
+    // 可用M_prev*inverse(M_cur)把当前命中点还原到上一帧世界坐标，得到正确的运动向量。
+    const void* modelKey = nullptr;
+    mat4 modelMatrix{1.0f};
 };
 
 struct StaticSceneStats {
     size_t modelCount = 0;      // 贡献了有效三角形的模型数
-    size_t instanceCount = 0;   // TLAS 实例数（与 modelCount 一致，保留字段便于统计）
+    size_t instanceCount = 0;   // TLAS实例数（与modelCount一致，保留字段便于统计）
     size_t meshCount = 0;       // 贡献了有效三角形的网格数
     size_t sourceTriangles = 0; // 输入索引中的三角形总数（含被跳过的）
     size_t triangleCount = 0;   // 最终有效世界空间三角形数
@@ -71,7 +76,7 @@ public:
     StaticScene() = default;
 
     // 从已完成加载的模型重建快照：使用LOD0基础网格，按模型当前模型矩阵变换到世界空间。
-    // 不触碰OpenGL，可在工作线程或主线程调用；调用期间模型数据必须保持只读。
+    // 不触碰Vulkan/GPU资源，可在工作线程或主线程调用；调用期间模型数据必须保持只读。
     void Build(const std::vector<::Cubewright::Model*>& models);
     void Clear();
 
@@ -84,15 +89,15 @@ public:
     const std::vector<RTVec4>& GetTriangleVertices() const { return m_triangleVertices; }
     // 每个三角形对应的场景级材质索引；0保留给默认材质。
     const std::vector<uint32_t>& GetTriangleMaterialIndices() const { return m_triangleMaterialIndices; }
-    // 每个三角形 3 个角点的 UV（顺序与三角形列表一致：uv0, uv1, uv2）。
+    // 每个三角形3个角点的UV（顺序与三角形列表一致：uv0,uv1,uv2）。
     const std::vector<RTVec2>& GetTriangleUVs() const { return m_triangleUVs; }
-    // 每个三角形 3 个角点的世界空间平滑法线（xyz=法线，w=0；顺序与三角形列表一致）。
+    // 每个三角形3个角点的世界空间平滑法线（xyz=法线，w=0；顺序与三角形列表一致）。
     // 供光追后端在命中点插值顶点法线，消除平面着色的多边形网格感。
     const std::vector<RTVec4>& GetTriangleNormals() const { return m_triangleNormals; }
-    // 去重后的漫反射纹理表（仅保持 shared_ptr 存活，GL 上传由主线程完成）。
+    // 去重后的漫反射纹理表（仅保持shared_ptr存活，GL上传由主线程完成）。
     const std::vector<TexturePtr>& GetTextures() const { return m_textures; }
     const std::vector<RTMaterial>& GetMaterials() const { return m_materials; }
-    // 每个有三角形的模型对应一个实例区间（世界空间三角形区间 + 包围盒），按模型收集顺序排列。
+    // 每个有三角形的模型对应一个实例区间（世界空间三角形区间+包围盒），按模型收集顺序排列。
     const std::vector<RTSceneInstance>& GetInstances() const { return m_instances; }
     const RTBounds& GetBounds() const { return m_bounds; }
     const StaticSceneStats& GetStats() const { return m_stats; }

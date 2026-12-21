@@ -1,5 +1,6 @@
 // src/core/camera.cpp
 #include "pch.h"
+#include "graphics/rt_frame.h"
 
 namespace Cubewright {
 using namespace glm;
@@ -127,6 +128,7 @@ vec3 Camera::ScreenToWorld(
 void Camera::TeleportTo(const vec3& position, float height_offset) {
     Position = position + vec3(0.0f, height_offset, 0.0f);
     UpdateCameraVec();
+    RT::FrameContext::Get().NotifyCameraCut("相机传送");
 }
 
 void Camera::ResetTo(const vec3& position, float yaw, float pitch) {
@@ -134,5 +136,6 @@ void Camera::ResetTo(const vec3& position, float yaw, float pitch) {
     rotation.yaw = yaw;
     rotation.pitch = pitch;
     UpdateCameraVec();
+    RT::FrameContext::Get().NotifyCameraCut("相机重置");
 }
 }

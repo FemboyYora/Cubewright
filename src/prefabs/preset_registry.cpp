@@ -13,6 +13,7 @@
 namespace Cubewright {
     extern Managers::SceneMng* SCENE_MNG;
     extern std::vector<Model*> MODEL_POINTERS;
+    extern unsigned int DEBUG_INFO_LV;
 }
 
 namespace Cubewright::Prefabs {
@@ -113,18 +114,21 @@ void ClearInstances() { s_Instances.clear(); s_LastPlaced = PlacedHandle{}; }
 
 bool UpdateInstance(size_t index, const PresetParams& params) {
     if (index >= s_Instances.size()) return false;
+    // 先拷贝传入参数：调用方可能直接传入inst.params的引用（自身别名），
+    // 否则与旧值比较时永远相等，外观变更（基础颜色/自发光/强度等）会被漏掉。
+    const PresetParams next = params;
     auto& inst = s_Instances[index];
     // 外观字段（颜色/自发光/强度/尺寸）变化时才重传纹理与VBO。
-    // 仅 transform / 位置变化时走轻量路径，让三维控件拖动每帧实时更新不卡顿。
+    // 仅transform/位置变化时走轻量路径，让三维控件拖动每帧实时更新不卡顿。
     const PresetParams& old = inst.params;
     const bool visualChanged =
-        old.baseColor != params.baseColor ||
-        old.emission != params.emission ||
-        old.emissionStrength != params.emissionStrength ||
-        old.intensity != params.intensity ||
-        old.lightSize != params.lightSize;
-    if (!ApplyParams(inst.handle, params, visualChanged)) return false;
-    inst.params = params;
+        old.baseColor != next.baseColor ||
+        old.emission != next.emission ||
+        old.emissionStrength != next.emissionStrength ||
+        old.intensity != next.intensity ||
+        old.lightSize != next.lightSize;
+    if (!ApplyParams(inst.handle, next, visualChanged)) return false;
+    inst.params = next;
     s_Dirty = true;
     return true;
 }
@@ -152,7 +156,53 @@ static vec3 LightDirection(const vec3& rotationDeg, Camera* camera) {
     return RotationToDirection(rotationDeg);
 }
 
-bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera) {
+// 把已创建好的对象登记为“已放置实例”（供同步放置与异步放置完成回调共用）
+static bool RegisterPlacedInstance(const PresetEntry& entry, const PresetParams& p,
+                                   const vec3& pos, const vec3& finalDir,
+                                   int presetIndex, const PlacedHandle& handle) {
+    if (!handle) return false;
+    // 追加实例记录（按类型自动编号）
+    static int s_InstanceCounter = 0;
+    // 类型名用引擎风格标识（与模型的model.character一致），显示名另存中文
+    string typeId;
+    if (entry.type == PresetType::Primitive) {
+        typeId = "prefab.geometry." + entry.id;
+    } else if (entry.type == PresetType::CustomModel) {
+        typeId = "prefab.model." + entry.id;
+    } else {
+        const char* sub = entry.type == PresetType::DirLight ? "dir" :
+                          entry.type == PresetType::SpotLight ? "spot" :
+                          entry.type == PresetType::PointLight ? "point" : "area";
+        typeId = string("prefab.light.") + sub;
+    }
+    const string typeName = typeId;
+    // 统计同类型已有数量以生成"点光"、"点光2"...（显示名用中文）
+    int sameTypeCount = 0;
+    for (const auto& inst : s_Instances) if (inst.type == entry.type) ++sameTypeCount;
+    const string displayName = PresetName(entry);
+    string name = displayName + (sameTypeCount == 0 ? "" : std::to_string(sameTypeCount + 1));
+    PlacedInstance inst;
+    inst.id = entry.id + "_" + std::to_string(++s_InstanceCounter);
+    inst.name = name;
+    inst.typeName = typeName;
+    inst.type = entry.type;
+    inst.presetIndex = presetIndex;
+    inst.handle = handle;
+    // 编辑面板显示/编辑的是真实世界坐标，不能用相对相机的偏移量
+    PresetParams stored = p;
+    stored.position = pos;
+    stored.absolutePos = true;
+    if (entry.type != PresetType::Primitive && entry.type != PresetType::CustomModel) stored.lightDirection = finalDir;
+    inst.params = stored;
+    inst.initialParams = stored;
+    s_Instances.push_back(std::move(inst));
+    s_LastPlaced = handle;
+    s_Dirty = true;
+    return true;
+}
+
+bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera,
+                 ::Cubewright::Model* preloadedModel, bool asyncCustomModel) {
     auto* scene = SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr;
     auto* dyn = dynamic_cast<Scenes::DynamicScene*>(scene);
     if (!dyn) {
@@ -258,6 +308,11 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             break;
         }
         case PresetType::CustomModel: {
+            if (preloadedModel) {
+                // 场景加载阶段已并行预加载完成，直接使用，避免收尾同步读盘/解码
+                s_LastPlaced = PlacedHandle{entry.type, preloadedModel, nullptr, basePos};
+                break;
+            }
             // 按需加载自定义模型预制体（元数据已在启动时扫描，资源此时才加载）
             Utils::ModelConfig cfg;
             cfg.id = entry.id + "_" + std::to_string(reinterpret_cast<uintptr_t>(&entry));
@@ -274,6 +329,30 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
                 cfg.vsh_path = MODEL_POINTERS[0]->GetVshPath();
                 cfg.fsh_path = MODEL_POINTERS[0]->GetFshPath();
             }
+            if (asyncCustomModel) {
+                // 运行期点击放置：投递异步加载任务立即返回，加载完成后在主线程回调里登记实例，
+                // 避免在UI帧中同步等待Assimp解析/大贴图解码造成明显卡顿。
+                const PresetEntry entryCopy = entry;
+                const PresetParams paramsCopy = p;
+                const vec3 baseCopy = basePos;
+                const vec3 posCopy = pos;
+                const vec3 dirCopy = finalDir;
+                const int presetIdx = static_cast<int>(&entry - AllPresets().data());
+                Loaders::ModelIniter::LoadPrefabModelAsync(entry.modelPath, cfg,
+                    [entryCopy, paramsCopy, baseCopy, posCopy, dirCopy, presetIdx](::Cubewright::Model* model) {
+                        if (!model) {
+                            std::cerr << "[Preset] 自定义预制体模型加载失败: " << entryCopy.modelPath << std::endl;
+                            return;
+                        }
+                        const PlacedHandle handle{entryCopy.type, model, nullptr, baseCopy};
+                        RegisterPlacedInstance(entryCopy, paramsCopy, posCopy, dirCopy, presetIdx, handle);
+                        if (DEBUG_INFO_LV > 0) {
+                            std::cout << "[Preset] 放置 " << entryCopy.id << " (异步加载完成) 位置("
+                                      << posCopy.x << "," << posCopy.y << "," << posCopy.z << ")" << std::endl;
+                        }
+                    });
+                return true;
+            }
             const size_t before = MODEL_POINTERS.size();
             Loaders::ModelIniter::LoadPrefabModel(entry.modelPath, cfg);
             if (MODEL_POINTERS.size() <= before) return false;
@@ -283,44 +362,8 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
         }
     }
     if (!s_LastPlaced) return false;
-
-    // 追加实例记录（按类型自动编号）
-    static int s_InstanceCounter = 0;
-    // 类型名用引擎风格标识（与模型的model.character一致），显示名另存中文
-    string typeId;
-    if (entry.type == PresetType::Primitive) {
-        typeId = "prefab.geometry." + entry.id;
-    } else if (entry.type == PresetType::CustomModel) {
-        typeId = "prefab.model." + entry.id;
-    } else {
-        const char* sub = entry.type == PresetType::DirLight ? "dir" :
-                          entry.type == PresetType::SpotLight ? "spot" :
-                          entry.type == PresetType::PointLight ? "point" : "area";
-        typeId = string("prefab.light.") + sub;
-    }
-    const string typeName = typeId;
-    // 统计同类型已有数量以生成"点光"、"点光2" ...（显示名用中文）
-    int sameTypeCount = 0;
-    for (const auto& inst : s_Instances) if (inst.type == entry.type) ++sameTypeCount;
-    const string displayName = PresetName(entry);
-    string name = displayName + (sameTypeCount == 0 ? "" : std::to_string(sameTypeCount + 1));
-    PlacedInstance inst;
-    inst.id = entry.id + "_" + std::to_string(++s_InstanceCounter);
-    inst.name = name;
-    inst.typeName = typeName;
-    inst.type = entry.type;
-    inst.presetIndex = static_cast<int>(&entry - AllPresets().data());
-    inst.handle = s_LastPlaced;
-    // 编辑面板显示/编辑的是真实世界坐标，不能用相对相机的偏移量
-    PresetParams stored = p;
-    stored.position = pos;
-    stored.absolutePos = true;
-    if (entry.type != PresetType::Primitive && entry.type != PresetType::CustomModel) stored.lightDirection = finalDir;
-    inst.params = stored;
-    inst.initialParams = stored;
-    s_Instances.push_back(std::move(inst));
-    s_Dirty = true;
-    return true;
+    const int presetIdx = static_cast<int>(&entry - AllPresets().data());
+    return RegisterPlacedInstance(entry, p, pos, finalDir, presetIdx, s_LastPlaced);
 }
 
 bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateVisual) {
@@ -338,14 +381,19 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
             // 位置=放置基准点+当前参数偏移（不随相机移动而跳变）
             model->SetTransform(newPos, glm::radians(p.rotation), p.scale);
             // 外观（颜色纹理/自发光VBO）较重，仅在外观参数变化时重传。
-            // 拖拽位置/旋转/缩放时走 updateVisual=false，保持每帧轻量实时更新。
+            // 拖拽位置/旋转/缩放时走updateVisual=false，保持每帧轻量实时更新。
             if (updateVisual) {
                 if (handle.solidTexture) {
                     UpdateSolidTexture(handle.solidTexture, vec3(p.baseColor), p.baseColor.a);
                 }
                 for (auto& mesh : model->GetMeshes()) {
                     mesh.UpdateEmitColor(emission);
-                    if (auto mat = mesh.GetMaterial()) mat->emission = emission;
+                    // 同步材质参数：光栅化读取顶点自发光/纯色贴图；路径追踪快照读取材质副本
+                    if (auto mat = mesh.GetMaterial()) {
+                        mat->emission = emission;
+                        mat->diffuse = vec3(p.baseColor);
+                        mat->opacity = p.baseColor.a;
+                    }
                 }
             }
             return true;
@@ -537,6 +585,66 @@ bool SaveSceneState(const string& sceneDir) {
     return true;
 }
 
+// 收集场景存档中“自定义模型预制体”的预加载任务：
+// 与场景模型一起在加载阶段异步加载，恢复预制体实例时直接取用预加载结果。
+std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir) {
+    std::vector<CustomPrefabPreload> out;
+    if (sceneDir.empty()) return out;
+    fs::path path = fs::path(sceneDir) / "data" / "editor_state.json";
+    if (!fs::exists(path)) {
+        const fs::path legacy = fs::path(sceneDir) / "editor_state.json";
+        if (fs::exists(legacy)) path = legacy;
+    }
+    if (!fs::exists(path)) return out;
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return out;
+    json j;
+    try { ifs >> j; } catch (...) { return out; }
+    if (!j.contains("prefabs") || !j["prefabs"].is_array()) return out;
+
+    // 继承场景模型着色器（取models.json首个模型配置的着色器路径）
+    Utils::ModelConfig shaderSrc;
+    const fs::path modelsJson = fs::path(sceneDir) / "models" / "models.json";
+    if (fs::exists(modelsJson)) {
+        auto cfgs = Utils::JsonConfig::LoadModelConfig(modelsJson.generic_string());
+        if (!cfgs.empty()) {
+            if (!cfgs[0].vsh_path.empty()) shaderSrc.vsh_path = cfgs[0].vsh_path;
+            if (!cfgs[0].fsh_path.empty()) shaderSrc.fsh_path = cfgs[0].fsh_path;
+        }
+    }
+
+    const auto& presets = AllPresets();
+    const auto& prefabs = j["prefabs"];
+    for (size_t pi = 0; pi < prefabs.size(); ++pi) {
+        const auto& pj = prefabs[pi];
+        const int idx = pj.value("presetIndex", -1);
+        if (idx < 0 || idx >= static_cast<int>(presets.size())) continue;
+        const PresetEntry& entry = presets[idx];
+        if (entry.type != PresetType::CustomModel) continue;
+
+        const PresetParams params = ParamsFromJson(pj.value("params", json::object()));
+        CustomPrefabPreload spec;
+        spec.key = pj.value("id", string()) + "@" + std::to_string(pi);
+        spec.modelPath = entry.modelPath;
+
+        Utils::ModelConfig cfg;
+        cfg.id = entry.id + "_" + std::to_string(reinterpret_cast<uintptr_t>(&entry));
+        cfg.name = PresetName(entry);
+        cfg.type = entry.id;
+        cfg.path = entry.modelPath;
+        cfg.icon_path = entry.iconPath;
+        cfg.description = entry.description;
+        cfg.position = params.position;
+        cfg.rotation = glm::degrees(params.rotation);
+        cfg.scale = params.scale;
+        cfg.vsh_path = shaderSrc.vsh_path;
+        cfg.fsh_path = shaderSrc.fsh_path;
+        spec.config = cfg;
+        out.push_back(std::move(spec));
+    }
+    return out;
+}
+
 bool LoadSceneState(const string& sceneDir) {
     if (sceneDir.empty()) return false;
     fs::path path = fs::path(sceneDir) / "data" / "editor_state.json";
@@ -591,11 +699,19 @@ bool LoadSceneState(const string& sceneDir) {
     // 重建预制体实例
     if (j.contains("prefabs") && j["prefabs"].is_array()) {
         const auto& presets = AllPresets();
-        for (const auto& pj : j["prefabs"]) {
+        const auto& prefabs = j["prefabs"];
+        for (size_t pi = 0; pi < prefabs.size(); ++pi) {
+            const auto& pj = prefabs[pi];
             const int idx = pj.value("presetIndex", -1);
             if (idx < 0 || idx >= (int)presets.size()) continue;
             PresetParams p = ParamsFromJson(pj.value("params", json::object()));
-            if (!PlacePreset(presets[idx], p, Camera::GetCamera())) continue;
+            ::Cubewright::Model* preloaded = nullptr;
+            if (presets[idx].type == PresetType::CustomModel) {
+                const string key = pj.value("id", string()) + "@" + std::to_string(pi);
+                preloaded = Loaders::ModelIniter::TakePreloadedPrefabModel(key);
+            }
+            // 加载收尾恢复阶段不走异步（需要立即登记实例）；预加载缺失时同步兜底加载
+            if (!PlacePreset(presets[idx], p, Camera::GetCamera(), preloaded, false)) continue;
             // 恢复保存时的名字与id
             if (!s_Instances.empty()) {
                 auto& inst = s_Instances.back();
@@ -634,7 +750,7 @@ bool ResetCameraForScene(const string& sceneDir, Camera* camera) {
             nlohmann::json ij; info >> ij;
             if (ij.contains("scene_config") && ij["scene_config"].contains("camera"))
                 rel = ij["scene_config"]["camera"].get<string>();
-        } catch (...) { /* 回退默认路径 */ }
+        } catch (...) { /* 回退默认路径*/ }
     }
     const fs::path path = fs::path(sceneDir) / rel;
     std::ifstream ifs(path);

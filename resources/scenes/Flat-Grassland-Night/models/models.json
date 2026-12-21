@@ -7,8 +7,8 @@
         "icon_path": "kokomi/icon.png",
         "description": "《原神》游戏中的角色.",
         "shaders": {
-            "vertex": "model/night.glsl",
-            "fragment": "model/night.glsl"
+            "vertex": "model/night.slang",
+            "fragment": "model/night.slang"
         },
         "attributes": {
             "position": [
@@ -47,8 +47,8 @@
         "icon_path": "mia_vacuum/icon.png",
         "description": "二次元风格的小女孩. 只是着装有点不太一样...",
         "shaders": {
-            "vertex": "model/night.glsl",
-            "fragment": "model/night.glsl"
+            "vertex": "model/night.slang",
+            "fragment": "model/night.slang"
         },
         "attributes": {
             "position": [
@@ -87,8 +87,8 @@
         "icon_path": "lawn/icon.png",
         "description": "简易的草坪场景.",
         "shaders": {
-            "vertex": "model/night.glsl",
-            "fragment": "model/night.glsl"
+            "vertex": "model/night.slang",
+            "fragment": "model/night.slang"
         },
         "attributes": {
             "position": [

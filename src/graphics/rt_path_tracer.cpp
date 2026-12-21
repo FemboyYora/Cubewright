@@ -1,12 +1,17 @@
 // src/graphics/rt_path_tracer.cpp
-// 渐进式路径追踪器：管理材质/灯光 SSBO、UV/纹理数组、TLAS/BLAS 绑定、HDR 累积与引导图纹理、
-// À-Trous 降噪管线与 GPU 计时；逐帧追加蒙特卡洛样本（NEE + Russian Roulette）。
+// 渐进式路径追踪器（Vulkan计算管线）：管理材质/灯光SSBO、UV/纹理数组、TLAS/BLAS绑定、
+// HDR累积、主射线G-buffer（法线+粗糙度+材质ID/线性viewZ/2.5D运动向量/albedo）、
+// NRD噪声输入（主命中按概率性lobe选择拆分diffuse/specular radiance+hitT，自发光/天空解耦）、
+// À-Trous降噪管线与GPU计时；逐帧追加蒙特卡洛样本（NEE+Russian Roulette）。
 #include "pch.h"
 #include "graphics/rt_path_tracer.h"
 #include "graphics/rt_bvh.h"
+#include "graphics/rt_frame.h"
+#include "graphics/rt_gbuffer.h"
+#include "graphics/rt_nrd.h"
 #include "graphics/rt_scene.h"
-#include "graphics/rt_backend.h"
-#include "graphics/shader.h"
+#include "graphics/vk.h"
+#include "core/time.h"
 #include "resources/texture.h"
 
 #include <chrono>
@@ -14,8 +19,12 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <unordered_set>
 
-#define STB_IMAGE_RESIZE_IMPLEMENTATION
+// stb_image_resize2实现放在独立编译单元stb_image_resize_impl.cpp（-O2），
+// 避免Debug构建下其内部未优化导致4K贴图缩放耗时数百毫秒。
 #include "stb/stb_image_resize2.h"
 
 namespace Cubewright {
@@ -27,42 +36,128 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kGroupSize = 8;        // 与 rt_path_trace.glsl / rt_denoise.glsl 的 local_size 一致
-constexpr int kMaterialBinding = 5;       // TLAS/BLAS 占 0..4；材质 5 / 灯光 6
-constexpr int kLightBinding = 6;
-constexpr int kAccumImageBinding = 0;     // 累积图像 / 引导图图像（独立于 SSBO 命名空间；图像单元上限通常为 8）
-constexpr int kGuideNDImageBinding = 1;
-constexpr int kGuideAlbImageBinding = 2;
+constexpr uint32_t kGroupSize = 8;        // 与rt_path_trace.slang/rt_denoise.slang的local_size一致
 constexpr int kMaxSamplesPerFrame = 32;
 constexpr int kMaxDenoisePasses = 5;
-constexpr int kTextureArrayMaxSize = 1024; // 纹理数组每层边长上限（超过 48 层时降到 512 节省显存）
+constexpr int kTextureArrayMaxSize = 1024; // 纹理数组每层边长上限（超过48层时降到512节省显存）
 constexpr int kTextureArrayHighLayerThreshold = 48;
 constexpr int kTextureArrayLowSize = 512;
 
-// 与着色器内 GpuMaterial 的 std430 布局一致（vec3 + float/uint 各占 16 字节槽位）
+constexpr const char* kPathTraceSpv = "../resources/shaders/spv/compute/rt_path_trace.comp.spv";
+constexpr const char* kDenoiseSpv = "../resources/shaders/spv/compute/rt_denoise.comp.spv";
+constexpr const char* kNrdCompositeSpv = "../resources/shaders/spv/compute/rt_nrd_composite.comp.spv";
+constexpr const char* kExposureSpv = "../resources/shaders/spv/compute/rt_exposure.comp.spv";
+constexpr int kExposureGrid = 64;                                  // 自动曝光采样网格64x64
+constexpr int kExposureSampleCount = kExposureGrid * kExposureGrid; // 4096个log2亮度样本
+constexpr float kExposureAdaptTau = 0.35f;                         // 自动曝光适应时间常数（秒）
+constexpr float kExposureInitialLum = 0.18f;                       // 样本缓冲初值（中性灰，避免首帧曝光跳变）
+
+// 与着色器内GpuMaterial的std430布局一致（vec3+float/uint各占16字节槽位）
 static_assert(sizeof(RTMaterial) == 48, "RTMaterial 大小必须与着色器 GpuMaterial (48 字节) 一致");
 static_assert(sizeof(RTLight) == 112, "RTLight 大小必须与着色器 GpuLight (112 字节) 一致");
 static_assert(sizeof(RTVec2) == 8, "RTVec2 大小必须与着色器 vec2 数组步长一致");
 static_assert(sizeof(RTInstance) == 16, "RTInstance 必须与着色器 uvec4 实例记录 (16 字节) 一致");
 
+// 路径追踪UBO（404字节，偏移与rt_path_trace.comp.refl一致）
+struct PtUbo {
+    vec3 camPos;
+    vec3 camRight;
+    vec3 camUp;
+    vec3 camFront;
+    float tanHalfFovY;
+    float aspect;
+    float tMax;
+    vec2 resolution;
+    int sampleIndex;
+    int samplesPerFrame;
+    int maxDepth;
+    int materialCount;
+    int lightCount;
+    int enableDirectLighting;
+    int enableRR;
+    int rrStartDepth;
+    vec3 envSky;
+    vec3 envGround;
+    vec2 jitter;            // 帧级子像素抖动（像素，相对像素中心，[-0.5,0.5]）
+    vec2 jitterPrev;        // 上一帧子像素抖动
+    float denoisingRange;   // 去噪范围（相机远平面；天空viewZ为-2*denoisingRange）
+    mat4 worldToView;       // 当前帧非抖动world->view
+    mat4 worldToViewPrev;   // 上一帧非抖动world->view
+    mat4 worldToClip;       // 当前帧非抖动world->clip
+    mat4 worldToClipPrev;   // 上一帧非抖动world->clip
+    uint32_t frameIndex;    // 单调递增渲染帧号（NRD frameIndex+lobe选择的逐帧Weyl抖动）
+};
+static_assert(sizeof(PtUbo) == 404, "PtUbo 大小必须与 rt_path_trace 反射 (404 字节) 一致");
+
+// 降噪UBO（32字节，偏移与rt_denoise.comp.refl一致）
+struct DenoiseUbo {
+    vec2 resolution;
+    float sampleCount;
+    int firstPass;
+    int stepSize;
+    float strength;      // À-Trous边缘容差
+    int lastPass;        // 1=最后一遍，与原始累积按blend混合
+    float blend;         // 降噪强度0=无降噪→1=完全降噪
+};
+static_assert(sizeof(DenoiseUbo) == 32, "DenoiseUbo 大小必须与 rt_denoise 反射 (32 字节) 一致");
+
+// NRD合成参数UBO（16字节：vec4.blend.x=降噪强度）
+struct CompositeUbo {
+    vec4 blend;
+};
+static_assert(sizeof(CompositeUbo) == 16, "CompositeUbo 大小必须与 rt_nrd_composite 反射 (16 字节) 一致");
+
+// 自动曝光采样参数UBO（16字节，与rt_exposure反射一致）
+struct ExposureUbo {
+    float scale;   // 累积模式下1/样本数，其余为1
+    float width;
+    float height;
+    float pad;
+};
+static_assert(sizeof(ExposureUbo) == 16, "ExposureUbo 大小必须与 rt_exposure 反射 (16 字节) 一致");
+
 struct PathTracerState {
-    Shader* compute = nullptr;
-    Shader* display = nullptr;
-    Shader* denoise = nullptr;
+    VK::ComputePipeline compute{};
+    VK::ComputePipeline denoise{};
+    VK::ComputePipeline nrdComposite{};    // NRD输出合成（diff/spec YCoCg解码+albedo重调制+emission叠加）
+    VK::ComputePipeline exposurePipe{};    // 自动曝光亮度采样（HDR→64x64log2亮度SSBO）
+    VkDescriptorSet ptSet = VK_NULL_HANDLE;
+    // 降噪每一遍使用独立描述符集（同一命令缓冲内所有调度在提交后执行，
+    // 若共用同一set会全部读取最后一次写入的绑定，导致ping-pong错误）
+    VkDescriptorSet denoiseSets[kMaxDenoisePasses] = {};
+    VkDescriptorSet nrdCompSet = VK_NULL_HANDLE;
+    VkDescriptorSet exposureSet = VK_NULL_HANDLE;
 
-    GLuint accumTex = 0;            // rgba32f HDR 累积纹理（rgb=辐射度总和, a=样本数）
-    GLuint guideNormalDepthTex = 0; // rgba32f 引导图：世界法线 + 主命中距离
-    GLuint guideAlbedoTex = 0;      // rgba32f 引导图：albedo + 命中标记
-    GLuint denoiseTex[2] = {0, 0};  // À-Trous ping-pong 输出纹理（归一化辐射度）
+    VK::ImgHandle accumImg = 0;            // rgba32f HDR累积（rgb=辐射度总和,a=样本数）
+    // 主射线G-buffer（布局见graphics/rt_gbuffer.h，每帧覆写）
+    VK::ImgHandle gbufNormalRoughness = 0; // G0:R10G10B10A2_UNORM法线/线性粗糙度/材质ID（NRD兼容编码）
+    VK::ImgHandle gbufViewZ = 0;           // G1:R32F线性viewZ（天空-2*denoisingRange）
+    VK::ImgHandle gbufMotion = 0;          // G2:RGBA16F2.5D运动向量（像素MV+viewZ差）
+    VK::ImgHandle gbufAlbedo = 0;          // G3:RGBA16F线性albedo+主命中掩码
+    // NRD噪声输入（每帧首样本覆写；布局见graphics/rt_gbuffer.h）
+    VK::ImgHandle nrdDiffuse = 0;          // RGBA16F:YCoCg(漫反射辐射度)+归一化hitT（未选中写0）
+    VK::ImgHandle nrdSpecular = 0;         // RGBA16F:YCoCg(镜面辐射度)+归一化hitT（未选中写0）
+    VK::ImgHandle nrdEmission = 0;         // RGBA16F:主命中自发光/天空辐射度+命中标记（与降噪解耦）
+    VK::ImgHandle nrdOutDiff = 0;          // RGBA16F:NRD漫反射输出（YCoCg+occlusion）
+    VK::ImgHandle nrdOutSpec = 0;          // RGBA16F:NRD镜面输出（YCoCg+occlusion）
+    VK::ImgHandle nrdCompositeImg = 0;        // RGBA32F:NRD合成结果（线性辐射度，供PresentAccumulation）
+    VK::ImgHandle denoiseImg[2] = {0, 0};  // À-Trous ping-pong输出图像
+    bool nrdHistoryActive = false;         // 上一渲染帧NRD是否实际运行（用于决定本帧是否需要重启历史）
+    bool nrdInitLogged = false;            // NRD初始化失败日志只打印一次
+    bool nrdDenoiseFailLogged = false;     // NRD记录失败日志只打印一次
+    bool gbufLogged = false;               // G-buffer资源摘要（调试日志只打印一次）
 
-    GLuint materialSSBO = 0; // RTMaterial 数组
-    GLuint lightSSBO = 0;    // RTLight 数组
-    GLuint texArray = 0;     // sampler2DArray 漫反射纹理数组（层 0 白色兜底）
+    VK::BufHandle materialBuf = 0;         // RTMaterial数组
+    VK::BufHandle lightBuf = 0;            // RTLight数组（空灯光时退化为1个哑元）
+    VK::BufHandle instanceMotionBuf = 0;   // 动态实例运动矩阵（每实例4×vec4=64B：prevFromCur，列主序）
+    bool motionWasTransition = false;      // 上一帧绑定的是快照切换矩阵（下一帧需恢复单位阵）
+    VK::BufHandle ptUbo = 0;               // 路径追踪UBO
+    VK::BufHandle denoiseUbos[kMaxDenoisePasses] = {}; // 降噪UBO（每遍独立缓冲，避免同一命令缓冲内互相覆盖）
+    VK::BufHandle exposureSamplesBuf = 0;  // 自动曝光log2亮度样本（主机可见一致性内存，CPU回读上一帧）
+    VK::BufHandle exposureUbo = 0;         // 自动曝光采样参数UBO
+    VK::BufHandle nrdCompositeUbo = 0;     // NRD合成参数UBO（降噪强度blend）
+    VK::ArrHandle texArray = 0;            // sampler2DArray漫反射纹理数组（层0白色兜底）
     int texArraySize = 0;
-    GLuint quadVAO = 0;
-    GLuint quadVBO = 0;
-    GLuint timerQueries[2] = {0, 0};
-    bool timerPending[2] = {false, false};
 
     int width = 0, height = 0;
     uint32_t sampleCount = 0;
@@ -93,30 +188,16 @@ struct PathTracerState {
 
     bool initFailed = false;
     int logFrame = 0;
-    int glErrorReports = 0;
     PathTracerStats stats;
+    // 自动曝光状态（CPU侧）：对上一帧样本得到的log2曝光系数做指数平滑适应
+    bool autoExposureValid = false;
+    float autoExposureLog2 = 0.0f;
 };
 
 PathTracerState g;
 
 bool SameVec3(const vec3& a, const vec3& b) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
-}
-
-bool IsProgramLinked(const Shader* shader) {
-    if (!shader) return false;
-    GLint linked = GL_FALSE;
-    glGetProgramiv(shader->GetID(), GL_LINK_STATUS, &linked);
-    return linked == GL_TRUE;
-}
-
-Shader* CreateProgram(Shader* shader, const char* tag) {
-    if (!IsProgramLinked(shader)) {
-        std::cerr << "[RT] " << tag << " 程序链接失败，路径追踪视图不可用" << std::endl;
-        delete shader;
-        return nullptr;
-    }
-    return shader;
 }
 
 uint64_t HashBytes(uint64_t hash, const void* data, size_t byteCount) {
@@ -128,8 +209,9 @@ uint64_t HashBytes(uint64_t hash, const void* data, size_t byteCount) {
     return hash;
 }
 
-uint64_t HashMaterials(const std::vector<RTMaterial>& materials) {
+uint64_t HashMaterials(const std::vector<RTMaterial>& materials, float specularScale) {
     uint64_t hash = 1469598103934665603ull; // FNV-1a 64-bit
+    hash = HashBytes(hash, &specularScale, sizeof(specularScale));
     return HashBytes(hash, materials.data(), materials.size() * sizeof(RTMaterial));
 }
 
@@ -141,7 +223,7 @@ uint64_t HashLights(const std::vector<RTLight>& lights) {
     return hash;
 }
 
-// 材质/灯光纹理等变化检测：纹理 GL ID 或有效状态变化时触发重建（加载完成后的首次可用也会触发）
+// 材质/灯光纹理等变化检测：纹理句柄或有效状态变化时触发重建（加载完成后的首次可用也会触发）
 uint64_t HashTextures(const std::vector<TexturePtr>& textures) {
     uint64_t hash = 1469598103934665603ull;
     const size_t count = textures.size();
@@ -149,189 +231,279 @@ uint64_t HashTextures(const std::vector<TexturePtr>& textures) {
     for (const TexturePtr& tex : textures) {
         uint64_t id = tex ? static_cast<uint64_t>(tex->ID.load()) : 0;
         uint64_t valid = tex ? static_cast<uint64_t>(tex->m_Valid.load()) : 0;
+        uint64_t version = tex ? static_cast<uint64_t>(tex->ContentVersion.load()) : 0;
         hash = HashBytes(hash, &id, sizeof(id));
         hash = HashBytes(hash, &valid, sizeof(valid));
+        hash = HashBytes(hash, &version, sizeof(version));
     }
     return hash;
 }
 
-void UploadMaterials(const std::vector<RTMaterial>& materials) {
-    if (materials.empty()) return;
-    if (!g.materialSSBO) glGenBuffers(1, &g.materialSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g.materialSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER,
-                 static_cast<GLsizeiptr>(materials.size() * sizeof(RTMaterial)),
-                 materials.data(), GL_STATIC_DRAW);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+void UploadMaterials(const std::vector<RTMaterial>& materials, float specularScale) {
+    if (materials.empty()) {
+        if (g.materialBuf) { VK::DestroyBuffer(g.materialBuf); g.materialBuf = 0; }
+        return;
+    }
+    // 外观调校：把材质specular高光按倍率缩放后再上传（仅影响路径追踪，不改场景原始材质）。
+    // 缺省材质specular=0.5/shininess=32的Phong峰值约为漫反射BRDF的8倍，聚光下
+    // 会在皮肤/头发/草地上形成一整层白色油亮高光；缩放后高光更克制、漫反射本色更突出。
+    std::vector<RTMaterial> scaled = materials;
+    const float s = std::clamp(specularScale, 0.0f, 4.0f);
+    for (RTMaterial& m : scaled) m.specular *= s;
+    const size_t bytes = scaled.size() * sizeof(RTMaterial);
+    if (g.materialBuf && VK::GetBufferSize(g.materialBuf) >= bytes) {
+        VK::UpdateBuffer(g.materialBuf, scaled.data(), bytes);
+    } else {
+        if (g.materialBuf) VK::DestroyBuffer(g.materialBuf);
+        g.materialBuf = VK::CreateStorageBuffer(scaled.data(), bytes);
+    }
 }
 
 void UploadLights(const std::vector<RTLight>& lights) {
-    if (!g.lightSSBO) glGenBuffers(1, &g.lightSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g.lightSSBO);
-    // 空灯光时仍需分配一个哑元，保证 glBindBufferBase 绑定有效缓冲
-    alignas(16) unsigned char dummy[sizeof(RTLight)] = {};
-    const GLsizeiptr bytes = static_cast<GLsizeiptr>(
-        (lights.empty() ? 1 : lights.size()) * sizeof(RTLight));
-    glBufferData(GL_SHADER_STORAGE_BUFFER, bytes,
-                 lights.empty() ? static_cast<const void*>(dummy) : lights.data(), GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    alignas(16) RTLight dummy{};
+    const size_t count = lights.empty() ? 1 : lights.size();
+    const size_t bytes = count * sizeof(RTLight);
+    const void* src = lights.empty() ? static_cast<const void*>(&dummy) : static_cast<const void*>(lights.data());
+    if (g.lightBuf && VK::GetBufferSize(g.lightBuf) >= bytes) {
+        VK::UpdateBuffer(g.lightBuf, src, bytes);
+    } else {
+        if (g.lightBuf) VK::DestroyBuffer(g.lightBuf);
+        g.lightBuf = VK::CreateStorageBuffer(src, bytes);
+    }
     g.lightCount = static_cast<uint32_t>(lights.size());
 }
 
+// 纹理数组层内容缓存：同一贴图（文件按路径、纯色按对象+内容版本）只做一次
+// 缩放+sRGB->线性转换；场景切换/增删预制体/改色时只重建变化的层，避免整张数组重新处理耗时近秒。
+struct LayerCacheEntry {
+    std::vector<uint8_t> bytes;
+    uint64_t version = ~0ull;
+    uint32_t texId = 0;
+    int size = 0;
+};
+static std::unordered_map<std::string, LayerCacheEntry> s_layerCache;
+
+struct GpuArrayState {
+    VK::ArrHandle arr = 0;
+    int size = 0;
+    uint32_t layers = 0;
+    std::vector<std::pair<std::string, uint64_t>> layerKeys; // 每层上次上传的缓存键与内容版本
+};
+static GpuArrayState s_gpuArray;
+
 void DestroyTextureArray() {
     if (g.texArray) {
-        glDeleteTextures(1, &g.texArray);
+        VK::DestroyTextureArray(g.texArray);
         g.texArray = 0;
     }
     g.texArraySize = 0;
     g.textureLayers = 0;
     g.textureHash = 0;
+    s_gpuArray = GpuArrayState{};
 }
 
-// 从已有 GL 纹理读回 RGBA8 像素（源纹理内格式可能是 GL_RGB/GL_RGBA/GL_RED 等，逐级回退）
-bool ReadTextureRGBA(GLuint texId, int& width, int& height, std::vector<unsigned char>& rgba) {
-    glBindTexture(GL_TEXTURE_2D, texId);
-    GLint w = 0, h = 0;
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-    if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
-    width = w;
-    height = h;
-
-    while (glGetError() != GL_NO_ERROR) {}
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    rgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-    if (glGetError() == GL_NO_ERROR) return true;
-
-    // 回退 1：RGB（补 alpha=255）
-    std::vector<unsigned char> rgb(static_cast<size_t>(w) * static_cast<size_t>(h) * 3);
-    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
-    if (glGetError() == GL_NO_ERROR) {
-        const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
-        for (size_t i = 0; i < n; ++i) {
-            rgba[i * 4 + 0] = rgb[i * 3 + 0];
-            rgba[i * 4 + 1] = rgb[i * 3 + 1];
-            rgba[i * 4 + 2] = rgb[i * 3 + 2];
-            rgba[i * 4 + 3] = 255;
-        }
-        return true;
-    }
-
-    // 回退 2：单通道 RED（灰度展开）
-    std::vector<unsigned char> red(static_cast<size_t>(w) * static_cast<size_t>(h));
-    glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, red.data());
-    if (glGetError() == GL_NO_ERROR) {
-        const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
-        for (size_t i = 0; i < n; ++i) {
-            const unsigned char v = red[i];
-            rgba[i * 4 + 0] = v;
-            rgba[i * 4 + 1] = v;
-            rgba[i * 4 + 2] = v;
-            rgba[i * 4 + 3] = 255;
-        }
-        return true;
-    }
-    while (glGetError() != GL_NO_ERROR) {}
-    return false;
-}
-
-// 构建漫反射纹理数组：层 0 白色兜底，其余层按材质表 diffuseTexture 索引一一对应。
-// RGB 做 sRGB->线性 解码（alpha 保留原始值用于裁剪），尺寸统一缩放到固定边长以支持 sampler2DArray。
-void UploadTextureArray(const std::vector<TexturePtr>& textures) {
-    DestroyTextureArray();
-
-    const size_t layerCount = textures.size() + 1;
-    const int size = (textures.size() > kTextureArrayHighLayerThreshold)
-                         ? kTextureArrayLowSize : kTextureArrayMaxSize;
-
-    glActiveTexture(GL_TEXTURE0);
-    GLuint arr = 0;
-    glGenTextures(1, &arr);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, arr);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, size, size,
-                 static_cast<GLsizei>(layerCount), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-
-    while (glGetError() != GL_NO_ERROR) {}
-
-    // 层 0：白色兜底（贴图未就绪/失败的材质回退为白色 albedo）
-    std::vector<unsigned char> white(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 255);
-    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, size, size, 1,
-                    GL_RGBA, GL_UNSIGNED_BYTE, white.data());
-
-    // sRGB 字节 -> 线性字节查找表（gamma 2.2 近似）
-    static unsigned char srgbToLinear[256];
-    static bool tableBuilt = false;
-    if (!tableBuilt) {
+// 构建漫反射纹理数组：层0白色兜底，其余层按材质表diffuseTexture索引一一对应。
+// RGB做sRGB->线性解码（alpha保留原始值用于裁剪），尺寸统一缩放到固定边长以支持sampler2DArray。
+// 纹理数组的缩放/线性化是加载与编辑时的CPU热点：仅对该段开启O2，避免Debug构建下逐像素循环过慢
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("O2")
+#endif
+static const unsigned char* SrgbToLinearLut() {
+    static unsigned char lut[256];
+    static bool built = false;
+    if (!built) {
         for (int i = 0; i < 256; ++i) {
             const double lin = std::pow(static_cast<double>(i) / 255.0, 2.2) * 255.0;
-            srgbToLinear[i] = static_cast<unsigned char>(std::lround(std::clamp(lin, 0.0, 255.0)));
+            lut[i] = static_cast<unsigned char>(std::lround(std::clamp(lin, 0.0, 255.0)));
         }
-        tableBuilt = true;
+        built = true;
+    }
+    return lut;
+}
+
+static std::string LayerCacheKey(const TexturePtr& tex, int size) {
+    const bool solid = tex->Path == "procedural_solid" || tex->Path.empty();
+    return (solid ? "mem:" + std::to_string(reinterpret_cast<uintptr_t>(tex.get()))
+                  : "file:" + tex->Path) + ":" + std::to_string(size);
+}
+
+static bool BuildLayerBytes(const TexturePtr& tex, int size, std::vector<uint8_t>& out) {
+    const unsigned char* lut = SrgbToLinearLut();
+    const size_t layerBytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
+    out.assign(layerBytes, 0);
+    const VK::TexHandle id = tex->ID.load();
+    const uint8_t* src = nullptr;
+    int srcW = 0, srcH = 0;
+    size_t srcBytes = 0;
+    if (id == 0 || !VK::GetTextureCPUPtr(id, &src, srcW, srcH, srcBytes)) return false;
+    if (!src || srcW <= 0 || srcH <= 0 ||
+        static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 4 > srcBytes) return false;
+
+    const size_t pixelCount = static_cast<size_t>(size) * static_cast<size_t>(size);
+    if (srcW == 1 && srcH == 1) {
+        // 纯色贴图（预制体基础颜色）：直接线性化1个像素并铺满整层（避免无意义的缩放/逐像素转换）
+        const uint8_t px[4] = {lut[src[0]], lut[src[1]], lut[src[2]], src[3]};
+        uint32_t packed = 0;
+        std::memcpy(&packed, px, 4);
+        uint32_t* dst = reinterpret_cast<uint32_t*>(out.data());
+        for (size_t i = 0; i < pixelCount; ++i) dst[i] = packed;
+        return true;
+    }
+    if (srcW == size && srcH == size) {
+        std::memcpy(out.data(), src, layerBytes);
+    } else if (!stbir_resize_uint8_linear(src, srcW, srcH, 0,
+                                          out.data(), size, size, 0, STBIR_RGBA)) {
+        return false;
+    }
+    // 线性化RGB（alpha不动，供alpha裁剪）
+    uint8_t* p = out.data();
+    for (size_t i = 0; i < pixelCount; ++i, p += 4) {
+        p[0] = lut[p[0]];
+        p[1] = lut[p[1]];
+        p[2] = lut[p[2]];
+    }
+    return true;
+}
+
+void UploadTextureArray(const std::vector<TexturePtr>& textures) {
+    const int size = (textures.size() > kTextureArrayHighLayerThreshold)
+                         ? kTextureArrayLowSize : kTextureArrayMaxSize;
+    const uint32_t layerCount = static_cast<uint32_t>(textures.size() + 1);
+    const size_t layerBytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
+
+    const string whiteKey = "white:" + std::to_string(size);
+    {
+        auto wit = s_layerCache.find(whiteKey);
+        if (wit == s_layerCache.end() || wit->second.size != size ||
+            wit->second.bytes.size() != layerBytes) {
+            LayerCacheEntry we;
+            we.bytes.assign(layerBytes, 255);
+            we.version = 0;
+            we.texId = 0;
+            we.size = size;
+            s_layerCache[whiteKey] = std::move(we);
+        }
     }
 
-    std::vector<unsigned char> resized(static_cast<size_t>(size) * static_cast<size_t>(size) * 4);
-    size_t loaded = 0, missing = 0;
+    struct LayerRef {
+        bool valid = false;      // true=真实贴图；false=白色兜底
+        string key;              // 缓存键（有效贴图）或whiteKey
+        uint64_t version = 0;
+    };
+    std::vector<LayerRef> refs(textures.size());
+    std::unordered_set<std::string> liveKeys;
+    liveKeys.insert(whiteKey);
+    size_t loaded = 0;
     for (size_t i = 0; i < textures.size(); ++i) {
         const TexturePtr& tex = textures[i];
-        if (!tex || !tex->m_Valid.load() || tex->State.load() != Texture::LoadState::Ready) {
-            ++missing;
+        if (!tex || !tex->m_Valid.load() || tex->State.load() != Texture::LoadState::Ready ||
+            tex->ID.load() == 0) {
             continue;
         }
-        const GLuint id = tex->ID.load();
-        if (id == 0) { ++missing; continue; }
+        const string key = LayerCacheKey(tex, size);
+        const uint64_t ver = tex->ContentVersion.load(std::memory_order_acquire);
+        const uint32_t texId = tex->ID.load();
 
-        int srcW = 0, srcH = 0;
-        std::vector<unsigned char> src;
-        if (!ReadTextureRGBA(id, srcW, srcH, src)) {
-            ++missing;
-            if (DEBUG_INFO_LV > 0) {
-                std::cerr << "[RT] 纹理数组: 读取失败，层 " << (i + 1) << " 使用白色兜底: "
-                          << tex->Path << std::endl;
-            }
-            continue;
-        }
-
-        if (srcW == size && srcH == size) {
-            resized = src;
-        } else {
-            if (!stbir_resize_uint8_linear(src.data(), srcW, srcH, 0,
-                                           resized.data(), size, size, 0, STBIR_RGBA)) {
-                ++missing;
+        auto it = s_layerCache.find(key);
+        bool need = (it == s_layerCache.end()) || it->second.size != size ||
+                    it->second.bytes.size() != layerBytes || it->second.version != ver ||
+                    it->second.texId != texId;
+        if (need) {
+            std::vector<uint8_t> bytes;
+            if (!BuildLayerBytes(tex, size, bytes)) {
+                if (DEBUG_INFO_LV > 0) {
+                    std::cerr << "[RT] 纹理数组: 读取失败，层 " << (i + 1) << " 使用白色兜底: "
+                              << tex->Path << std::endl;
+                }
                 continue;
             }
+            LayerCacheEntry e;
+            e.bytes = std::move(bytes);
+            e.version = ver;
+            e.texId = texId;
+            e.size = size;
+            s_layerCache[key] = std::move(e);
         }
-
-        // 线性化 RGB（alpha 不动，供 alpha 裁剪）
-        const size_t pixelCount = static_cast<size_t>(size) * static_cast<size_t>(size);
-        for (size_t p = 0; p < pixelCount; ++p) {
-            unsigned char* c = &resized[p * 4];
-            c[0] = srgbToLinear[c[0]];
-            c[1] = srgbToLinear[c[1]];
-            c[2] = srgbToLinear[c[2]];
-        }
-
-        glBindTexture(GL_TEXTURE_2D_ARRAY, arr);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, static_cast<GLint>(i + 1),
-                        size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, resized.data());
+        LayerRef& ref = refs[i];
+        ref.valid = true;
+        ref.key = key;
+        ref.version = ver;
+        liveKeys.insert(key);
         ++loaded;
     }
 
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-
-    const GLenum err = glGetError();
-    if (err != GL_NO_ERROR) {
-        std::cerr << "[RT] 纹理数组上传出现 GL 错误: 0x" << std::hex << err << std::dec << std::endl;
+    // 清理已消失的纯色贴图缓存条目（指针可能被复用）；文件贴图按路径保留加速跨场景重载
+    for (auto it = s_layerCache.begin(); it != s_layerCache.end(); ) {
+        if (it->first.rfind("mem:", 0) == 0 && !liveKeys.count(it->first)) it = s_layerCache.erase(it);
+        else ++it;
+    }
+    // 控制缓存上限（每层约4MB）：超过64层时淘汰当前未使用的条目
+    if (s_layerCache.size() > 64) {
+        for (auto it = s_layerCache.begin(); it != s_layerCache.end() && s_layerCache.size() > 64; ) {
+            if (!liveKeys.count(it->first)) it = s_layerCache.erase(it);
+            else ++it;
+        }
     }
 
-    g.texArray = arr;
-    g.texArraySize = size;
-    g.textureLayers = static_cast<uint32_t>(layerCount);
+    auto layerKeyOf = [&](uint32_t layer) -> std::pair<std::string, uint64_t> {
+        if (layer == 0 || layer - 1 >= refs.size() || !refs[layer - 1].valid)
+            return {whiteKey, 0};
+        return {refs[layer - 1].key, refs[layer - 1].version};
+    };
+
+    bool incremental = g.texArray != 0 && s_gpuArray.arr == g.texArray &&
+                       s_gpuArray.size == size && s_gpuArray.layers == layerCount &&
+                       s_gpuArray.layerKeys.size() == layerCount;
+    if (incremental) {
+        std::vector<uint32_t> changed;
+        std::vector<const uint8_t*> ptrs;
+        for (uint32_t layer = 0; layer < layerCount; ++layer) {
+            const auto want = layerKeyOf(layer);
+            if (s_gpuArray.layerKeys[layer].first != want.first ||
+                s_gpuArray.layerKeys[layer].second != want.second) {
+                auto cit = s_layerCache.find(want.first);
+                if (cit == s_layerCache.end() || cit->second.bytes.size() != layerBytes) continue;
+                changed.push_back(layer);
+                ptrs.push_back(cit->second.bytes.data());
+                s_gpuArray.layerKeys[layer] = want;
+            }
+        }
+        if (!changed.empty()) {
+            VK::UpdateTextureArrayLayers(g.texArray, changed.data(), ptrs.data(),
+                                         static_cast<uint32_t>(changed.size()), size, size);
+            if (DEBUG_INFO_LV > 1) {
+                std::cout << "[RT] 纹理数组增量更新: " << changed.size() << "/" << layerCount
+                          << " 层, 每层 " << size << "x" << size << std::endl;
+            }
+        }
+        g.texArraySize = size;
+        g.textureLayers = layerCount;
+    } else {
+        DestroyTextureArray();
+        std::vector<uint8_t> pixels(layerBytes * static_cast<size_t>(layerCount));
+        for (uint32_t layer = 0; layer < layerCount; ++layer) {
+            const string key = layerKeyOf(layer).first;
+            auto cit = s_layerCache.find(key);
+            if (cit != s_layerCache.end() && cit->second.bytes.size() == layerBytes) {
+                std::memcpy(pixels.data() + layerBytes * static_cast<size_t>(layer), cit->second.bytes.data(), layerBytes);
+            } else {
+                std::memset(pixels.data() + layerBytes * static_cast<size_t>(layer), 255, layerBytes);
+            }
+        }
+        g.texArray = VK::CreateTextureArrayRGBA(pixels.data(), size, size, layerCount);
+        g.texArraySize = size;
+        g.textureLayers = layerCount;
+
+        if (g.texArray) {
+            s_gpuArray.arr = g.texArray;
+            s_gpuArray.size = size;
+            s_gpuArray.layers = layerCount;
+            s_gpuArray.layerKeys.resize(layerCount);
+            for (uint32_t layer = 0; layer < layerCount; ++layer)
+                s_gpuArray.layerKeys[layer] = layerKeyOf(layer);
+        }
+    }
 
     if (DEBUG_INFO_LV > 0) {
         std::cout << "[RT] 纹理数组: 层 " << layerCount << " (已加载 " << loaded
@@ -341,113 +513,146 @@ void UploadTextureArray(const std::vector<TexturePtr>& textures) {
     }
 }
 
-void CreateFloatTexture(GLuint& tex, int width, int height) {
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    // rgba32f：HDR 累积/引导图需要完整浮点精度，不压缩
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 void DestroyResources() {
-    auto delTex = [](GLuint& tex) {
-        if (tex) {
-            glDeleteTextures(1, &tex);
-            tex = 0;
-        }
+    auto delImg = [](VK::ImgHandle& img) {
+        if (img) { VK::DestroyFloatImage(img); img = 0; }
     };
-    delTex(g.accumTex);
-    delTex(g.guideNormalDepthTex);
-    delTex(g.guideAlbedoTex);
-    delTex(g.denoiseTex[0]);
-    delTex(g.denoiseTex[1]);
+    delImg(g.accumImg);
+    delImg(g.gbufNormalRoughness);
+    delImg(g.gbufViewZ);
+    delImg(g.gbufMotion);
+    delImg(g.gbufAlbedo);
+    delImg(g.nrdDiffuse);
+    delImg(g.nrdSpecular);
+    delImg(g.nrdEmission);
+    delImg(g.nrdOutDiff);
+    delImg(g.nrdOutSpec);
+    delImg(g.nrdCompositeImg);
+    delImg(g.denoiseImg[0]);
+    delImg(g.denoiseImg[1]);
     g.width = 0;
     g.height = 0;
     g.sampleCount = 0;
+    g.nrdHistoryActive = false;
+    g.gbufLogged = false;
     g.hasSnapshot = false;
+    g.autoExposureValid = false;
 }
 
 void EnsureResources(int width, int height) {
-    if (g.initFailed) return;
+    if (g.initFailed || !VK::IsReady()) return;
 
-    if (!g.compute) {
-        g.compute = CreateProgram(new Shader(CSH_PATH + string("rt_path_trace.glsl"), GL_COMPUTE_SHADER),
-                                  "路径追踪计算着色器");
+    if (g.compute.pipeline == VK_NULL_HANDLE) {
+        g.compute = VK::CreateComputePipeline("pt", kPathTraceSpv);
+        if (g.compute.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[RT] 路径追踪计算管线创建失败，路径追踪视图不可用" << std::endl;
+        }
     }
-    if (!g.display) {
-        g.display = CreateProgram(new Shader(VSH_PATH + string("screen_quad.glsl"),
-                                             FSH_PATH + string("rt_display.glsl")),
-                                  "路径追踪显示着色器");
+    if (g.denoise.pipeline == VK_NULL_HANDLE) {
+        g.denoise = VK::CreateComputePipeline("denoise", kDenoiseSpv);
+        if (g.denoise.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[RT] 路径追踪降噪计算管线创建失败，路径追踪视图不可用" << std::endl;
+        }
     }
-    if (!g.denoise) {
-        g.denoise = CreateProgram(new Shader(CSH_PATH + string("rt_denoise.glsl"), GL_COMPUTE_SHADER),
-                                  "路径追踪降噪着色器");
+    if (g.nrdComposite.pipeline == VK_NULL_HANDLE) {
+        g.nrdComposite = VK::CreateComputePipeline("nrdcomp", kNrdCompositeSpv);
+        if (g.nrdComposite.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[RT] NRD 合成计算管线创建失败，降噪将回退 À-Trous" << std::endl;
+        }
     }
-    if (!g.compute || !g.display || !g.denoise) {
+    if (g.exposurePipe.pipeline == VK_NULL_HANDLE) {
+        g.exposurePipe = VK::CreateComputePipeline("exposure", kExposureSpv);
+        if (g.exposurePipe.pipeline == VK_NULL_HANDLE) {
+            std::cerr << "[RT] 自动曝光采样管线创建失败，自动曝光不可用（手动曝光正常）" << std::endl;
+        }
+    }
+    if (g.compute.pipeline == VK_NULL_HANDLE || g.denoise.pipeline == VK_NULL_HANDLE) {
         g.initFailed = true;
         return;
     }
 
-    if (!g.timerQueries[0]) glGenQueries(2, g.timerQueries);
-
-    if (!g.quadVAO) {
-        const float quadVertices[] = {
-            // 位置 x,y     纹理坐标 u,v
-            -1.0f,  1.0f, 0.0f, 1.0f,
-            -1.0f, -1.0f, 0.0f, 0.0f,
-             1.0f, -1.0f, 1.0f, 0.0f,
-            -1.0f,  1.0f, 0.0f, 1.0f,
-             1.0f, -1.0f, 1.0f, 0.0f,
-             1.0f,  1.0f, 1.0f, 1.0f
-        };
-        glGenVertexArrays(1, &g.quadVAO);
-        glGenBuffers(1, &g.quadVBO);
-        glBindVertexArray(g.quadVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, g.quadVBO);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-        glBindVertexArray(0);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (g.ptSet == VK_NULL_HANDLE) g.ptSet = VK::AllocSet("pt", true);
+    for (int i = 0; i < kMaxDenoisePasses; ++i) {
+        if (g.denoiseSets[i] == VK_NULL_HANDLE) g.denoiseSets[i] = VK::AllocSet("denoise", true);
+    }
+    if (g.nrdCompSet == VK_NULL_HANDLE && g.nrdComposite.pipeline != VK_NULL_HANDLE) {
+        g.nrdCompSet = VK::AllocSet("nrdcomp", true);
+    }
+    if (g.exposureSet == VK_NULL_HANDLE && g.exposurePipe.pipeline != VK_NULL_HANDLE) {
+        g.exposureSet = VK::AllocSet("exposure", true);
+    }
+    bool setsOk = (g.ptSet != VK_NULL_HANDLE);
+    for (int i = 0; i < kMaxDenoisePasses; ++i) setsOk = setsOk && (g.denoiseSets[i] != VK_NULL_HANDLE);
+    if (!setsOk) {
+        g.initFailed = true;
+        return;
     }
 
-    if (width != g.width || height != g.height || !g.accumTex ||
-        !g.guideNormalDepthTex || !g.guideAlbedoTex ||
-        !g.denoiseTex[0] || !g.denoiseTex[1]) {
+    if (!g.ptUbo) g.ptUbo = VK::CreateUniformBuffer(sizeof(PtUbo));
+    for (int i = 0; i < kMaxDenoisePasses; ++i) {
+        if (!g.denoiseUbos[i]) g.denoiseUbos[i] = VK::CreateUniformBuffer(sizeof(DenoiseUbo));
+    }
+    if (!g.exposureUbo) g.exposureUbo = VK::CreateUniformBuffer(sizeof(ExposureUbo));
+    if (!g.nrdCompositeUbo) g.nrdCompositeUbo = VK::CreateUniformBuffer(sizeof(CompositeUbo));
+    if (!g.exposureSamplesBuf) {
+        // 初值填log2(0.18)（中性灰）：首帧尚无GPU采样结果时读回等价于1x曝光，避免启动闪白/闪黑
+        const std::vector<float> init(kExposureSampleCount, std::log2(kExposureInitialLum));
+        g.exposureSamplesBuf = VK::CreateStorageBuffer(init.data(), init.size() * sizeof(float));
+    }
+
+    if (width != g.width || height != g.height || !g.accumImg ||
+        !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufAlbedo ||
+        !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
+        !g.nrdOutDiff || !g.nrdOutSpec || !g.nrdCompositeImg ||
+        !g.denoiseImg[0] || !g.denoiseImg[1]) {
+        // 分辨率变化：先释放按旧分辨率分配的NRD纹理池/管线（下次使用NRD时按新分辨率重建）
+        if (width != g.width || height != g.height) {
+            NrdDenoiser::Release();
+        }
         DestroyResources();
-        CreateFloatTexture(g.accumTex, width, height);
-        CreateFloatTexture(g.guideNormalDepthTex, width, height);
-        CreateFloatTexture(g.guideAlbedoTex, width, height);
-        CreateFloatTexture(g.denoiseTex[0], width, height);
-        CreateFloatTexture(g.denoiseTex[1], width, height);
+        g.accumImg = VK::CreateFloatImage(width, height);
+        g.gbufNormalRoughness = VK::CreateStorageImage(width, height, kGBufNormalRoughnessFormat);
+        g.gbufViewZ = VK::CreateStorageImage(width, height, kGBufViewZFormat);
+        g.gbufMotion = VK::CreateStorageImage(width, height, kGBufMotionFormat);
+        g.gbufAlbedo = VK::CreateStorageImage(width, height, kGBufAlbedoFormat);
+        g.nrdDiffuse = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
+        g.nrdSpecular = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
+        g.nrdEmission = VK::CreateStorageImage(width, height, kNrdEmissionFormat);
+        g.nrdOutDiff = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
+        g.nrdOutSpec = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
+        g.nrdCompositeImg = VK::CreateFloatImage(width, height);
+        g.denoiseImg[0] = VK::CreateFloatImage(width, height);
+        g.denoiseImg[1] = VK::CreateFloatImage(width, height);
         g.width = width;
         g.height = height;
-    }
-}
-
-// 回收已完成的 GPU 计时查询结果（不阻塞等待），并返回一个可用的查询槽位（无可用返回 -1）
-int AcquireTimerSlot() {
-    for (int i = 0; i < 2; ++i) {
-        if (!g.timerPending[i]) continue;
-        GLint available = 0;
-        glGetQueryObjectiv(g.timerQueries[i], GL_QUERY_RESULT_AVAILABLE, &available);
-        if (available) {
-            GLuint64 elapsedNs = 0;
-            glGetQueryObjectui64v(g.timerQueries[i], GL_QUERY_RESULT, &elapsedNs);
-            g.stats.lastMs = static_cast<double>(elapsedNs) / 1e6;
-            g.timerPending[i] = false;
+        // 新分配的累积图像内容未定义，下一帧sampleIndex=0会重置（着色器以uSampleIndex==0清空）
+        if (!g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufAlbedo ||
+            !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
+            !g.nrdOutDiff || !g.nrdOutSpec || !g.nrdCompositeImg) {
+            std::cerr << "[RT] 主射线 G-buffer / NRD 输入输出创建失败（需 storage image 支持："
+                         "A2B10G10R10_UNORM_PACK32 / R32_SFLOAT / R16G16B16A16_SFLOAT），路径追踪不可用"
+                      << std::endl;
+            g.initFailed = true;
+            return;
+        }
+        if (DEBUG_INFO_LV > 0 && !g.gbufLogged) {
+            g.gbufLogged = true;
+            const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+            std::cout << "[RT] G-buffer 创建: " << width << "x" << height
+                      << " | G0 法线+粗糙度+材质ID A2B10G10R10_UNORM(" << pixels * 4 << " B)"
+                      << ", G1 viewZ R32F(" << pixels * 4 << " B)"
+                      << ", G2 MV RGBA16F 2.5D(" << pixels * 8 << " B)"
+                      << ", G3 albedo+hit RGBA16F(" << pixels * 8 << " B)"
+                      << " | NRD 输入: diffuse YCoCg+hitT RGBA16F(" << pixels * 8 << " B)"
+                      << ", specular YCoCg+hitT RGBA16F(" << pixels * 8 << " B)"
+                      << ", emission RGBA16F(" << pixels * 8 << " B)"
+                      << " | 合计 " << pixels * 48 << " B" << std::endl;
         }
     }
-    for (int i = 0; i < 2; ++i) {
-        if (!g.timerPending[i]) return i;
-    }
-    return -1;
 }
 
 } // namespace
@@ -462,7 +667,7 @@ const PathTracerStats& PathTracer::Stats() {
 }
 
 bool PathTracer::IsReady() {
-    return g.compute != nullptr && g.display != nullptr && g.denoise != nullptr;
+    return g.compute.pipeline != VK_NULL_HANDLE && g.denoise.pipeline != VK_NULL_HANDLE && !g.initFailed;
 }
 
 void PathTracer::RequestReset() {
@@ -470,95 +675,131 @@ void PathTracer::RequestReset() {
 }
 
 void PathTracer::Release() {
-    if (g.compute) { delete g.compute; g.compute = nullptr; }
-    if (g.display) { delete g.display; g.display = nullptr; }
-    if (g.denoise) { delete g.denoise; g.denoise = nullptr; }
-    DestroyResources();
-    if (g.texArray) { glDeleteTextures(1, &g.texArray); g.texArray = 0; }
-    if (g.materialSSBO) { glDeleteBuffers(1, &g.materialSSBO); g.materialSSBO = 0; }
-    if (g.lightSSBO) { glDeleteBuffers(1, &g.lightSSBO); g.lightSSBO = 0; }
-    if (g.timerQueries[0]) {
-        glDeleteQueries(2, g.timerQueries);
-        g.timerQueries[0] = g.timerQueries[1] = 0;
+    ResetPrewarm();
+    FrameContext::Get().Reset();
+    NrdDenoiser::Release();
+    if (g.ptSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.ptSet); g.ptSet = VK_NULL_HANDLE; }
+    for (int i = 0; i < kMaxDenoisePasses; ++i) {
+        if (g.denoiseSets[i] != VK_NULL_HANDLE) { VK::FreePersistentSet(g.denoiseSets[i]); g.denoiseSets[i] = VK_NULL_HANDLE; }
     }
-    if (g.quadVBO) { glDeleteBuffers(1, &g.quadVBO); g.quadVBO = 0; }
-    if (g.quadVAO) { glDeleteVertexArrays(1, &g.quadVAO); g.quadVAO = 0; }
+    if (g.nrdCompSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.nrdCompSet); g.nrdCompSet = VK_NULL_HANDLE; }
+    if (g.exposureSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.exposureSet); g.exposureSet = VK_NULL_HANDLE; }
+    VK::DestroyComputePipeline(g.compute);
+    VK::DestroyComputePipeline(g.denoise);
+    VK::DestroyComputePipeline(g.nrdComposite);
+    VK::DestroyComputePipeline(g.exposurePipe);
+    DestroyResources();
+    DestroyTextureArray();
+    s_layerCache.clear();
+    if (g.materialBuf) { VK::DestroyBuffer(g.materialBuf); g.materialBuf = 0; }
+    if (g.lightBuf) { VK::DestroyBuffer(g.lightBuf); g.lightBuf = 0; }
+    if (g.instanceMotionBuf) { VK::DestroyBuffer(g.instanceMotionBuf); g.instanceMotionBuf = 0; }
+    if (g.ptUbo) { VK::DestroyBuffer(g.ptUbo); g.ptUbo = 0; }
+    if (g.exposureSamplesBuf) { VK::DestroyBuffer(g.exposureSamplesBuf); g.exposureSamplesBuf = 0; }
+    if (g.exposureUbo) { VK::DestroyBuffer(g.exposureUbo); g.exposureUbo = 0; }
+    if (g.nrdCompositeUbo) { VK::DestroyBuffer(g.nrdCompositeUbo); g.nrdCompositeUbo = 0; }
+    for (int i = 0; i < kMaxDenoisePasses; ++i) {
+        if (g.denoiseUbos[i]) { VK::DestroyBuffer(g.denoiseUbos[i]); g.denoiseUbos[i] = 0; }
+    }
     g = PathTracerState{};
+}
+
+// 纹理预热进度状态（仅主线程使用）
+static const StaticScene* s_prewarmScene = nullptr;
+static size_t s_prewarmIndex = 0;
+static bool s_prewarmMatDone = false;
+
+void PathTracer::ResetPrewarm() {
+    s_prewarmScene = nullptr;
+    s_prewarmIndex = 0;
+    s_prewarmMatDone = false;
+}
+
+bool PathTracer::PrewarmStep() {
+    if (g.initFailed || !VK::IsReady()) return true;
+    const int width = WINDOW::GetWidth();
+    const int height = WINDOW::GetHeight();
+    if (width <= 0 || height <= 0) return true;
+    EnsureResources(width, height);
+    if (!g.compute.pipeline || !g.denoise.pipeline) return true;
+    // 默认NRD降噪：提前创建REBLUR实例/纹理池/管线（不可用时回退À-Trous，不阻塞加载）
+    if (Settings().denoiseMode == 0 && !NrdDenoiser::IsReady() && !NrdDenoiser::HasFailed()) {
+        NrdDenoiser::Init(width, height);
+    }
+    return true;
+}
+
+float PathTracer::PrewarmTexturesStep(const StaticScene& scene) {
+    if (g.initFailed || !VK::IsReady()) return 1.0f;
+    if (s_prewarmScene != &scene) {
+        s_prewarmScene = &scene;
+        s_prewarmIndex = 0;
+        s_prewarmMatDone = false;
+    }
+    const std::vector<RTMaterial>& materials = scene.GetMaterials();
+    const float prewarmSpecScale = std::clamp(Settings().specularScale, 0.0f, 4.0f);
+    if (!materials.empty() && (!s_prewarmMatDone || g.materialBuf == 0)) {
+        UploadMaterials(materials, prewarmSpecScale);
+        g.materialHash = HashMaterials(materials, prewarmSpecScale);
+        g.materialCount = materials.size();
+        s_prewarmMatDone = true;
+    }
+    const std::vector<TexturePtr>& textures = scene.GetTextures();
+    const int size = (textures.size() > kTextureArrayHighLayerThreshold)
+                         ? kTextureArrayLowSize : kTextureArrayMaxSize;
+    const size_t layerBytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
+    while (s_prewarmIndex < textures.size()) {
+        const TexturePtr& tex = textures[s_prewarmIndex];
+        const size_t index = s_prewarmIndex++;
+        if (!tex || !tex->m_Valid.load() || tex->State.load() != Texture::LoadState::Ready ||
+            tex->ID.load() == 0) {
+            continue;
+        }
+        const string key = LayerCacheKey(tex, size);
+        const uint64_t ver = tex->ContentVersion.load(std::memory_order_acquire);
+        const uint32_t texId = tex->ID.load();
+        auto it = s_layerCache.find(key);
+        const bool need = (it == s_layerCache.end()) || it->second.size != size ||
+                          it->second.bytes.size() != layerBytes ||
+                          it->second.version != ver || it->second.texId != texId;
+        if (need) {
+            std::vector<uint8_t> bytes;
+            if (BuildLayerBytes(tex, size, bytes)) {
+                LayerCacheEntry e;
+                e.bytes = std::move(bytes);
+                e.version = ver;
+                e.texId = texId;
+                e.size = size;
+                s_layerCache[key] = std::move(e);
+            }
+            const float progress = static_cast<float>(s_prewarmIndex) /
+                                   static_cast<float>(std::max<size_t>(textures.size(), 1));
+            return std::clamp(progress, 0.0f, 0.99f);
+        }
+    }
+    // 所有贴图已缓存：上传纹理数组（全量重建或按层增量，均为毫秒级）
+    UploadTextureArray(textures);
+    g.textureHash = HashTextures(textures);
+    s_prewarmScene = nullptr;
+    s_prewarmIndex = 0;
+    s_prewarmMatDone = false;
+    return 1.0f;
 }
 
 void PathTracer::Render(const TLASBuffer& tlas, const StaticScene& scene, const Camera* camera,
                         const PathTracerEnv& env, const std::vector<RTLight>& lights) {
-    IPTBackend* backend = PTBackends::Current();
-    if (backend && backend->Kind() == PTBackendKind::OptiX) {
-        // 场景上传：通过 generation 变化检测（简单起见每帧上传灯光，几何在 RenderFrame 前按需上传）。
-        OptiXBackend& ox = PTBackends::OptiX();
-        if (!ox.IsReady()) {
-            if (!ox.Initialize()) return;
-        }
-        // 几何/材质/纹理：用静态记录检测 TLAS generation 变化
-        static uint64_t lastGen = 0;
-        static const StaticScene* lastScene = nullptr;
-        if (tlas.GetGeneration() != lastGen || &scene != lastScene) {
-            ox.UploadScene(tlas, scene);
-            lastGen = tlas.GetGeneration();
-            lastScene = &scene;
-        }
-        // 灯光：只在数据真正变化时上传。cwo_upload_lights 内部会重置累积样本，
-        // 若每帧上传会使 spp 恒为 0（每帧只渲 1spp），GPU 空转且画面无法收敛。
-        static uint64_t lastOptixLightHash = 0;
-        const uint64_t optixLightHash = HashLights(lights);
-        if (optixLightHash != lastOptixLightHash) {
-            ox.UploadLights(lights);
-            lastOptixLightHash = optixLightHash;
-        }
-
-        // 相机/环境/积分参数变化时重置累积（避免拖影），与 GLSL 后端行为一致。
-        // 用静态快照记录上一帧状态，仅真正变化时请求一次重置。
-        {
-            static vec3 lastCamPos(0.0f), lastCamFront(0.0f), lastCamUp(0.0f), lastCamRight(0.0f);
-            static vec3 lastEnvSky(0.0f), lastEnvGround(0.0f);
-            static int lastMaxD = -1, lastSpp = -1, lastRR = -1, lastRRStart = -1, lastNEE = -1;
-            static bool inited = false;
-            const auto& ps = Settings();
-            const bool changed = !inited ||
-                !SameVec3(camera->Position, lastCamPos) ||
-                !SameVec3(camera->direction.front, lastCamFront) ||
-                !SameVec3(camera->direction.up, lastCamUp) ||
-                !SameVec3(camera->direction.right, lastCamRight) ||
-                !SameVec3(env.sky, lastEnvSky) || !SameVec3(env.ground, lastEnvGround) ||
-                ps.maxDepth != lastMaxD || ps.samplesPerFrame != lastSpp ||
-                ps.russianRoulette != lastRR || ps.rrStartDepth != lastRRStart ||
-                ps.directLighting != lastNEE;
-            if (changed) RequestReset();
-            inited = true;
-            lastCamPos = camera->Position; lastCamFront = camera->direction.front;
-            lastCamUp = camera->direction.up; lastCamRight = camera->direction.right;
-            lastEnvSky = env.sky; lastEnvGround = env.ground;
-            lastMaxD = ps.maxDepth; lastSpp = ps.samplesPerFrame;
-            lastRR = ps.russianRoulette; lastRRStart = ps.rrStartDepth; lastNEE = ps.directLighting;
-        }
-
-        PTBackendFrame frame;
-        frame.tlas = &tlas; frame.scene = &scene; frame.camera = camera;
-        frame.env = env; frame.lights = lights;
-        ox.RenderFrame(frame, WINDOW::GetWidth(), WINDOW::GetHeight());
-        if (Settings().resetRequested) Settings().resetRequested = false;
-        return;
-    }
-    // 默认：原 GLSL compute 路径
-    RenderLegacy(tlas, scene, camera, env, lights);
-}
-
-void PathTracer::RenderLegacy(const TLASBuffer& tlas, const StaticScene& scene, const Camera* camera,
-                        const PathTracerEnv& env, const std::vector<RTLight>& lights) {
     if (!camera || !tlas.IsValid() || scene.IsEmpty()) return;
+    if (!VK::IsReady()) return;
 
     const int width = WINDOW::GetWidth();
     const int height = WINDOW::GetHeight();
     if (width <= 0 || height <= 0) return;
 
     EnsureResources(width, height);
-    if (!g.compute || !g.display || !g.denoise) return;
+    if (!g.compute.pipeline || !g.denoise.pipeline) return;
+    if (!g.accumImg || !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion ||
+        !g.gbufAlbedo || !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
+        !g.denoiseImg[0] || !g.denoiseImg[1]) return;
 
     const auto cpuStart = Clock::now();
     PathTracerSettings& settings = Settings();
@@ -567,23 +808,28 @@ void PathTracer::RenderLegacy(const TLASBuffer& tlas, const StaticScene& scene, 
     const bool directLighting = settings.directLighting;
     const bool enableRR = settings.russianRoulette;
     const int rrStartDepth = std::clamp(settings.rrStartDepth, 0, 63);
-    const bool denoiseEnabled = settings.denoise;
+    // 降噪模式：0=NRD REBLUR，1=引导图À-Trous，2=无降噪
+    const int denoiseMode = std::clamp(settings.denoiseMode, 0, 2);
+    const bool denoiseEnabled = denoiseMode != 2;
+    const float denoiseStrength = std::clamp(settings.denoiseStrength, 0.0f, 1.0f);
     const int denoisePasses = std::clamp(settings.denoisePasses, 1, kMaxDenoisePasses);
-    const float denoiseStrength = std::clamp(settings.denoiseStrength, 0.05f, 10.0f);
+    const float atrousEdgeTolerance = std::clamp(settings.atrousEdgeTolerance, 0.05f, 10.0f);
 
-    // ---------- 1. 材质 SSBO：材质变化时重新上传（并重置累积） ----------
+    // ----------1.材质SSBO：材质变化时重新上传（并重置累积）----------
     const std::vector<RTMaterial>& materials = scene.GetMaterials();
     if (materials.empty()) return;
-    const uint64_t materialHash = HashMaterials(materials);
+    const float specularScale = std::clamp(settings.specularScale, 0.0f, 4.0f);
+    const uint64_t materialHash = HashMaterials(materials, specularScale);
     const bool materialChanged =
         (materialHash != g.materialHash) || (materials.size() != g.materialCount);
     if (materialChanged) {
-        UploadMaterials(materials);
+        UploadMaterials(materials, specularScale);
         g.materialHash = materialHash;
         g.materialCount = materials.size();
     }
+    if (!g.materialBuf) return;
 
-    // ---------- 2. 漫反射纹理数组：场景纹理集合或上传状态变化时重建 ----------
+    // ----------2.漫反射纹理数组：场景纹理集合或上传状态变化时重建----------
     const std::vector<TexturePtr>& textures = scene.GetTextures();
     const uint64_t textureHash = HashTextures(textures);
     const bool texturesChanged = (textureHash != g.textureHash) || (g.texArray == 0);
@@ -591,23 +837,45 @@ void PathTracer::RenderLegacy(const TLASBuffer& tlas, const StaticScene& scene, 
         UploadTextureArray(textures);
         g.textureHash = textureHash;
     }
+    if (!g.texArray) return;
 
-    // ---------- 3. 灯光 SSBO：灯光列表变化时上传（并重置累积） ----------
+    // ----------3.灯光SSBO：灯光列表变化时上传（并重置累积）----------
     const uint64_t lightHash = HashLights(lights);
     const bool lightsChanged = (lightHash != g.lightHash) || (lights.size() != g.lightCount);
     if (lightsChanged) {
         UploadLights(lights);
         g.lightHash = lightHash;
     }
+    if (!g.lightBuf) UploadLights(lights);
 
-    // ---------- 4. 判断是否需要清空累积（场景/几何/相机/参数/显式请求） ----------
-    bool reset = settings.resetRequested || materialChanged || texturesChanged || lightsChanged || !g.hasSnapshot;
+    // ----------4.历史重置策略：区分渐进累积重置与NRD历史重置----------
+    // -accumReset：清空渐进累积/样本计数（相机运动、任何几何快照变化等都会触发；无降噪模式使用）
+    // -historyReset：场景内容/参数型变化（材质/纹理/灯光/环境/积分参数/显式重置/拓扑变化），
+    //   NRD需要CLEAR_AND_RESTART；而“仅实例刚体变换”的几何快照切换不置位historyReset，
+    //   由G2运动向量（实例prevFromCur矩阵）做时域重投影，NRD历史得以延续。
+    const bool explicitReset = settings.resetRequested;
+    const uint64_t tlasGeneration = tlas.GetGeneration();
+    const bool snapshotSwitched = (tlasGeneration != g.lastTlasGeneration);
+    const bool geometryChanged = snapshotSwitched ||
+                                 tlas.InstanceCount() != g.lastInstanceCount ||
+                                 tlas.TriangleCount() != g.lastTriangleCount;
+    bool accumReset = explicitReset || materialChanged || texturesChanged || lightsChanged || !g.hasSnapshot;
+    bool historyReset = accumReset;
     settings.resetRequested = false;
 
-    if (tlas.GetGeneration() != g.lastTlasGeneration ||
-        tlas.InstanceCount() != g.lastInstanceCount ||
-        tlas.TriangleCount() != g.lastTriangleCount) {
-        reset = true;
+    if (geometryChanged) {
+        accumReset = true;
+        // 仅当实例集合/顺序/几何区间完全一致（纯刚体平移/旋转/缩放）时保留NRD历史
+        const bool rigidOnly = snapshotSwitched && tlas.IsLastTransitionRigid();
+        if (!rigidOnly) historyReset = true;
+        if (DEBUG_INFO_LV > 0) {
+            if (rigidOnly) {
+                std::cout << "[RT] 几何快照切换: 仅实例刚体变换 (" << tlas.InstanceCount()
+                          << " 实例，prevFromCur 运动向量重投影，NRD 历史保留)" << std::endl;
+            } else {
+                std::cout << "[RT] 几何快照切换: 实例集合/几何拓扑变化 (重置 NRD 历史)" << std::endl;
+            }
+        }
     }
     if (!SameVec3(camera->Position, g.lastCamPos) ||
         !SameVec3(camera->direction.front, g.lastCamFront) ||
@@ -615,15 +883,19 @@ void PathTracer::RenderLegacy(const TLASBuffer& tlas, const StaticScene& scene, 
         !SameVec3(camera->direction.right, g.lastCamRight) ||
         camera->attribute.zoom != g.lastZoom ||
         camera->frustumPlane.far_plane != g.lastTMax) {
-        reset = true;
+        accumReset = true;
     }
     if (maxDepth != g.lastMaxDepth || directLighting != g.lastDirectLighting ||
         enableRR != g.lastRussianRoulette || rrStartDepth != g.lastRRStartDepth) {
-        reset = true;
+        accumReset = true;
+        historyReset = true;
     }
-    if (!SameVec3(env.sky, g.lastEnvSky) || !SameVec3(env.ground, g.lastEnvGround)) reset = true;
+    if (!SameVec3(env.sky, g.lastEnvSky) || !SameVec3(env.ground, g.lastEnvGround)) {
+        accumReset = true;
+        historyReset = true;
+    }
 
-    if (reset) {
+    if (accumReset) {
         g.sampleCount = 0;
     }
 
@@ -645,152 +917,315 @@ void PathTracer::RenderLegacy(const TLASBuffer& tlas, const StaticScene& scene, 
     g.lastEnvGround = env.ground;
     g.hasSnapshot = true;
 
-    // ---------- 5. 保存 GL 状态并调度路径追踪计算 ----------
-    const GLboolean depthWasEnabled = glIsEnabled(GL_DEPTH_TEST);
-    const GLboolean cullWasEnabled = glIsEnabled(GL_CULL_FACE);
-    const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
+    // ----------4.5帧上下文：相机矩阵、Halton抖动、上一帧快照与历史连续性----------
+    FrameContext& frameCtx = FrameContext::Get();
+    frameCtx.Begin(*camera, width, height, explicitReset);
+    if (!frameCtx.HistoryValid() && DEBUG_INFO_LV > 0) {
+        std::cout << "[RT] 相机帧历史重置: " << frameCtx.LastCutReason()
+                  << " (帧 " << frameCtx.FrameIndex() << ")" << std::endl;
+    }
 
-    // 上一帧显示阶段对本纹理的采样完成后，才允许本帧计算着色器继续读写累积/引导图像
-    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    // ----------5.更新路径追踪UBO/描述符并调度计算----------
+    PtUbo ubo{};
+    ubo.camPos = camera->Position;
+    ubo.camRight = camera->direction.right;
+    ubo.camUp = camera->direction.up;
+    ubo.camFront = camera->direction.front;
+    ubo.tanHalfFovY = std::tan(glm::radians(camera->attribute.zoom) * 0.5f);
+    ubo.aspect = static_cast<float>(width) / static_cast<float>(height);
+    ubo.tMax = camera->frustumPlane.far_plane;
+    ubo.resolution = vec2(static_cast<float>(width), static_cast<float>(height));
+    ubo.sampleIndex = static_cast<int>(g.sampleCount);
+    ubo.samplesPerFrame = spp;
+    ubo.maxDepth = maxDepth;
+    ubo.materialCount = static_cast<int>(materials.size());
+    ubo.lightCount = static_cast<int>(g.lightCount);
+    ubo.enableDirectLighting = directLighting ? 1 : 0;
+    ubo.enableRR = enableRR ? 1 : 0;
+    ubo.rrStartDepth = rrStartDepth;
+    ubo.envSky = env.sky;
+    ubo.envGround = env.ground;
+    ubo.jitter = frameCtx.Jitter();
+    ubo.jitterPrev = frameCtx.HasPrevious() ? frameCtx.PrevJitter() : frameCtx.Jitter();
+    ubo.denoisingRange = camera->frustumPlane.far_plane; // 天空viewZ=-2*denoisingRange，按NRD约定跳过
+    ubo.worldToView = frameCtx.Current().worldToView;
+    ubo.worldToViewPrev = frameCtx.HasPrevious() ? frameCtx.Previous().worldToView
+                                                  : frameCtx.Current().worldToView;
+    ubo.worldToClip = frameCtx.Current().worldToClip;
+    ubo.worldToClipPrev = frameCtx.HasPrevious() ? frameCtx.Previous().worldToClip
+                                                  : frameCtx.Current().worldToClip;
+    ubo.frameIndex = static_cast<uint32_t>(frameCtx.FrameIndex());
+    VK::UpdateBuffer(g.ptUbo, &ubo, sizeof(ubo));
 
-    tlas.Bind(0, 1, 2, 3, 4);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMaterialBinding, g.materialSSBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kLightBinding, g.lightSSBO);
-    glBindImageTexture(kAccumImageBinding, g.accumTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
-    glBindImageTexture(kGuideNDImageBinding, g.guideNormalDepthTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
-    glBindImageTexture(kGuideAlbImageBinding, g.guideAlbedoTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+    // ----------5.5动态实例运动矩阵（pt binding18）----------
+    // 快照切换帧：上传TLASBuffer计算的prevFromCur（上一快照模型矩阵×当前模型矩阵的逆），
+    // 着色器据此把当前命中点还原到上一帧世界坐标；非刚性切换退化为单位阵（本帧已全屏重置历史）。
+    // 其余帧恢复单位阵：上一帧渲染的就是当前快照，静态/动态实例相对位移均为0。
+    {
+        const size_t instCount = tlas.InstanceCount();
+        const bool useTransition = snapshotSwitched && tlas.IsLastTransitionRigid() &&
+                                   instCount > 0 &&
+                                   tlas.GetTransitionMotion().size() == instCount;
+        if (snapshotSwitched || g.motionWasTransition) {
+            std::vector<mat4> motion;
+            if (useTransition) {
+                motion = tlas.GetTransitionMotion();
+            } else {
+                motion.assign(std::max<size_t>(instCount, 1), mat4(1.0f));
+            }
+            const size_t bytes = motion.size() * sizeof(mat4);
+            if (!g.instanceMotionBuf || VK::GetBufferSize(g.instanceMotionBuf) < bytes) {
+                if (g.instanceMotionBuf) VK::DestroyBuffer(g.instanceMotionBuf);
+                g.instanceMotionBuf = VK::CreateStorageBuffer(motion.data(), bytes);
+            } else {
+                VK::UpdateBuffer(g.instanceMotionBuf, motion.data(), bytes);
+            }
+            g.motionWasTransition = useTransition;
+        }
+        if (!g.instanceMotionBuf) {
+            const mat4 ident(1.0f);
+            g.instanceMotionBuf = VK::CreateStorageBuffer(&ident, sizeof(ident));
+        }
+    }
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, g.texArray);
+    tlas.BindToSet(g.ptSet, 0);
+    VK::UpdateStorageBuffer(g.ptSet, 14, tlas.GetNormalSSBO());
+    VK::UpdateStorageBuffer(g.ptSet, 18, g.instanceMotionBuf);
+    VK::UpdateStorageBuffer(g.ptSet, 5, g.materialBuf);
+    VK::UpdateStorageBuffer(g.ptSet, 6, g.lightBuf);
+    VK::UpdateSampledImage(g.ptSet, 7, VK::GetArrayView(g.texArray), VK::GetArraySampler(g.texArray));
+    VK::UpdateStorageImage(g.ptSet, 8, VK::GetFloatView(g.accumImg));
+    VK::UpdateStorageImage(g.ptSet, 9, VK::GetFloatView(g.gbufNormalRoughness));
+    VK::UpdateStorageImage(g.ptSet, 10, VK::GetFloatView(g.gbufViewZ));
+    VK::UpdateStorageImage(g.ptSet, 11, VK::GetFloatView(g.gbufMotion));
+    VK::UpdateStorageImage(g.ptSet, 12, VK::GetFloatView(g.gbufAlbedo));
+    VK::UpdateStorageImage(g.ptSet, 15, VK::GetFloatView(g.nrdDiffuse));
+    VK::UpdateStorageImage(g.ptSet, 16, VK::GetFloatView(g.nrdSpecular));
+    VK::UpdateStorageImage(g.ptSet, 17, VK::GetFloatView(g.nrdEmission));
+    VK::UpdateUniformBuffer(g.ptSet, 13, g.ptUbo);
 
-    g.compute->Use();
-    g.compute->SetVec3("uCamPos", camera->Position);
-    g.compute->SetVec3("uCamRight", camera->direction.right);
-    g.compute->SetVec3("uCamUp", camera->direction.up);
-    g.compute->SetVec3("uCamFront", camera->direction.front);
-    g.compute->SetFloat("uTanHalfFovY", std::tan(glm::radians(camera->attribute.zoom) * 0.5f));
-    g.compute->SetFloat("uAspect", static_cast<float>(width) / static_cast<float>(height));
-    g.compute->SetFloat("uTMax", camera->frustumPlane.far_plane);
-    g.compute->SetVec2("uResolution", vec2(static_cast<float>(width), static_cast<float>(height)));
-    g.compute->SetInt("uSampleIndex", static_cast<int>(g.sampleCount));
-    g.compute->SetInt("uSamplesPerFrame", spp);
-    g.compute->SetInt("uMaxDepth", maxDepth);
-    g.compute->SetInt("uMaterialCount", static_cast<int>(materials.size()));
-    g.compute->SetInt("uLightCount", static_cast<int>(g.lightCount));
-    g.compute->SetInt("uEnableDirectLighting", directLighting ? 1 : 0);
-    g.compute->SetInt("uEnableRR", enableRR ? 1 : 0);
-    g.compute->SetInt("uRRStartDepth", rrStartDepth);
-    g.compute->SetVec3("uEnvSky", env.sky);
-    g.compute->SetVec3("uEnvGround", env.ground);
-    g.compute->SetInt("uTextures", 0);
+    const uint32_t groupsX = static_cast<uint32_t>((width + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
+    const uint32_t groupsY = static_cast<uint32_t>((height + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
 
-    const GLuint groupsX = static_cast<GLuint>((width + kGroupSize - 1) / kGroupSize);
-    const GLuint groupsY = static_cast<GLuint>((height + kGroupSize - 1) / kGroupSize);
-
-    const int timerSlot = AcquireTimerSlot();
-    if (timerSlot >= 0) glBeginQuery(GL_TIME_ELAPSED, g.timerQueries[timerSlot]);
-
-    glDispatchCompute(groupsX, groupsY, 1);
+    VK::TimerBegin();
+    VK::DispatchCompute(g.compute, g.ptSet, groupsX, groupsY, 1);
 
     g.sampleCount += static_cast<uint32_t>(spp);
 
-    // 累积/引导图像写入对后续纹理采样（降噪/显示）可见
-    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT |
-                    GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // ---------- 6. 可选：引导图 À-Trous 边缘保留降噪（多遍 ping-pong） ----------
-    GLuint finalTex = g.accumTex;
+    // ----------6.降噪：优先NRD（REBLUR_DIFFUSE_SPECULAR）；不可用/未启用时回退引导图À-Trous----------
+    VK::ImgHandle finalImg = g.accumImg;
     int finalUseAccum = 1;
-    if (denoiseEnabled) {
-        GLuint inputTex = g.accumTex;
-        for (int pass = 0; pass < denoisePasses; ++pass) {
-            const GLuint outputTex = g.denoiseTex[pass & 1];
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, inputTex);
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, g.guideNormalDepthTex);
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, g.guideAlbedoTex);
-
-            glBindImageTexture(0, outputTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-
-            g.denoise->Use();
-            g.denoise->SetInt("uInput", 0);
-            g.denoise->SetInt("uGuideNormalDepth", 1);
-            g.denoise->SetInt("uGuideAlbedo", 2);
-            g.denoise->SetVec2("uResolution", vec2(static_cast<float>(width), static_cast<float>(height)));
-            g.denoise->SetFloat("uSampleCount", static_cast<float>(g.sampleCount));
-            g.denoise->SetInt("uFirstPass", (pass == 0) ? 1 : 0);
-            g.denoise->SetInt("uStepSize", 1 << pass);
-            g.denoise->SetFloat("uStrength", denoiseStrength);
-
-            glDispatchCompute(groupsX, groupsY, 1);
-            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            inputTex = outputTex;
+    bool nrdOk = false;
+    const bool wantNrd = denoiseEnabled && denoiseMode == 0 &&
+                         g.nrdComposite.pipeline != VK_NULL_HANDLE && g.nrdCompSet != VK_NULL_HANDLE &&
+                         g.nrdCompositeUbo != 0;
+    if (wantNrd) {
+        if (!NrdDenoiser::IsReady() && !NrdDenoiser::HasFailed()) {
+            if (!NrdDenoiser::Init(width, height) && !g.nrdInitLogged) {
+                g.nrdInitLogged = true;
+                std::cerr << "[NRD] 初始化失败（" << NrdDenoiser::StatusString()
+                          << "），降噪回退 À-Trous" << std::endl;
+            }
         }
-        finalTex = inputTex;
+        if (NrdDenoiser::IsReady()) {
+            NrdFrameParams np{};
+            np.camera = frameCtx.Current();
+            np.cameraPrev = frameCtx.HasPrevious() ? frameCtx.Previous() : frameCtx.Current();
+            np.hasPrev = frameCtx.HasPrevious();
+            np.jitter = frameCtx.Jitter();
+            np.jitterPrev = frameCtx.HasPrevious() ? frameCtx.PrevJitter() : frameCtx.Jitter();
+            // 仅内容/重置/帧历史断裂或上一帧NRD未运行时重启历史；普通相机运动与刚体实例运动交给运动向量重投影
+            np.resetHistory = historyReset || !frameCtx.HistoryValid() || !g.nrdHistoryActive;
+            np.frameIndex = frameCtx.FrameIndex();
+            np.width = width;
+            np.height = height;
+            np.denoisingRange = camera->frustumPlane.far_plane;
+            // REBLUR可调参数：变化时NrdDenoiser内部重新SetDenoiserSettings（不重建管线）
+            np.reblur.antiFirefly = settings.nrdAntiFirefly;
+            np.reblur.maxAccumulatedFrameNum = settings.nrdMaxAccumFrames;
+            np.reblur.maxFastAccumulatedFrameNum = settings.nrdMaxFastAccumFrames;
+            np.reblur.diffusePrepassBlurRadius = settings.nrdDiffusePrepassBlur;
+            np.reblur.specularPrepassBlurRadius = settings.nrdSpecularPrepassBlur;
+            nrdOk = NrdDenoiser::Denoise(np, g.gbufNormalRoughness, g.gbufViewZ, g.gbufMotion,
+                                         g.nrdDiffuse, g.nrdSpecular, g.nrdOutDiff, g.nrdOutSpec);
+            if (!nrdOk && !g.nrdDenoiseFailLogged) {
+                g.nrdDenoiseFailLogged = true;
+                std::cerr << "[NRD] 本帧降噪记录失败（历史已重启，后续帧重试），本帧回退 À-Trous" << std::endl;
+            }
+            if (nrdOk) {
+                // NRD输出合成：diff/spec YCoCg解码+albedo重调制+降噪强度混合+emission叠加
+                const VkSampler smp = VK::LinearRepeatSampler();
+                CompositeUbo cu{};
+                cu.blend = vec4(denoiseStrength, 0.0f, 0.0f, 0.0f);
+                VK::UpdateBuffer(g.nrdCompositeUbo, &cu, sizeof(cu));
+                VK::UpdateSampledImage(g.nrdCompSet, 0, VK::GetFloatView(g.nrdOutDiff), smp);
+                VK::UpdateSampledImage(g.nrdCompSet, 1, VK::GetFloatView(g.nrdOutSpec), smp);
+                VK::UpdateSampledImage(g.nrdCompSet, 2, VK::GetFloatView(g.nrdEmission), smp);
+                VK::UpdateStorageImage(g.nrdCompSet, 3, VK::GetFloatView(g.nrdCompositeImg));
+                VK::UpdateSampledImage(g.nrdCompSet, 4, VK::GetFloatView(g.gbufAlbedo), smp);
+                VK::UpdateSampledImage(g.nrdCompSet, 5, VK::GetFloatView(g.nrdDiffuse), smp);
+                VK::UpdateSampledImage(g.nrdCompSet, 6, VK::GetFloatView(g.nrdSpecular), smp);
+                VK::UpdateUniformBuffer(g.nrdCompSet, 7, g.nrdCompositeUbo);
+                VK::DispatchCompute(g.nrdComposite, g.nrdCompSet, groupsX, groupsY, 1);
+                finalImg = g.nrdCompositeImg;
+                finalUseAccum = 0;
+            }
+        } else if (NrdDenoiser::HasFailed() && !g.nrdInitLogged) {
+            g.nrdInitLogged = true;
+            std::cerr << "[NRD] 不可用（" << NrdDenoiser::StatusString()
+                      << "），降噪回退 À-Trous" << std::endl;
+        }
+    }
+    g.nrdHistoryActive = nrdOk;
+    if (!nrdOk && denoiseEnabled) {
+        // À-Trous回退路径（同时作为NRD不可用时的降噪方案，保持原有行为）
+        VK::ImgHandle inputImg = g.accumImg;
+        VkSampler denoiseSampler = VK::LinearRepeatSampler();
+        for (int pass = 0; pass < denoisePasses; ++pass) {
+            const VK::ImgHandle outputImg = g.denoiseImg[pass & 1];
+            DenoiseUbo du{};
+            du.resolution = vec2(static_cast<float>(width), static_cast<float>(height));
+            du.sampleCount = static_cast<float>(g.sampleCount);
+            du.firstPass = (pass == 0) ? 1 : 0;
+            du.stepSize = 1 << pass;
+            du.strength = atrousEdgeTolerance;
+            du.lastPass = (pass == denoisePasses - 1) ? 1 : 0;
+            du.blend = denoiseStrength;
+            VK::BufHandle dubo = g.denoiseUbos[pass];
+            if (!dubo) return;
+            VK::UpdateBuffer(dubo, &du, sizeof(du));
+
+            VkDescriptorSet dset = g.denoiseSets[pass];
+            VK::UpdateSampledImage(dset, 0, VK::GetFloatView(inputImg), denoiseSampler);
+            VK::UpdateSampledImage(dset, 1, VK::GetFloatView(g.gbufNormalRoughness), denoiseSampler);
+            VK::UpdateSampledImage(dset, 2, VK::GetFloatView(g.gbufViewZ), denoiseSampler);
+            VK::UpdateSampledImage(dset, 3, VK::GetFloatView(g.gbufAlbedo), denoiseSampler);
+            VK::UpdateStorageImage(dset, 4, VK::GetFloatView(outputImg));
+            VK::UpdateUniformBuffer(dset, 5, dubo);
+            VK::UpdateSampledImage(dset, 6, VK::GetFloatView(g.accumImg), denoiseSampler);
+
+            VK::DispatchCompute(g.denoise, dset, groupsX, groupsY, 1);
+            inputImg = outputImg;
+        }
+        finalImg = inputImg;
         finalUseAccum = 0;
     }
 
-    if (timerSlot >= 0) {
-        glEndQuery(GL_TIME_ELAPSED);
-        g.timerPending[timerSlot] = true;
+    // ----------6.5呈现策略：自动曝光（对数平均亮度+指数平滑适应）----------
+    // 上一帧调度写入的64x64log2亮度样本在BeginFrame等待围栏后已可读；本帧样本由下方pass覆盖写入。
+    const bool exposureReady = g.exposurePipe.pipeline != VK_NULL_HANDLE &&
+                               g.exposureSet != VK_NULL_HANDLE && g.exposureSamplesBuf && g.exposureUbo;
+    float avgLuminance = 0.0f;
+    if (exposureReady) {
+        alignas(16) float samples[kExposureSampleCount];
+        if (VK::ReadBuffer(g.exposureSamplesBuf, samples, sizeof(samples))) {
+            double sum = 0.0;
+            for (int i = 0; i < kExposureSampleCount; ++i) sum += static_cast<double>(samples[i]);
+            avgLuminance = std::exp2(static_cast<float>(sum / static_cast<double>(kExposureSampleCount)));
+        }
     }
+
+    const float manualExposure = std::clamp(settings.exposure, 0.01f, 16.0f);
+    float effectiveExposure = manualExposure;
+    const int toneMapMode = std::clamp(settings.toneMapMode, 0, 2);
+    if (settings.autoExposure && exposureReady) {
+        // 内容重置当帧读到的仍是上一场景的亮度样本：跳过适应，下一帧用新场景样本直接吸附
+        if (!historyReset && avgLuminance > 1e-6f) {
+            const float target = std::clamp(settings.exposureTarget, 0.005f, 4.0f);
+            const float desiredLog2 = std::log2(std::clamp(target / avgLuminance, 1e-4f, 1e4f));
+            if (!g.autoExposureValid) {
+                g.autoExposureLog2 = desiredLog2; // 首次/切场景/重新开启后直接吸附到目标曝光
+                g.autoExposureValid = true;
+            } else {
+                // 与帧率无关的指数平滑：时间常数约0.35s（亮→暗适应稍慢，避免闪烁）
+                const float dt = std::clamp(TIME::GetDeltaTime(), 1.0f / 240.0f, 0.25f);
+                const float k = 1.0f - std::exp(-dt / kExposureAdaptTau);
+                g.autoExposureLog2 += (desiredLog2 - g.autoExposureLog2) * k;
+            }
+        }
+        if (historyReset) g.autoExposureValid = false;
+        const float compEV = std::clamp(settings.exposureCompensation, -8.0f, 8.0f);
+        effectiveExposure = std::clamp(std::exp2(g.autoExposureLog2 + compEV), 1.0f / 4096.0f, 4096.0f);
+    } else {
+        g.autoExposureValid = false;
+    }
+
+    // 本帧亮度采样pass：读取最终呈现图像，写入4096个log2亮度样本供下一帧自动曝光使用
+    if (exposureReady) {
+        ExposureUbo eu{};
+        eu.scale = (finalUseAccum != 0) ? (1.0f / static_cast<float>(std::max<uint32_t>(g.sampleCount, 1u))) : 1.0f;
+        eu.width = static_cast<float>(width);
+        eu.height = static_cast<float>(height);
+        VK::UpdateBuffer(g.exposureUbo, &eu, sizeof(eu));
+        VK::UpdateSampledImage(g.exposureSet, 0, VK::GetFloatView(finalImg), VK::LinearRepeatSampler());
+        VK::UpdateStorageBuffer(g.exposureSet, 1, g.exposureSamplesBuf);
+        VK::UpdateUniformBuffer(g.exposureSet, 2, g.exposureUbo);
+        const uint32_t expGroups = static_cast<uint32_t>(kExposureGrid / static_cast<int>(kGroupSize));
+        VK::DispatchCompute(g.exposurePipe, g.exposureSet, expGroups, expGroups, 1);
+    }
+
+    VK::TimerEnd();
 
     g.stats.sampleCount = g.sampleCount;
     g.stats.lightCount = g.lightCount;
     g.stats.textureLayers = g.textureLayers;
     g.stats.denoiseEnabled = denoiseEnabled;
-    g.stats.denoisePasses = denoiseEnabled ? denoisePasses : 0;
-
-    // ---------- 7. 显示：HDR 累积/降噪结果 → 曝光 → 色调映射 → gamma ----------
-    glViewport(0, 0, width, height);
-    g.display->Use();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, finalTex);
-    g.display->SetInt("uAccum", 0);
-    g.display->SetFloat("uExposure", settings.exposure);
-    g.display->SetInt("uUseAccum", finalUseAccum);
-
-    glBindVertexArray(g.quadVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
-
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    glUseProgram(0);
-
-    // 恢复进入前的状态
-    if (depthWasEnabled) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    if (cullWasEnabled) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-    if (blendWasEnabled) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-
-    // ---------- 8. 错误检查与统计缓存 ----------
-    const GLenum glErr = glGetError();
-    if (glErr != GL_NO_ERROR && g.glErrorReports < 3) {
-        ++g.glErrorReports;
-        std::cerr << "[RT] 路径追踪渲染出现 GL 错误: 0x" << std::hex << glErr << std::dec << std::endl;
-    }
-
+    g.stats.nrdActive = nrdOk;
+    g.stats.denoisePasses = (denoiseEnabled && !nrdOk) ? denoisePasses : 0;
+    g.stats.effectiveExposure = effectiveExposure;
+    g.stats.avgLuminance = avgLuminance;
     g.stats.valid = true;
     g.stats.width = width;
     g.stats.height = height;
+    // 最近一次完成的GPU计时（上一帧提交的计时结果，当前帧计时将在下一帧可读）
+    g.stats.lastMs = VK::LastGpuTimeMs();
+
+    // ----------7.提交显示选择：在EndFrame交换链通道中做曝光/色调映射/色彩调校/sRGB呈现----------
+    const float saturation = std::clamp(settings.saturation, 0.0f, 3.0f);
+    const float contrast = std::clamp(settings.contrast, 0.25f, 2.0f);
+    VK::PresentAccumulation(finalImg, effectiveExposure, finalUseAccum != 0, toneMapMode,
+                            saturation, contrast);
 
     if (DEBUG_INFO_LV > 0 && (++g.logFrame == 1 || g.logFrame % 60 == 0)) {
+        static const char* kToneNames[3] = {"ACES", "Reinhard", "Linear"};
+        std::ostringstream exposureInfo;
+        exposureInfo << std::fixed << std::setprecision(3) << effectiveExposure;
+        if (settings.autoExposure) {
+            exposureInfo << "(自动, 场景平均亮度 " << avgLuminance << ")";
+        } else {
+            exposureInfo << "(手动)";
+        }
+        std::ostringstream denoiseInfo;
+        if (denoiseEnabled) {
+            if (nrdOk) {
+                denoiseInfo << "开(NRD REBLUR, " << NrdDenoiser::LastDispatchCount() << " dispatch";
+            } else {
+                denoiseInfo << "开(À-Trous " << denoisePasses << "遍";
+            }
+            denoiseInfo << std::fixed << std::setprecision(2) << ", 强度 " << denoiseStrength << ")";
+        } else {
+            denoiseInfo << "关";
+        }
         const double cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - cpuStart).count();
-        std::cout << "[RT] 路径追踪: 累积 " << g.sampleCount << " spp"
-                  << " (每帧 +" << spp << "), 最大深度 " << maxDepth
+        std::cout << "[RT] 路径追踪(Vulkan): 累积 " << g.sampleCount << " spp"
+                  << " (每帧 +" << spp << "), 帧 " << frameCtx.FrameIndex()
+                  << ", 抖动 (" << std::fixed << std::setprecision(3) << frameCtx.Jitter().x
+                  << ", " << frameCtx.Jitter().y << ")"
+                  << ", 历史 " << (frameCtx.HistoryValid() ? "连续" : "重置")
+                  << ", 最大深度 " << maxDepth
                   << ", " << width << "x" << height
                   << ", 灯光 " << g.lightCount << " (直接光采样 " << (directLighting ? "开" : "关") << ")"
                   << ", 轮盘赌 " << (enableRR ? ("开(起始命中 " + std::to_string(rrStartDepth) + ")") : "关")
-                  << ", 降噪 " << (denoiseEnabled ? ("开(" + std::to_string(denoisePasses) + "遍)") : "关")
+                  << ", 降噪 " << denoiseInfo.str()
+                  << ", 曝光 " << exposureInfo.str()
+                  << ", 色调映射 " << kToneNames[toneMapMode]
+                  << ", 饱和度 " << std::fixed << std::setprecision(2) << saturation
+                  << ", 对比度 " << contrast
+                  << ", 镜面强度 " << specularScale
                   << ", TLAS 实例 " << tlas.InstanceCount() << " / 三角形 " << tlas.TriangleCount()
                   << ", 纹理层 " << g.textureLayers
+                  << ", G-buffer 4通道(法线/粗糙度/材质ID, viewZ, 2.5D MV, albedo)"
+                  << ", NRD 输入(瓣拆分 diffuse/specular + 归一化 hitT, diffuse albedo 解调/重调制, 自发光/天空解耦)"
                   << ", GPU " << std::fixed << std::setprecision(2) << g.stats.lastMs << " ms"
                   << ", 提交 " << cpuMs << " ms" << std::endl;
     }

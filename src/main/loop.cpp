@@ -8,15 +8,14 @@
 #include "ui/settings/window.h"
 #include "graphics/lod.h"
 #include "prefabs/preset_registry.h"
+#include "loaders/model_initer.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "resources/model.h"
+#include "core/screenshot.h"
+#include "ui/toast.h"
 #include <cctype>
 #include <cstring>
 #include <vector>
-
-// 调试用自动截图：保存 PNG（实现仅在本翻译单元）
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb/stb_image_write.h"
 
 namespace Cubewright {
 
@@ -24,7 +23,7 @@ namespace Cubewright {
 extern SceneMng* SCENE_MNG;
 extern bool RAY_TRACING_ENABLED, RT_DEBUG;
 
-/* ----------------程序主循环-------------- */
+/* ----------------程序主循环--------------*/
 
 void MainLoop(GLFWwindow* window, Camera* camera) {
 
@@ -40,31 +39,48 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
 
         int processed = 0;
 
-        /* 任务处理 */
+        /* 任务处理*/
         TaskQueue::ProcTasks(processed);
+        // 异步放置自定义预制体：主线程收尾（把加载完成的模型登记进场景/实例列表）
+        MIL::PollPrefabModelLoads();
 
-        /* 场景加载：逐帧推进状态机（主线程执行GL操作，UI保持响应） */
+        /* 场景加载：逐帧推进状态机（主线程执行GL操作，UI保持响应）*/
         UI::LoadingScreen::Tick();
 
         LODStats::Reset();
 
-        /* 开始帧 */
-        begin_frame(camera);
+        /* 开始帧（等待上一帧GPU完成）*/
+        if (!begin_frame(camera)) {
+            glfwPollEvents();
+            continue;
+        }
 
-        /* 输入管理 */
+        // 上一帧围栏已等待：安全释放本帧之前登记的延迟删除模型（如编辑面板删除的模型/预制体）
+        ProcessDeferredModelDeletes();
+
+        // 把待处理的截图请求提交给本帧后端（本帧EndFrame呈现时拷贝交换链画面）
+        Screenshot::BeginFrame();
+
+        /* 输入管理*/
         if(!UI::MainMenuPanel::s_isMainMenuPhase) handle_input(window, camera);
 
-        /* 窗口输入设置 */
+        /* 窗口输入设置*/
         handle_window_settings(window);
 
         // 更新窗口尺寸并检查分辨率
         WINDOW::UpdateWinSize(window);
 
-        /* 渲染判断 */
+        /* 渲染判断*/
         rendering_judgment(window, camera);
 
-        /* 结束帧 */
+        // 全局提示（截图成功/失败等），所有阶段统一绘制在画面最上层
+        UI::Toast::Render();
+
+        /* 结束帧*/
         end_frame_handling(window);
+
+        // 若本帧完成了截图回读，写入PNG并弹出提示
+        Screenshot::EndFrame();
 
         // 每120帧输出一次LOD分层统计（仅在-debug2下）
         if (DEBUG_INFO_LV > 1 && ++lodReportFrame % 120 == 0)
@@ -98,20 +114,20 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
         return;
     }
 
-    /* ------若以上情况都不是，那么正常渲染画面------ */
+    /* ------若以上情况都不是，那么正常渲染画面------*/
 
-    /* 渲染UI面板 */
+    /* 渲染UI面板*/
     UIMng::RenderLoop(window, camera);
 
-    /* 模型状态更新 */
+    /* 模型状态更新*/
 
-    /* 渲染场景 */
+    /* 渲染场景*/
     render_scene(window, camera);
 }
 
-/* <------------渲  染  循  环------------> */
+/* <------------渲染循环------------>*/
 void render_scene(GLFWwindow* window, Camera* camera) {
-    // GLSL渲染路径
+    // 场景渲染（光栅化/混合/路径追踪由场景与渲染后端决定）
     if(auto* scene = SCENE_MNG->GetCurrentScene()) scene->Render(window, camera);
 }
 
@@ -121,9 +137,9 @@ void handle_input(GLFWwindow* window, Camera* camera) {
     INPUTS::ProcCameraKeys(window, camera, TIME::GetDeltaTime());
 }
 // 开始帧
-void begin_frame(Camera* camera) {
-    Renderer::BeginFrame();
+bool begin_frame(Camera* camera) {
     TIME::Update();
+    return Renderer::BeginFrame();
 }
 
 // 结束帧

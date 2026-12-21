@@ -24,7 +24,7 @@ void TitleSection::Render() {
     
     if (largeFont) ImGui::PopFont();
     
-    // 副标题- "欢迎使用Cubewright"
+    // 副标题-"欢迎使用Cubewright"
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + US::S(30.0f));
     
     if (subtitleFont) ImGui::PushFont(subtitleFont, 0.0f);

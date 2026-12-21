@@ -3,6 +3,7 @@
 #include "loaders/MIL_inc.h"
 #include "loaders/resource.h"
 #include "scenes/dynamic_scene.h"
+#include "prefabs/preset_registry.h"
 #include <iomanip>
 
 namespace Cubewright {
@@ -19,15 +20,15 @@ extern SceneMng* SCENE_MNG;
 // 并行加载起始时间（供各模型完成耗时统计）
 static timepoint_steady s_ParallelStart;
 
-// 光追几何 + BVH 后台构建任务：IO 线程写入 CPU 结果，主线程在 done==true 后接管
+// 光追几何+BVH后台构建任务：IO线程写入CPU结果，主线程在done==true后接管
 struct Loaders::ModelRTBuildJob {
     RT::StaticScene scene;
     RT::SceneTLAS tlas;
     std::atomic<bool> done{false};
-    bool ok = false;         // 构建成功（在 done 的 release 之前写入）
+    bool ok = false;         // 构建成功（在done的release之前写入）
     bool cancelled = false;  // 因取消标志提前退出
-    double sceneMs = 0.0;    // StaticScene 几何整理耗时
-    double tlasMs = 0.0;     // TLAS/BLAS 构建耗时
+    double sceneMs = 0.0;    // StaticScene几何整理耗时
+    double tlasMs = 0.0;     // TLAS/BLAS构建耗时
 };
 
 // LoadGuard析构：集中释放loader与未转移的model（此处Model为完整类型）
@@ -75,6 +76,9 @@ bool MIL::BeginLoad() {
     ProgressTracker::Get().Reset();
     s_Tasks.clear();
 
+    // 重置预加载预制体模型表（上一轮残留的在场景清理时已随模型统一释放）
+    s_PreloadedPrefabs.clear();
+
     // 重置光追异步阶段状态
     s_ModelsCollected = false;
     s_RTStage = 0;
@@ -104,6 +108,20 @@ bool MIL::BeginLoad() {
         }
     }
 
+    // 场景存档里的自定义模型预制体也在加载阶段并行预加载：
+    // 否则收尾恢复预制体实例时会在主线程同步加载（大模型+大贴图会导致进度条停在98%数秒）
+    for (const auto& spec : Prefabs::CollectCustomPrefabLoads(info.resourcePath)) {
+        if (spec.modelPath.empty()) continue;
+        ModelLoadTask task;
+        task.path = spec.modelPath;
+        task.config = spec.config;
+        task.preloadKey = spec.key;
+        task.guard = std::make_shared<LoadGuard>();
+        s_Tasks.push_back(std::move(task));
+        ProgressTracker::Get().AddResource(ProgressTracker::MODEL_FILE, spec.modelPath);
+        ProgressTracker::Get().AddResource(ProgressTracker::MODEL_GEOMETRY, spec.modelPath);
+    }
+
     if (DEBUG_INFO_LV > 1) std::cout << "[INITER] 待加载模型数: " << s_Tasks.size()
         << " 模式: " << (DEBUG_SYNC_MODE ? "串行(1 IO线程)" : "并行") << std::endl;
 
@@ -114,7 +132,7 @@ bool MIL::BeginLoad() {
     return !s_Tasks.empty();
 }
 
-// 逐帧推进：消费GL任务队列 → 收集模型 → 投递/轮询IO线程的BVH构建 → 主线程上传SSBO。
+// 逐帧推进：消费GL任务队列→收集模型→投递/轮询IO线程的BVH构建→主线程上传SSBO。
 // 返回是否全部阶段完成（与旧版不同的是：除模型外还包含光追几何与静态BVH阶段）。
 bool MIL::TickLoad() {
     if (!s_LoadBegun) return true;
@@ -137,7 +155,7 @@ bool MIL::TickLoad() {
         exit(EXIT_SUCCESS);
     }
 
-    // 阶段1：模型IO全部完成 → 主线程按配置顺序收集到 MODEL_POINTERS
+    // 阶段1：模型IO全部完成→主线程按配置顺序收集到MODEL_POINTERS
     if (completed >= s_Tasks.size() && !s_ModelsCollected) {
         s_ModelsDoneTime = steady_clock::now();
         CollectResults(s_Tasks);
@@ -146,7 +164,7 @@ bool MIL::TickLoad() {
                   << std::chrono::duration_cast<millisec>(s_ModelsDoneTime - s_LoadStart).count()
                   << " ms" << std::endl;
 
-        // 阶段2：静态几何整理 + TinyBVH 静态BVH构建全部投递到 IO 线程（纯CPU，不阻塞主线程）
+        // 阶段2：静态几何整理+TinyBVH静态BVH构建全部投递到IO线程（纯CPU，不阻塞主线程）
         StartRayTracingBuild();
     }
 
@@ -157,7 +175,7 @@ bool MIL::TickLoad() {
     return s_ModelsCollected && s_RTStage == 2;
 }
 
-// 光追阶段（后台）：把已收集的模型整理成世界空间静态几何并交给 TinyBVH 构建静态 BVH。
+// 光追阶段（后台）：把已收集的模型整理成世界空间静态几何并交给TinyBVH构建静态BVH。
 // 本函数只在主线程调用：仅拷贝模型指针列表并投递IO任务，立即返回。
 void MIL::StartRayTracingBuild() {
     s_RTStage = 0;
@@ -175,8 +193,8 @@ void MIL::StartRayTracingBuild() {
     s_RTJob = job;
     s_RTStage = 1;
 
-    // 只拷贝指针列表（数量很小），避免IO线程直接访问全局 MODEL_POINTERS；
-    // 模型对象在整个光追构建期间保持只读且不会被释放（清理路径会先 WaitPendingRT）。
+    // 只拷贝指针列表（数量很小），避免IO线程直接访问全局MODEL_POINTERS；
+    // 模型对象在整个光追构建期间保持只读且不会被释放（清理路径会先WaitPendingRT）。
     std::vector<::Cubewright::Model*> models = MODEL_POINTERS;
 
     RL::EnqueueIOJob([job, models = std::move(models)]() {
@@ -190,7 +208,7 @@ void MIL::StartRayTracingBuild() {
                 return;
             }
 
-            // 1) 静态场景世界空间三角形 + 材质索引
+            // 1)静态场景世界空间三角形+材质索引
             auto t0 = steady_clock::now();
             job->scene.Build(models);
             job->sceneMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
@@ -201,7 +219,7 @@ void MIL::StartRayTracingBuild() {
                 return;
             }
 
-            // 2) 两级加速结构：每实例 TinyBVH BLAS + 实例包围盒 TLAS
+            // 2)两级加速结构：每实例TinyBVH BLAS+实例包围盒TLAS
             t0 = steady_clock::now();
             job->tlas.Build(job->scene);
             job->tlasMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
@@ -236,7 +254,7 @@ bool MIL::PollRayTracingBuild() {
     bool uploaded = false;
     double uploadMs = 0.0;
     if (scene && ok && !cancelled && !s_CancelFlag.load()) {
-        // 主线程接管 IO 线程构建好的 CPU 结果（不触碰 GL），随后创建/填充节点与三角形 SSBO
+        // 主线程接管IO线程构建好的CPU结果（不触碰GL），随后创建/填充节点与三角形SSBO
         const auto uploadStart = steady_clock::now();
         scene->InstallRayTracingGeometry(std::move(s_RTJob->scene), std::move(s_RTJob->tlas));
         uploaded = scene->UploadRayTracingBuffers();
@@ -278,11 +296,11 @@ void MIL::WaitPendingRT() {
     s_RTStage = 0;
 }
 
-// 收尾阶段：加载光源、刷新面板（主线程；模型收集与光追阶段已在 TickLoad 中完成）
+// 收尾阶段：加载光源、刷新面板（主线程；模型收集与光追阶段已在TickLoad中完成）
 void MIL::EndLoad() {
     if (!s_LoadBegun) return;
 
-    // 兜底：若调用方没有走 TickLoad 的完整循环，则同步补齐模型收集与光追阶段
+    // 兜底：若调用方没有走TickLoad的完整循环，则同步补齐模型收集与光追阶段
     if (!s_ModelsCollected) {
         CollectResults(s_Tasks);
         s_ModelsCollected = true;
@@ -349,6 +367,7 @@ void MIL::AbortLoad() {
     s_LoadBegun = false;
     s_isInitPhase = false;
     s_ModelsCollected = false;
+    s_PreloadedPrefabs.clear();
 }
 
 float MIL::GetLoadProgress() {
@@ -425,12 +444,94 @@ void MIL::CollectResults(std::vector<ModelLoadTask>& tasks) {
             && !s_CancelFlag.load()) {
             MODEL_POINTERS.push_back(guard->model);
             guard->modelTransferred.store(true);
+            if (!task.preloadKey.empty()) s_PreloadedPrefabs[task.preloadKey] = guard->model;
             ValidateModelData(guard->model);
             if (DEBUG_INFO_LV > 0) std::cout << "\n[INITER] 成功加载模型: " << task.path << std::endl;
         } else {
             if (DEBUG_INFO_LV > 0) std::cerr << "[INITER_ERROR] 模型加载失败或取消: " << task.path << std::endl;
         }
     }
+}
+
+::Cubewright::Model* MIL::TakePreloadedPrefabModel(const string& key) {
+    auto it = s_PreloadedPrefabs.find(key);
+    if (it == s_PreloadedPrefabs.end()) return nullptr;
+    ::Cubewright::Model* model = it->second;
+    s_PreloadedPrefabs.erase(it);
+    return model;
+}
+
+void MIL::LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& config,
+                               std::function<void(::Cubewright::Model*)> onDone) {
+    auto guard = std::make_shared<LoadGuard>();
+    auto* model = new ::Cubewright::Model(objPath);
+    model->InitModelAttri(config);
+    model->CreateShader();
+
+    auto* loader = new ML(objPath, model);
+    loader->SetCancelFlag(&s_PrefabCancel);
+    model->SetLoadingMarker() = true;
+    guard->model = model;
+    guard->loader = loader;
+
+    auto job = std::make_shared<PrefabAsyncJob>();
+    job->guard = guard;
+    job->path = objPath;
+    job->onDone = std::move(onDone);
+    s_PrefabAsyncJobs.push_back(job);
+
+    guard->loader->LoadAsync([guard]() {
+        guard->done.store(true, std::memory_order_release);
+    });
+}
+
+// 主循环每帧调用：完成主线程回调、把成功加载的模型加入MODEL_POINTERS，并通知放置回调
+void MIL::PollPrefabModelLoads() {
+    if (s_PrefabAsyncJobs.empty()) return;
+    for (auto it = s_PrefabAsyncJobs.begin(); it != s_PrefabAsyncJobs.end(); ) {
+        auto job = *it;
+        if (!job->guard || !job->guard->done.load(std::memory_order_acquire)) { ++it; continue; }
+        ::Cubewright::Model* model = job->guard->model;
+        const bool ok = model && !job->guard->failed.load() && !s_PrefabCancel.load()
+                        && !job->discard.load();
+        if (ok) {
+            job->guard->modelTransferred.store(true);
+            MODEL_POINTERS.push_back(model);
+        }
+        auto callback = job->onDone;
+        it = s_PrefabAsyncJobs.erase(it);
+        // 先移除任务（未转移的model与loader由guard析构释放），再通知放置逻辑
+        if (callback) callback(ok ? model : nullptr);
+    }
+}
+
+void MIL::CancelPendingPrefabLoads() {
+    if (s_PrefabAsyncJobs.empty()) return;
+    s_PrefabCancel.store(true);
+    // 等待在途IO加载收尾：期间持续消费主线程任务（贴图上传/完成回调都在主线程队列），
+    // 并泵送事件避免窗口在切场景时被系统判定未响应。
+    const auto deadline = steady_clock::now() + seconds(30);
+    while (!s_PrefabAsyncJobs.empty() && steady_clock::now() < deadline) {
+        int processed = 0;
+        TaskQueue::ProcTasks(processed);
+        bool removed = false;
+        for (auto it = s_PrefabAsyncJobs.begin(); it != s_PrefabAsyncJobs.end(); ) {
+            auto job = *it;
+            if (!job->guard || !job->guard->done.load(std::memory_order_acquire)) { ++it; continue; }
+            // 丢弃结果：不转移model，guard析构时统一delete loader与model
+            it = s_PrefabAsyncJobs.erase(it);
+            removed = true;
+        }
+        if (!removed) std::this_thread::sleep_for(millisec(1));
+        if (glfwWindowShouldClose(WINDOW::GetWindow())) break;
+    }
+    // 兜底：若超时仍有残留（极端异常），标记丢弃并清空回调，由后续Poll在加载完成后释放模型
+    for (auto& job : s_PrefabAsyncJobs) {
+        if (!job) continue;
+        job->discard.store(true);
+        job->onDone = nullptr;
+    }
+    s_PrefabCancel.store(false);
 }
 
 void MIL::LoadSingleModel(const string& model_path, const Utils::ModelConfig& config) {

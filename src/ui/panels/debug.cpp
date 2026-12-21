@@ -1,5 +1,6 @@
 // src/ui/panels/debug.cpp
 #include "pch.h"
+#include "graphics/vk.h"
 #include "ui/panels/debug.h"
 #include "core/monitor.h"
 #include "graphics/renderer.h"
@@ -26,7 +27,7 @@ void DebugPanel::Render(Camera* camera) {
         // FPS显示
         ImGui::Text("FPS: %d", TIME::FPS());
         // GPU信息显示
-        ImGui::Text("GPU: %s", glGetString(GL_RENDERER));
+        ImGui::Text("GPU: %s", VK::DeviceName());
 
         // CPU信息显示
         ImGui::Text("CPU: %s, %.2f GHz", cpuInfo.brand.c_str(), cpuInfo.clockSpeed);

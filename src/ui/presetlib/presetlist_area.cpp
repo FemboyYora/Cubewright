@@ -118,9 +118,9 @@ void PresetlistArea::DrawPresetCard(const char* name, int id, float width, float
     }
 
     // 名字折成最多两行（英文尽量完整显示），放在卡片下部
-    // 留出底衬左右padding(4px) +额外余量，确保文字底衬绝不超出卡片边界
+    // 留出底衬左右padding(4px)+额外余量，确保文字底衬绝不超出卡片边界
     const float maxTextWidth = width - US::S(20.0f);
-    // 严格截断：任何单个单词超宽也逐字符裁断加省略号，保证每行宽度<= maxTextWidth
+    // 严格截断：任何单个单词超宽也逐字符裁断加省略号，保证每行宽度<=maxTextWidth
     auto truncate = [&](const string& s) -> string {
         if (s.empty() || ImGui::CalcTextSize(s.c_str()).x <= maxTextWidth) return s;
         const float ellipsis = ImGui::CalcTextSize("...").x;

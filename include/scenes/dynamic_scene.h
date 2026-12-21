@@ -9,7 +9,7 @@
 
 namespace Cubewright::Scenes {
 
-// 动态光追更新任务（定义于 dynamic_scene.cpp；IO 线程重建 StaticScene + SceneTLAS）
+// 动态光追更新任务（定义于dynamic_scene.cpp；IO线程重建StaticScene+SceneTLAS）
 struct RayTracingUpdateJob;
 
 class DynamicScene : public SceneBase {
@@ -28,16 +28,20 @@ public:
     
     // 获取场景信息
     const SceneInfo& GetSceneInfo() const { return m_info; }
-    // 静态场景世界空间光追几何、材质索引、静态 BVH 与 GPU 缓冲
-    // 兼容的阻塞入口：主线程一次性完成 几何整理 + BVH 构建 + SSBO 上传
+    // 静态场景世界空间光追几何、材质索引、静态BVH与GPU缓冲
+    // 兼容的阻塞入口：主线程一次性完成几何整理+BVH构建+SSBO上传
     void BuildRayTracingGeometry();
-    // 主线程：接管 IO 线程构建好的 CPU 光追快照与 TLAS/BLAS（不触碰 GL）
+    // 主线程：接管IO线程构建好的CPU光追快照与TLAS/BLAS（不触碰GL）
     void InstallRayTracingGeometry(RT::StaticScene&& scene, RT::SceneTLAS&& tlas);
-    // 主线程：将已安装的 TLAS/BLAS 上传为 SSBO（GL），并记录当前场景签名
+    // 主线程：将已安装的TLAS/BLAS上传为SSBO（GL），并记录当前场景签名
     bool UploadRayTracingBuffers();
-    // 每帧主线程调用：检测模型列表/变换/网格变化，经防抖在 IO 线程重建 TLAS/BLAS，完成后上传并重置累积
-    void UpdateRayTracingScene();
-    // 等待在途动态重建任务结束并丢弃结果（删除模型/清理场景前调用，避免 IO 线程读取已释放几何）
+    // 每帧主线程调用：检测模型列表/变换/网格变化，经防抖在IO线程重建TLAS/BLAS，完成后上传并重置累积
+    void UpdateRayTracingScene(bool immediate = false);
+    // 加载收尾用：跳过防抖推进动态重建（每帧调用，直到返回true表示快照已与当前场景同步）
+    bool TickRayTracingUpdateForLoad();
+    // 是否仍有后台重建IO任务正在读取模型几何（删除模型延迟释放前检查，避免卡顿与悬空访问）
+    bool HasInFlightRayTracingUpdate() const;
+    // 等待在途动态重建任务结束并丢弃结果（删除模型/清理场景前调用，避免IO线程读取已释放几何）
     void WaitPendingRayTracingUpdate();
     const RT::StaticScene& GetRayTracingScene() const { return m_rtScene; }
     const RT::SceneTLAS& GetRayTracingTLAS() const { return m_rtTLAS; }
@@ -84,7 +88,7 @@ private:
     RT::SceneTLAS m_rtTLAS;
     RT::TLASBuffer m_rtTLASBuffer;
 
-    // 动态场景更新状态：当前快照签名 vs 最近观察到的模型签名（模型列表/矩阵/网格）
+    // 动态场景更新状态：当前快照签名vs最近观察到的模型签名（模型列表/矩阵/网格）
     bool m_hasRtSignature = false;
     uint64_t m_rtSceneSignature = 0;
     uint64_t m_rtObservedSignature = 0;

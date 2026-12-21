@@ -4,7 +4,7 @@
 
 namespace Cubewright::UI {
 
-// 模型列表面板类(CMTP = Cubewright::UI::ModelTablePanel)
+// 模型列表面板类(CMTP=Cubewright::UI::ModelTablePanel)
 class ModelTablePanel {
 public:
     // 核心渲染函数-面板入口点

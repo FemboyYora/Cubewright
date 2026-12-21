@@ -22,6 +22,8 @@ public:
     void Init();
     void NormalDraw(bool is_mainloop_draw, int lod = 0);
     void DrawCall(Camera* camera, bool is_mainloop_draw = true);
+    // 从场景立即移除并登记延迟销毁：当前帧已录制的预览绘制仍引用其顶点/索引缓冲，
+    // 真正delete延迟到下一帧帧首（VK::BeginFrame等待上一帧围栏后）或场景清理WaitIdle后。
     void Delete();
 
     // LOD配置与选级（在加载时由ModelLoader设置ratios）
@@ -56,7 +58,7 @@ private:
     // 模型矩阵(用于控制模型在世界空间的变换，如偏移,旋转,缩放)
     mat4 m_ModelMatrix{mat4(1.0f)};
 
-    // 位置，旋转(弧度)，尺寸        // 数据备份,用于撤销/重置
+    // 位置，旋转(弧度)，尺寸//数据备份,用于撤销/重置
     vec3 m_Position = vec3(0.0f),   m_PosCopy = vec3(0.0f);
     vec3 m_Rotation = vec3(0.0f),   m_RotCopy = vec3(0.0f);
     vec3 m_Scale = vec3(1.0f),      m_ScaleCopy = vec3(1.0f);
@@ -68,4 +70,6 @@ private:
     const void UpdateModelMatrix();
 
 };
+// 真正释放所有已登记延迟销毁的模型（必须在GPU已完成上一帧后调用：帧首BeginFrame之后/WaitIdle之后）
+void ProcessDeferredModelDeletes();
 }   // namespace Cubewright

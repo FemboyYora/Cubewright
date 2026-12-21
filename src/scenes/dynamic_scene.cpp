@@ -2,12 +2,16 @@
 #include "pch.h"
 #include "scenes/dynamic_scene.h"
 #include "resources/model.h"
+#include "resources/material.h"
+#include "resources/texture.h"
 #include "managers/model.h"
 #include "loaders/texture.h"
 #include "loaders/resource.h"
 #include "graphics/rt_render.h"
 #include "graphics/rt_path_tracer.h"
 #include "graphics/hybrid_renderer.h"
+#include "graphics/vk.h"
+#include "loaders/model_initer.h"
 
 #include <chrono>
 #include <iomanip>
@@ -25,10 +29,10 @@ namespace Cubewright {
 
 namespace Cubewright::Scenes {
 
-// 路径追踪的环境辐射需与光栅场景 shader 一致：
-// night.glsl 用 0.08 缩放光源 ambient（原值 1.5 过强，会把夜晚冲成白天），
-// generic.glsl 则用原值。从场景 models.json 首个模型的 fragment shader 推断，
-// 按 resourcePath 缓存，避免每帧读磁盘。
+// 路径追踪的环境辐射需与光栅场景shader一致：
+// night.slang用0.08缩放光源ambient（原值1.5过强，会把夜晚冲成白天），
+// generic.slang则用原值。从场景models.json首个模型的fragment shader推断，
+// 按resourcePath缓存，避免每帧读磁盘。
 static float PTAmbientScale(const string& resourcePath) {
     static std::unordered_map<string, float> cache;
     auto it = cache.find(resourcePath);
@@ -44,12 +48,12 @@ static float PTAmbientScale(const string& resourcePath) {
                 if (fsh.find("night") != string::npos) scale = 0.08f;
             }
         }
-    } catch (...) { /* 读取失败时回退为原值 */ }
+    } catch (...) { /* 读取失败时回退为原值*/ }
     cache[resourcePath] = scale;
     return scale;
 }
 
-// 动态场景后台重建任务：IO 线程写 CPU 结果，主线程轮询 done 后接管并上传
+// 动态场景后台重建任务：IO线程写CPU结果，主线程轮询done后接管并上传
 struct RayTracingUpdateJob {
     RT::StaticScene scene;
     RT::SceneTLAS tlas;
@@ -66,7 +70,7 @@ namespace {
 using RL = Loaders::Resource;
 using Clock = std::chrono::steady_clock;
 
-// 连续变换防抖：拖动模型时等签名稳定 100ms 后再投递 IO 重建，避免每帧重复构建
+// 连续变换防抖：拖动模型时等签名稳定100ms后再投递IO重建，避免每帧重复构建
 constexpr auto kDynamicDebounce = std::chrono::milliseconds(100);
 
 uint64_t HashBytes(uint64_t hash, const void* data, size_t bytes) {
@@ -78,7 +82,7 @@ uint64_t HashBytes(uint64_t hash, const void* data, size_t bytes) {
     return hash;
 }
 
-// 场景签名：模型列表（指针/顺序）+ 各模型矩阵 + 网格数据地址/规模；任一变化即需重建快照
+// 场景签名：模型列表（指针/顺序）+各模型矩阵+网格数据地址/规模；任一变化即需重建快照
 uint64_t ComputeSceneSignature() {
     uint64_t hash = 1469598103934665603ull;
     const size_t count = MODEL_POINTERS.size();
@@ -101,6 +105,21 @@ uint64_t ComputeSceneSignature() {
             const void* indexData = static_cast<const void*>(mesh.GetIndices().data());
             hash = HashBytes(hash, &vertexData, sizeof(vertexData));
             hash = HashBytes(hash, &indexData, sizeof(indexData));
+            // 材质字段与纹理内容（预制体基础颜色/自发光等编辑）变化也需重建光追快照，
+            // 否则路径追踪读取的RTMaterial副本与纹理数组仍是旧值。
+            if (const MaterialPtr& mat = mesh.GetMaterial()) {
+                hash = HashBytes(hash, &mat->diffuse, sizeof(mat->diffuse));
+                hash = HashBytes(hash, &mat->specular, sizeof(mat->specular));
+                hash = HashBytes(hash, &mat->emission, sizeof(mat->emission));
+                hash = HashBytes(hash, &mat->shininess, sizeof(mat->shininess));
+                hash = HashBytes(hash, &mat->opacity, sizeof(mat->opacity));
+            }
+            for (const TexturePtr& tex : mesh.m_textures) {
+                const uint64_t texId = tex ? static_cast<uint64_t>(tex->ID.load()) : 0;
+                const uint64_t texVer = tex ? static_cast<uint64_t>(tex->ContentVersion.load()) : 0;
+                hash = HashBytes(hash, &texId, sizeof(texId));
+                hash = HashBytes(hash, &texVer, sizeof(texVer));
+            }
         }
     }
     return hash;
@@ -139,20 +158,16 @@ void DynamicScene::Init() {
 
 void DynamicScene::Render(GLFWwindow* window, Camera* camera) {
 
-    // 动态场景：检测模型列表/变换/网格变化并在后台重建 TLAS/BLAS（主线程轮询/上传）
+    // 动态场景：检测模型列表/变换/网格变化并在后台重建TLAS/BLAS（主线程轮询/上传）
     UpdateRayTracingScene();
 
-    // 视口设置
-    glViewport(0, 0, WINDOW::GetWidth(), WINDOW::GetHeight());
-    
-    // 清除缓冲区
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    // 视口尺寸（Vulkan：光栅化采用离屏场景通道，呈现统一由VK后端在帧末完成）
+    const int vw = WINDOW::GetWidth(), vh = WINDOW::GetHeight();
 
-    // 光追视图：BVH 数据就绪时接管整个视口（ImGui 仍在其上叠加）
+    // 光追视图：BVH数据就绪时接管整个视口（ImGui仍在其上叠加）
     if (IsRayTracingReady()) {
         if (RT_PATH_TRACING) {
-            // 环境辐射取场景全局环境光：方向光 ambient + 天空光（漫射环境，经逃逸射线进入积分）
+            // 环境辐射取场景全局环境光：方向光ambient+天空光（漫射环境，经逃逸射线进入积分）
             vec3 ambient(0.0f);
             for (auto* light : m_dirLights) if (light) ambient += light->ambient;
             for (auto* light : m_skyLights) if (light) ambient += light->color * light->intensity;
@@ -199,7 +214,7 @@ void DynamicScene::Render(GLFWwindow* window, Camera* camera) {
                 float cosInner = std::cos(glm::radians(light->cutOff));
                 float cosOuter = std::cos(glm::radians(light->outerCutOff));
                 if (!(cosInner > cosOuter)) {
-                    // 配置未给出有效锥角时回退到 30°/45° 默认聚光锥
+                    // 配置未给出有效锥角时回退到30°/45°默认聚光锥
                     cosInner = 0.8660254f;
                     cosOuter = 0.7071068f;
                 }
@@ -245,10 +260,13 @@ void DynamicScene::Render(GLFWwindow* window, Camera* camera) {
         }
     }
     
-    // 单次光线追踪 + 混合渲染：光栅化先画到 FBO，再用光追阴影/AO 合成到屏幕
+    // 单次光线追踪+混合渲染：光栅化先画到离屏场景通道，再合成为最终画面
     const bool doHybrid = RT_HYBRID && IsRayTracingReady();
-    const int vw = WINDOW::GetWidth(), vh = WINDOW::GetHeight();
-    if (doHybrid) RT::HybridRenderer::BeginScene(vw, vh);
+    if (doHybrid) {
+        RT::HybridRenderer::BeginScene(vw, vh);
+    } else {
+        VK::BeginSceneRaster(vw, vh);
+    }
 
     // 体积光沿用第一个聚光（体积光本身只取一个作为来源）
     SL* spotLight = m_spotLights.empty() ? nullptr : m_spotLights[0];
@@ -256,9 +274,7 @@ void DynamicScene::Render(GLFWwindow* window, Camera* camera) {
     // 渲染所有模型（传入全部光源，支持多光源）
     if (!MODEL_POINTERS.empty()) {
         for (auto* model : MODEL_POINTERS) {
-            // 先激活着色器并设置uniform，再绘制网格。
-            // Mesh::Draw中的glUniform1i只作用于当前激活的program，
-            // 先绘制后设置会让纹理单元绑定到错误的着色器上。
+            // 先激活当前模型着色器并设置UBO常量，再绘制网格（Vulkan后端按激活着色器记录绘制）。
             model->UseShaders(
                 camera,
                 m_dirLights, m_spotLights, m_pointLights, m_skyLights, m_areaLights
@@ -326,14 +342,26 @@ void DynamicScene::Render(GLFWwindow* window, Camera* camera) {
             gpu.areaUp = vec4(up, light->halfSize.y * ul);
             lights.push_back(gpu);
         }
-        RT::PathTracerEnv env; // hybrid 只用阴影/AO，env 不参与，占位即可
+        RT::PathTracerEnv env; // hybrid只用阴影/AO，env不参与，占位即可
         RT::HybridRenderer::Composite(m_rtTLASBuffer, m_rtScene, camera, env, lights, vw, vh);
+    } else {
+        // 结束场景光栅化通道，并选择在帧末呈现离屏场景颜色
+        VK::EndSceneRaster();
+        VK::PresentRaster();
     }
 }
 
 void DynamicScene::Cleanup() {
-    // 等待并丢弃在途动态重建（IO 线程可能正在读取模型几何），随后释放 GPU/CPU 光追数据
+    // 关键：卸载场景会销毁GPU仍可能引用的资源（光追SSBO、模型VBO/EBO、纹理缓存）。
+    // 切换场景时本函数在帧首（BeginFrame之前）被调用，上一帧命令缓冲可能仍在GPU上执行；
+    // 必须先等设备空闲，否则着色器访问已释放显存会挂起GPU（TDR，表现为切场景/退出卡死）。
+    VK::WaitIdle();
+    // 取消仍在异步加载中的预制体模型（阻塞等待其收尾并释放，避免场景清理后回调访问旧资源）
+    Loaders::ModelIniter::CancelPendingPrefabLoads();
+    // 等待并丢弃在途动态重建（IO线程可能正在读取模型几何）
     WaitPendingRayTracingUpdate();
+    // 释放此前在编辑面板删除并登记延迟销毁的模型（已不在MODEL_POINTERS中，不会被RmvAllModels覆盖）
+    ProcessDeferredModelDeletes();
     m_rtTLASBuffer.Release();
     m_rtTLAS.Clear();
     m_rtScene.Clear();
@@ -385,7 +413,7 @@ void DynamicScene::Cleanup() {
     TL::ClearCache();
 }
 
-// 阻塞入口：整理场景几何，构建 TLAS/BLAS 并上传 SSBO（全部在主线程）
+// 阻塞入口：整理场景几何，构建TLAS/BLAS并上传SSBO（全部在主线程）
 void DynamicScene::BuildRayTracingGeometry() {
     m_rtTLASBuffer.Release();
     m_rtScene.Build(MODEL_POINTERS);
@@ -393,16 +421,18 @@ void DynamicScene::BuildRayTracingGeometry() {
     UploadRayTracingBuffers();
 }
 
-// 接管 IO 线程完成的 CPU 结果（主线程调用，纯数据移交，不触碰 GL）
+// 接管IO线程完成的CPU结果（主线程调用，纯数据移交，不触碰GL）
 void DynamicScene::InstallRayTracingGeometry(RT::StaticScene&& scene, RT::SceneTLAS&& tlas) {
     m_rtScene = std::move(scene);
     m_rtTLAS = std::move(tlas);
 }
 
-// 把 TLAS/BLAS 上传到 5 个 SSBO（主线程调用，GL 上下文必须当前），并记录当前场景签名
+// 把TLAS/BLAS上传到5个SSBO（主线程调用，GL上下文必须当前），并记录当前场景签名
 bool DynamicScene::UploadRayTracingBuffers() {
+    // 整场景加载：清空上一快照追踪，使加载后的首快照必为“非刚性切换”（路径追踪全屏重置历史）
+    m_rtTLASBuffer.ClearSnapshotTracking();
     m_rtTLASBuffer.Upload(m_rtTLAS);
-    // 新场景几何/材质就绪：通知路径追踪器清空 HDR 累积重新采样
+    // 新场景几何/材质就绪：通知路径追踪器清空HDR累积重新采样
     if (m_rtTLASBuffer.IsValid()) RT::PathTracer::RequestReset();
     const auto now = Clock::now();
     const uint64_t sig = ComputeSceneSignature();
@@ -413,8 +443,19 @@ bool DynamicScene::UploadRayTracingBuffers() {
     return m_rtTLASBuffer.IsValid();
 }
 
+bool DynamicScene::HasInFlightRayTracingUpdate() const {
+    return m_rtUpdateJob && !m_rtUpdateJob->done.load(std::memory_order_acquire);
+}
+
+bool DynamicScene::TickRayTracingUpdateForLoad() {
+    if (!m_hasRtSignature) return true;
+    UpdateRayTracingScene(true);
+    // 完成一次安装后若无在途任务且签名一致，则当前GPU快照已与场景同步
+    return !m_rtUpdateJob && m_rtObservedSignature == m_rtSceneSignature;
+}
+
 // 每帧主线程调用：完成在途动态重建任务，或在签名变化稳定后发起新任务
-void DynamicScene::UpdateRayTracingScene() {
+void DynamicScene::UpdateRayTracingScene(bool immediate) {
     if (!m_hasRtSignature) return; // 首次场景加载尚未完成（由加载状态机安装并上传快照）
     const auto now = Clock::now();
     const uint64_t sig = ComputeSceneSignature();
@@ -425,7 +466,7 @@ void DynamicScene::UpdateRayTracingScene() {
         m_rtObservedChangeTime = now;
     }
 
-    // ---------- 1. 完成在途任务：安装新快照、上传 SSBO、重置累积 ----------
+    // ----------1.完成在途任务：安装新快照、上传SSBO、重置累积----------
     if (m_rtUpdateJob && m_rtUpdateJob->done.load(std::memory_order_acquire)) {
         auto job = m_rtUpdateJob;
         m_rtUpdateJob.reset();
@@ -433,8 +474,10 @@ void DynamicScene::UpdateRayTracingScene() {
             const auto uploadStart = Clock::now();
             m_rtScene = std::move(job->scene);
             m_rtTLAS = std::move(job->tlas);
+            // 不在此处显式RequestReset：PathTracer通过TLAS代际变化自行判定——
+            // 仅实例刚体变换（拖动/旋转/缩放）时保留NRD历史并用实例级运动向量重投影；
+            // 实例增删/几何拓扑变化时才全屏重置累积与历史。
             m_rtTLASBuffer.Upload(m_rtTLAS);
-            if (m_rtTLASBuffer.IsValid()) RT::PathTracer::RequestReset();
             const double uploadMs = std::chrono::duration<double, std::milli>(
                 Clock::now() - uploadStart).count();
             // 快照对应的是任务捕获时的签名；若期间又有变化，下一帧会继续触发重建
@@ -460,13 +503,13 @@ void DynamicScene::UpdateRayTracingScene() {
         }
     }
 
-    // ---------- 2. 变化稳定后发起新的 IO 重建（无在途任务时才投递） ----------
+    // ----------2.变化稳定后发起新的IO重建（无在途任务时才投递）----------
     if (!m_rtUpdateJob && m_rtObservedSignature != m_rtSceneSignature) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             now - m_rtObservedChangeTime);
         // 编辑面板拖动几何预制体时跳过防抖：让场景几何每帧跟手重建。
-        // 普通场景变化仍用 100ms 防抖，避免连续变换反复重建。
-        if (!RT_INTERACTIVE_EDIT && elapsed < kDynamicDebounce) return;
+        // 普通场景变化仍用100ms防抖，避免连续变换反复重建。
+        if (!immediate && !RT_INTERACTIVE_EDIT && elapsed < kDynamicDebounce) return;
 
         auto job = std::make_shared<RayTracingUpdateJob>();
         job->signature = m_rtObservedSignature;
@@ -499,7 +542,7 @@ void DynamicScene::UpdateRayTracingScene() {
     }
 }
 
-// 删除模型/切换场景/退出前等待在途动态任务结束并丢弃结果（防止 IO 线程读取已释放的模型）
+// 删除模型/切换场景/退出前等待在途动态任务结束并丢弃结果（防止IO线程读取已释放的模型）
 void DynamicScene::WaitPendingRayTracingUpdate() {
     if (!m_rtUpdateJob) return;
     while (!m_rtUpdateJob->done.load(std::memory_order_acquire)) {

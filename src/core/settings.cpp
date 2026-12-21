@@ -1,7 +1,6 @@
 // src/core/settings.cpp
 #include "pch.h"
 #include "core/settings.h"
-#include "graphics/rt_backend.h"
 #include "graphics/rt_path_tracer.h"
 
 namespace Cubewright {
@@ -23,7 +22,8 @@ namespace {
 // 默认按键表（与BindAction枚举顺序一致），供初始化与单项重置共用
 const int DEFAULT_KEYS[ACTION_COUNT] = {
     GLFW_KEY_W, GLFW_KEY_S, GLFW_KEY_A, GLFW_KEY_D,
-    GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_E, GLFW_KEY_C, GLFW_KEY_F3
+    GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_E, GLFW_KEY_C, GLFW_KEY_F3,
+    GLFW_KEY_F2   // 截图（默认）
 };
 
 // 构造一份默认设置（Data初始化与Reset共用，避免两处漂移）
@@ -157,29 +157,21 @@ void Settings::ApplyLoading() {
 
 int Settings::ApplyRenderPipeline() {
     AppSettings& d = Data();
-    int pipeline = std::clamp(d.renderPipeline, 0, 2);
-
-    // 无 RTX 时强制回退到光栅化：避免把"路径追踪"配置带到没有硬件光追的机器上。
-    if (pipeline != 0 && !RT::PTBackends::OptiX().Initialize()) {
-        pipeline = 0;
-    }
-    d.renderPipeline = pipeline; // 回退后写回，保证下次保存的是安全值
+    const int pipeline = std::clamp(d.renderPipeline, 0, 2);
+    d.renderPipeline = pipeline;
 
     RT_DEBUG = false;
     RT_PATH_TRACING = false;
     RT_HYBRID = false;
     switch (pipeline) {
-        case 1: // 光线追踪（单次 RT + 光栅化混合）
+        case 1: // 光线追踪（单次RT+光栅化混合）
             RT_HYBRID = true;
-            RT::PTBackends::SetCurrent(&RT::PTBackends::OptiX());
             break;
-        case 2: // 路径追踪
+        case 2: // 路径追踪（Vulkan计算管线）
             RT_PATH_TRACING = true;
-            RT::PTBackends::SetCurrent(&RT::PTBackends::OptiX());
             RT::PathTracer::RequestReset();
             break;
-        default: // 0 光栅化
-            RT::PTBackends::SetCurrent(&RT::PTBackends::GL());
+        default: // 0光栅化
             break;
     }
     return pipeline;

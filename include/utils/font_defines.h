@@ -4,7 +4,7 @@
 #define ICON_MIN_FA 0xe005
 #define ICON_MAX_FA 0xf8ff
 
-// Font Awesome 6 Free-Solid-900图标宏定义
+// Font Awesome6Free-Solid-900图标宏定义
 #define ICON_FA_EYE          "\uf06e"   // 眼睛图标(查看/预览)
 #define ICON_FA_EDIT         "\uf044"   // 编辑图标(修改内容)
 #define ICON_FA_SEARCH       "\uf002"   // 搜索图标(查找功能)

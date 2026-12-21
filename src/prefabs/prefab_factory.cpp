@@ -7,6 +7,7 @@
 #include "resources/texture.h"
 #include "resources/material.h"
 #include "threads/task_queue.h"
+#include "graphics/vk.h"
 #include "utils/defines.h"
 
 namespace Cubewright {
@@ -29,13 +30,14 @@ TexturePtr CreateSolidTexture(const vec3& color, float alpha) {
             static_cast<unsigned char>(glm::clamp(color.b, 0.0f, 1.0f) * 255.0f),
             static_cast<unsigned char>(glm::clamp(alpha,  0.0f, 1.0f) * 255.0f)
         };
-        GLuint id = tex->ID.load();
-        if (id == 0) { glGenTextures(1, &id); tex->ID.store(id); }
-        glBindTexture(GL_TEXTURE_2D, id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        glBindTexture(GL_TEXTURE_2D, 0);
+        unsigned int id = tex->ID.load();
+        if (id == 0) {
+            id = VK::CreateTextureRGBA(px, 1, 1, false);
+            tex->ID.store(id);
+        } else {
+            VK::UpdateTextureRGBA(id, px, 1, 1);
+        }
+        tex->ContentVersion.fetch_add(1, std::memory_order_release);
     };
     if (TaskQueue::IsMainThread()) upload();
     else TaskQueue::AddTasks(upload, true);
@@ -51,11 +53,14 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
             static_cast<unsigned char>(glm::clamp(color.b, 0.0f, 1.0f) * 255.0f),
             static_cast<unsigned char>(glm::clamp(alpha,  0.0f, 1.0f) * 255.0f)
         };
-        GLuint id = tex->ID.load();
-        if (id == 0) { glGenTextures(1, &id); tex->ID.store(id); }
-        glBindTexture(GL_TEXTURE_2D, id);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        glBindTexture(GL_TEXTURE_2D, 0);
+        unsigned int id = tex->ID.load();
+        if (id == 0) {
+            id = VK::CreateTextureRGBA(px, 1, 1, false);
+            tex->ID.store(id);
+        } else {
+            VK::UpdateTextureRGBA(id, px, 1, 1);
+        }
+        tex->ContentVersion.fetch_add(1, std::memory_order_release);
     };
     if (TaskQueue::IsMainThread()) update();
     else TaskQueue::AddTasks(update, true);
@@ -102,7 +107,7 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
         getter->SetShaderPathsRaw(shaderSource->GetVshPath(), shaderSource->GetFshPath());
     } else {
         // SetShaderPaths内部会加VSH_PATH/FSH_PATH前缀，这里传相对路径
-        getter->SetShaderPaths("model/generic.glsl", "model/generic.glsl");
+        getter->SetShaderPaths("model/generic.slang", "model/generic.slang");
     }
     getter->CreateShader();
 
