@@ -22,102 +22,20 @@ Author: **FemboyYora** · Repository: [github.com/FemboyYora/Cubewright](https:/
 
 ## 📸 Gallery
 
-<p align="center">
-  <img src="docs/images/preview_1_1.png" alt="Flat-Grassland — Daytime 1 (Path Tracing)" width="82%">
-  <img src="docs/images/preview_1_2.png" alt="Flat-Grassland — Daytime 2 (Path Tracing)" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Flat-Grassland — Daytime (Path Tracing)</span></sub>
-</p>
+  <img src="docs/images/preview_1_1.png" alt="Flat-Grassland — Daytime 1 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_1_2.png" alt="Flat-Grassland — Daytime 2 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_2_1.png" alt="Flat-Grassland — Night 1 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_2_2.png" alt="Flat-Grassland — Night 2 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_2_3.png" alt="Flat-Grassland — Night 3 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_2_4.png" alt="Flat-Grassland — Night 4 (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_3.png" alt="Forest — Night (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_4.png" alt="Cornell Box (Path Tracing)" style="height: 80px;">
+  <img src="docs/images/preview_5.png" alt="Main Menu" style="height: 80px;">
+  <img src="docs/images/preview_6.png" alt="Light Theme Style" style="height: 80px;">
+  <img src="docs/images/preview_7.png" alt="Preset Library and Edit Panel" style="height: 80px;">
 
-<p align="center">
-  <img src="docs/images/preview_2_1.png" alt="Flat-Grassland — Night 1 (Path Tracing)" width="82%">
-  <img src="docs/images/preview_2_2.png" alt="Flat-Grassland — Night 2 (Path Tracing)" width="82%">
-  <img src="docs/images/preview_2_3.png" alt="Flat-Grassland — Night 3 (Path Tracing)" width="82%">
-  <img src="docs/images/preview_2_4.png" alt="Flat-Grassland — Night 4 (Path Tracing)" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Flat-Grassland — Night (Path Tracing)</span></sub>
-</p>
 
-<p align="center">
-  <img src="docs/images/preview_3.png" alt="Forest — Night (Path Tracing)" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Forest — Night (Path Tracing)</span></sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/preview_4.png" alt="Cornell Box (Path Tracing)" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Cornell Box (Path Tracing)</span></sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/preview_5.png" alt="Main Menu" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Main Menu</span></sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/preview_6.png" alt="Light Theme Style" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Light Theme Style</span></sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/preview_7.png" alt="Preset Library and Edit Panel" width="82%">
-  <br>
-  <sub><span style="color:#8a8a8a">Preset Library and Edit Panel</span></sub>
-</p>
-
-## ✨ Features
-
-### Three render pipelines (Settings > Video > Render Pipeline)
-
-| Mode | Name | Description |
-| :---: | --- | --- |
-| `0` | **Rasterization** | Classic forward Phong pipeline: directional / point / spot / ambient lights, attenuation, specular highlights and LOD switching |
-| `1` | **Ray Tracing Hybrid (under development)** | Rasterized scene as the base; Vulkan compute shaders traverse a software acceleration structure to produce **ray traced shadows and ray traced AO**, composited onto the scene (AO sample count, radius, strength and shadow strength are adjustable) |
-| `2` | **Path Tracing** | Iterative Monte Carlo path tracing with temporal accumulation, G-buffers and real-time NRD denoising for physically correct global illumination, soft shadows and color bleeding |
-
-### Path tracing
-
-- **Integrator**: iterative path loop with Monte Carlo integration and progressive accumulation (`1–16` spp per frame, max depth `1–12`), with manual accumulation reset at any time.
-- **Direct light sampling (NEE)**: directional, point, spot and area lights; probabilistic light selection reduces variance, and shadow rays respect alpha cutout.
-- **Russian roulette**: configurable start hit depth; survival is decided from throughput with unbiased throughput compensation.
-- **Materials & textures**: texture-array sampling, UV mapping, alpha cutout, Lambert diffuse + Phong specular BSDF with adjustable specular scale.
-- **Two-level TLAS / BLAS**: TinyBVH per-instance BLAS + instance AABB TLAS. When models are added/removed or transforms/meshes change, the structure is rebuilt **asynchronously on the IO thread** after a 100 ms debounce; the main thread uploads the SSBOs and automatically restarts accumulation.
-- **Denoising**:
-  - Default **NVIDIA NRD** `REBLUR_DIFFUSE_SPECULAR`, driven by a 4-channel G-buffer (normal / roughness / material ID, viewZ, 2.5D motion vectors, albedo) with probabilistic lobe splitting and albedo demodulation; rigid-transform motion vectors keep history while objects move. REBLUR parameters (anti-firefly, max accumulated frames, prepass blur radii, etc.) are live-adjustable in the panel;
-  - **Guided à-trous** edge-preserving filter (guided by G-buffer normal / depth / albedo, adjustable passes and strength) as a fallback and comparison option;
-  - Denoising can be disabled, and the blend strength between denoised output and the raw 1 spp result is adjustable.
-- **Imaging & grading**: auto exposure (64×64 log-average luminance readback + temporal smoothing, target luminance and EV compensation) / manual exposure, ACES / Reinhard / Linear tone mapping, exact sRGB OETF output, plus saturation, contrast and specular scale look controls.
-- **RT debugging**: a dedicated primary-ray debug view showing per-pixel traversal heat and statistics for average nodes, box tests, triangle tests and hit rate.
-
-### Engine & editor
-
-- **Vulkan 1.3 dynamic rendering**: no `VkRenderPass` / `VkFramebuffer`; single graphics queue with unified compute and graphics pipeline management; Dear ImGui is composited in the present pass.
-- **Assets & loading**: Assimp models, `stb_image` textures, FreeType fonts; multithreaded async resource loading, async prefab preloading and incremental per-layer texture-array uploads.
-- **LOD system**: three mesh levels generated at load via vertex clustering (LOD0 original / LOD1 / LOD2), switched with hysteresis based on screen-space coverage.
-- **Editor**: main menu and scene selection, pause / settings panel, debug panel (F3), edit panel (E: Scene / Model / Prefab tabs, click to select), preset library (C: search, category filter, parameterized placement); per-scene editor state is persisted in each scene's `data/editor_state.json`, with a one-click Reset Scene action.
-- **Personalization**: resolution, fullscreen, vsync, HUD scale, Chinese / English language, three UI themes, key rebinding, mouse sensitivity and invert-Y; stored in `settings.json`.
-- **Runtime screenshots**: press `F2` (default, rebindable in key bindings) to save the final frame (including UI) as a PNG under `screenshots/` in the project root (created automatically), with an on-screen confirmation toast.
-
-## 🎮 Controls
-
-| Key | Action |
-| :---: | --- |
-| `W` `A` `S` `D` | Move forward / left / back / right |
-| `Space` / `Shift` | Ascend / descend |
-| Mouse | Look around |
-| Mouse Wheel | Zoom FOV |
-| Hold `Alt` | Show the cursor |
-| `F11` | Toggle fullscreen |
-| `ESC` | Open / close the pause & settings menu |
-| `F3` | Open / close the debug info panel |
-| `E` | Open / close the edit panel |
-| `C` | Open / close the preset library panel |
-| `F2` | Take a screenshot (PNG saved to `screenshots/`) |
-
-## 🚀 Quick Start
+## 🚀 Getting Started
 
 ### Running
 
@@ -168,6 +86,54 @@ python .tools/compile_shaders.py --check  :: validate only, write nothing
 
 > If you edit a `.slang` file without rerunning the script, the program will keep loading the old SPIR-V.
 
+## 🎮 Controls
+
+| Key | Action |
+| :---: | --- |
+| `W` `A` `S` `D` | Move forward / left / back / right |
+| `Space` / `Shift` | Ascend / descend |
+| Mouse | Look around |
+| Mouse Wheel | Zoom FOV |
+| Hold `Alt` | Show the cursor |
+| `F11` | Toggle fullscreen |
+| `ESC` | Open / close the pause & settings menu |
+| `F3` | Open / close the debug info panel |
+| `E` | Open / close the edit panel |
+| `C` | Open / close the preset library panel |
+| `F2` | Take a screenshot (PNG saved to `screenshots/`) |
+
+## ✨ Features
+
+### Three render pipelines (Settings > Video > Render Pipeline)
+
+| Mode | Name | Description |
+| :---: | --- | --- |
+| `0` | **Rasterization** | Classic forward Phong pipeline: directional / point / spot / ambient lights, attenuation, specular highlights and LOD switching |
+| `1` | **Ray Tracing Hybrid (under development)** | Rasterized scene as the base; Vulkan compute shaders traverse a software acceleration structure to produce **ray traced shadows and ray traced AO**, composited onto the scene (AO sample count, radius, strength and shadow strength are adjustable) |
+| `2` | **Path Tracing** | Iterative Monte Carlo path tracing with temporal accumulation, G-buffers and real-time NRD denoising for physically correct global illumination, soft shadows and color bleeding |
+
+### Path tracing
+
+- **Integrator**: iterative path loop with Monte Carlo integration and progressive accumulation (`1–16` spp per frame, max depth `1–12`), with manual accumulation reset at any time.
+- **Direct light sampling (NEE)**: directional, point, spot and area lights; probabilistic light selection reduces variance, and shadow rays respect alpha cutout.
+- **Russian roulette**: configurable start hit depth; survival is decided from throughput with unbiased throughput compensation.
+- **Materials & textures**: texture-array sampling, UV mapping, alpha cutout, Lambert diffuse + Phong specular BSDF with adjustable specular scale.
+- **Two-level TLAS / BLAS**: TinyBVH per-instance BLAS + instance AABB TLAS. When models are added/removed or transforms/meshes change, the structure is rebuilt **asynchronously on the IO thread** after a 100 ms debounce; the main thread uploads the SSBOs and automatically restarts accumulation.
+- **Denoising**:
+  - Default **NVIDIA NRD** `REBLUR_DIFFUSE_SPECULAR`, driven by a 4-channel G-buffer (normal / roughness / material ID, viewZ, 2.5D motion vectors, albedo) with probabilistic lobe splitting and albedo demodulation; rigid-transform motion vectors keep history while objects move. REBLUR parameters (anti-firefly, max accumulated frames, prepass blur radii, etc.) are live-adjustable in the panel;
+  - **Guided à-trous** edge-preserving filter (guided by G-buffer normal / depth / albedo, adjustable passes and strength) as a fallback and comparison option;
+  - Denoising can be disabled, and the blend strength between denoised output and the raw 1 spp result is adjustable.
+- **Imaging & grading**: auto exposure (64×64 log-average luminance readback + temporal smoothing, target luminance and EV compensation) / manual exposure, ACES / Reinhard / Linear tone mapping, exact sRGB OETF output, plus saturation, contrast and specular scale look controls.
+- **RT debugging**: a dedicated primary-ray debug view showing per-pixel traversal heat and statistics for average nodes, box tests, triangle tests and hit rate.
+
+### Engine & editor
+
+- **Vulkan 1.3 dynamic rendering**: no `VkRenderPass` / `VkFramebuffer`; single graphics queue with unified compute and graphics pipeline management; Dear ImGui is composited in the present pass.
+- **Assets & loading**: Assimp models, `stb_image` textures, FreeType fonts; multithreaded async resource loading, async prefab preloading and incremental per-layer texture-array uploads.
+- **LOD system**: three mesh levels generated at load via vertex clustering (LOD0 original / LOD1 / LOD2), switched with hysteresis based on screen-space coverage.
+- **Editor**: main menu and scene selection, pause / settings panel, debug panel (F3), edit panel (E: Scene / Model / Prefab tabs, click to select), preset library (C: search, category filter, parameterized placement); per-scene editor state is persisted in each scene's `data/editor_state.json`, with a one-click Reset Scene action.
+- **Personalization**: resolution, fullscreen, vsync, HUD scale, Chinese / English language, three UI themes, key rebinding, mouse sensitivity and invert-Y; stored in `settings.json`.
+
 ## 🧱 Tech Stack
 
 | Area | Solution |
@@ -194,34 +160,6 @@ python .tools/compile_shaders.py --check  :: validate only, write nothing
 - [ ] Skeletal animation system
 - [ ] Physics engine
 - [ ] Instanced rendering, occlusion culling and further performance optimizations
-
-## 📜 Changelog
-
-* **1.2.0 (2026.12.21)**
-    - Migrated renderer to **Vulkan 1.3** (compute + dynamic rendering); removed OpenGL / OptiX / CUDA backends and dependencies.
-    - Migrated shaders from GLSL to **Slang**; `.slang` sources are precompiled to SPIR-V with reflection tables via `.tools/compile_shaders.py`.
-    - Added **path tracing pipeline** (Rasterization / Ray Tracing Hybrid / Path Tracing): Monte Carlo NEE, Russian roulette, texture-array sampling, alpha cutout; async two-level TLAS/BLAS rebuild with 100 ms debounce; NRD denoising with G-buffer/motion vectors plus à-trous/off fallbacks; auto exposure, ACES/Reinhard/Linear tone mapping, sRGB, exposure and look controls; hybrid mode adds RT shadows/AO, with debug primary-ray stats.
-    - Added **Cornell-Box** scene.
-    - Added async prefab preloading, frame-boundary deferred deletion, incremental texture-array uploads, and per-frame prewarm steps to reduce scene-switch hitches.
-    - Added **F2 runtime screenshots** (rebindable), saving the final frame (including UI) as PNG under `screenshots/` with a confirmation toast.
-
-* **1.1.1 (2026.12.19)**
-    - Implemented the preset library from scratch: preset cards with search and category filtering, plus a parameter editor for placing presets into the scene.
-    - Built out the edit panel with scene management, model list, and prefab list tabs.
-    - Added scene state saving and loading: model and prefab placements persist across restarts via editor_state.json stored in each scene's `data/` directory.
-    - Added a Reset Scene action that restores the scene to its initial state.
-    - Added click-to-select in the edit viewport: clicking a model or prefab jumps directly to its detail page.
-
-* **1.1.0 (2026.12.18)**
-    - Rename the project name 'CubeDemo' to 'Cubewright'.
-    - Added Language switching (Chinese and English only), Key rebinding, Theme style switching, and HUD size/resolution adjustment.
-    - Added a preset library, edit mode, and main menu panel with some functionality implemented, and applied responsive design to all these UIs.
-    - Added asynchronous, multithreaded parallel resource loading.
-    - Added a scene management system.
-    - Added an LOD system (the mesh algorithm uses QEM edge collapse).
-
-* **1.0.0 (2025.03.17)**
-    - Spent a whole early morning finishing v1.0. Hotfixed a batch of missing dependency library issues.
 
 ## 📄 License
 
