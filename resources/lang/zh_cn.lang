@@ -35,7 +35,7 @@ pause.back_to_menu=返回到主菜单
 pause.apply=应用设置
 pause.reset=恢复默认
 pause.back_to_scene=回到场景
-pause.copyright=Cubewright Engine By 男娘沫兮花落喵(FemboyYora)
+pause.copyright=Cubewright By 男娘沫兮花落喵(FemboyYora)
 pause.subtitle=Cubewright已暂停.
 pause.settings=设置
 
@@ -122,8 +122,8 @@ settings.generic.theme_1=浅色
 settings.generic.theme_2=浅色(Skyhelp风格)
 
 # ===== 设置 - 关于 =====
-settings.about.version=Cubewright Engine v{0}
-settings.about.subtitle=3D游戏引擎
+settings.about.version=Cubewright v{0}
+settings.about.subtitle=方寸造物
 settings.about.team=关于开发团队
 settings.about.no_team=↓  很显然并没有团队...全由他一个人完成!  ↓
 settings.about.author=作者: 男娘沫兮花落喵
@@ -132,7 +132,7 @@ settings.about.f1=风格化、小清新治愈风格
 settings.about.f2=多线程资源加载
 settings.about.f3=跨平台支持(Windows, Linux, macOS)
 settings.about.about_author=关于作者
-settings.about.desc=Cubewright Engine及其所有相关内容全部由作者 男娘沫兮花落喵(FemboyYora) 一人独立开发，本软件遵循着MIT协议。
+settings.about.desc=Cubewright及其所有相关内容全部由作者 男娘沫兮花落喵(FemboyYora) 一人独立开发，本软件遵循着MIT协议。
 settings.about.bilibili=B站频道:
 settings.about.github=GitHub:
 settings.about.qq=QQ:

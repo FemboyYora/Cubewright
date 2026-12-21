@@ -35,7 +35,7 @@ pause.back_to_menu=Back to Main Menu
 pause.apply=Apply Settings
 pause.reset=Restore Defaults
 pause.back_to_scene=Back to Scene
-pause.copyright=Cubewright Engine By FemboyYora
+pause.copyright=Cubewright By FemboyYora
 pause.subtitle=Cubewright paused.
 pause.settings=Settings
 
@@ -122,8 +122,8 @@ settings.generic.theme_1=Light
 settings.generic.theme_2=Light (Skyhelp Style)
 
 # ===== Settings - About =====
-settings.about.version=Cubewright Engine v{0}
-settings.about.subtitle=3D Game Engine
+settings.about.version=Cubewright v{0}
+settings.about.subtitle=
 settings.about.team=About the Team
 settings.about.no_team=↓  There is no team... one person did it all!  ↓
 settings.about.author=Author: FemboyYora
@@ -132,7 +132,7 @@ settings.about.f1=Stylized, fresh healing art style
 settings.about.f2=Multithreaded resource loading
 settings.about.f3=Cross-platform (Windows, Linux, macOS)
 settings.about.about_author=About the Author
-settings.about.desc=Cubewright Engine and all related content were independently developed by FemboyYora. This software follows the MIT license.
+settings.about.desc=Cubewright and all related content were independently developed by FemboyYora. This software follows the MIT license.
 settings.about.bilibili=Bilibili:
 settings.about.github=GitHub:
 settings.about.qq=QQ:
