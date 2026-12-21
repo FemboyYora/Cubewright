@@ -4,7 +4,7 @@
 
 # Cubewright
 
-**A 3D game (or 3D rendering engine) built from scratch with Vulkan 1.3 and Slang**
+**A 3D game (or 3D rendering engine) built with Vulkan 1.3 and Slang**
 
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.3-A41E22?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#)
@@ -18,7 +18,7 @@ Author: **FemboyYora** · Repository: [github.com/FemboyYora/Cubewright](https:/
 
 </div>
 
-> Cubewright is a learning-oriented, continuously evolving 3D game (or 3D rendering engine) project. It has gone through a complete rewrite from OpenGL to **Vulkan 1.3** and from GLSL to **Slang**, and now ships three render pipelines — **Rasterization**, **Ray Tracing Hybrid** and **Path Tracing**: a software TLAS/BLAS built on the CPU, compute-shader traversal, Next Event Estimation, Russian roulette, NVIDIA NRD denoising, auto exposure and tone mapping — all running in real time inside a window with an editor UI.
+> Cubewright is a exploring computer graphics and engine development, continuously evolving 3D game (or 3D rendering engine) project. It has gone through a complete rewrite from OpenGL to **Vulkan 1.3** and from GLSL to **Slang**, and now ships three render pipelines — **Rasterization**, **Ray Tracing Hybrid** and **Path Tracing**: a software TLAS/BLAS built on the CPU, compute-shader traversal, Next Event Estimation, Russian roulette, NVIDIA NRD denoising, auto exposure and tone mapping — all running in real time inside a window with an editor UI.
 
 ## 📸 Gallery
 

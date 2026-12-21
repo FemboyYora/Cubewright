@@ -4,7 +4,7 @@
 
 # Cubewright · 方寸造物
 
-**一个用Vulkan1.3与Slang从零写起的3D游戏（或3D渲染引擎）练手项目**
+**一个用Vulkan 1.3与Slang从零写起的3D游戏（或3D渲染引擎）项目**
 
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.3-A41E22?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#)
@@ -18,7 +18,7 @@
 
 </div>
 
-> Cubewright是一个以学习为目的、持续迭代的3D游戏（或者3D渲染引擎）项目。它经历了从OpenGL到**Vulkan1.3**、从GLSL到**Slang**的整体重构，现在同时提供**光栅化**、**光线追踪混合**与**路径追踪**三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
+> Cubewright是一个以探索计算机图形学和引擎开发为目的、持续迭代的3D游戏（或者3D渲染引擎）项目。它经历了从OpenGL到**Vulkan 1.3**、从GLSL到**Slang**的整体重构，现在同时提供**光栅化**、**光线追踪混合**与**路径追踪**三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
 
 ## 📸画面预览
 
@@ -47,7 +47,7 @@ Cubewright/
 
 ### 从源码构建
 
-**环境要求**：Windows+MinGW-w64（支持C++23）+CMake（≥3.15，使用`MinGW Makefiles`生成器）+支持Vulkan1.3的显卡驱动。
+**环境要求**：Windows+MinGW-w64（支持C++23）+CMake（≥3.15，使用`MinGW Makefiles`生成器）+支持Vulkan 1.3的显卡驱动。
 
 第三方依赖通过两个环境变量提供：
 
@@ -117,7 +117,7 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 
 ### 引擎与编辑器
 
-- **Vulkan1.3动态渲染**：无`VkRenderPass`/`VkFramebuffer`，单图形队列、计算着色器与图形管线统一管理，呈现通道统一叠加DearImGui。
+- **Vulkan 1.3动态渲染**：无`VkRenderPass`/`VkFramebuffer`，单图形队列、计算着色器与图形管线统一管理，呈现通道统一叠加DearImGui。
 - **资源与加载**：Assimp模型加载、`stb_image`纹理加载、FreeType字体渲染；多线程异步资源加载、异步预制体预加载与按层增量上传的纹理数组。
 - **LOD系统**：加载时按顶点聚类自动生成三级网格（LOD0原始/LOD1/LOD2），按屏幕空间覆盖率滞回切换。
 - **编辑器**：主菜单与场景选择、暂停/设置面板、调试面板（F3）、编辑面板（E：场景/模型/预制体标签页，点击选取）、预设库（C：搜索、分类、参数化放置）；场景编辑状态通过各场景`data/editor_state.json`持久化，并支持一键重置场景。
@@ -127,7 +127,7 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 
 | 领域 | 采用方案 |
 | --- | --- |
-| 图形API | **Vulkan1.3**（动态渲染+计算着色器，无RenderPass/Framebuffer） |
+| 图形API | **Vulkan 1.3**（动态渲染+计算着色器，无RenderPass/Framebuffer） |
 | 着色器 | **Slang**（`resources/shaders/**/*.slang`→SPIR-V，带反射表供UBO自动绑定） |
 | 加速结构 | **TinyBVH**（CPU构建每实例BLAS与实例TLAS，SSBO上传GPU遍历） |
 | 降噪 | **NVIDIA NRD**（`REBLUR_DIFFUSE_SPECULAR`）+引导图À-Trous滤波 |
@@ -140,7 +140,7 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 ## 🗺️路线图
 
 - [x] LOD系统（顶点聚类多级网格+屏幕覆盖率滞回切换）
-- [x] 整体迁移至Vulkan1.3与Slang着色器管线
+- [x] 整体迁移至Vulkan 1.3与Slang着色器管线
 - [x] 路径追踪：NEE、俄罗斯轮盘赌、TLAS/BLAS动态重建
 - [x] 降噪：NVIDIA NRD（REBLUR）与引导图À-Trous回退
 - [x] 自动曝光、色调映射与外观调色
