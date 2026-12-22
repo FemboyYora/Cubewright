@@ -1,4 +1,5 @@
 // src/ui/presetlib/presetlist_area.cpp
+// 预设库左侧列表区：按搜索关键字与分类过滤并展示可放置的预制体卡片。
 #include "pch.h"
 #include "ui/presetlib/presetlist_area.h"
 #include "ui/presetlib/paralist_area.h"

@@ -12,7 +12,6 @@
     #include <memory>
     #include <functional>
     #include <tuple>
-    #include <future>
     #include <mutex>
     #include <thread>
     #include <unordered_map>
@@ -22,12 +21,19 @@
     #include <deque>
     #include <queue>
     #include <unordered_set>
-    #include <windows.h>
     #include <algorithm>
+    #include <chrono>
+    #include <cmath>
+    #include <iostream>
     #include "kits/strings.h"
     #include "kits/streams.h"
     #include "kits/file_system.h"
     #include "kits/times.h"
+
+/* ---------平台相关头文件---------*/
+    #ifdef _WIN32
+        #include <windows.h>
+    #endif
 
 /* ---------第三方库---------*/
     #include "kits/assimp.h"
@@ -45,11 +51,10 @@
     #include "core/inputs.h"
     #include "core/time.h"
     // 线程模块
-    #include "threads/diagnostic.h"
+    #include "core/task_queue.h"
     // UI响应式缩放
     #include "ui/uiscale.h"
     // 图形模块
-    #include "graphics/renderer.h"
     #include "resources/mesh.h"
     #include "graphics/shader.h"
     // 工具模块

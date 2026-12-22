@@ -1,4 +1,5 @@
 // src/loaders/texture.cpp
+// 纹理加载：异步解码贴图、缓存查询与去重，并在主线程创建/更新 GPU 纹理资源。
 #include "pch.h"
 #include "resources/place_holder.h"
 #include "resources/texture.h"
@@ -46,13 +47,9 @@ void TL::LoadAsync(const string& path, const string& type, TexLoadCallback cb) {
         return;
     }
 
-    auto& diag = Diagnostic::Get();
     if(DEBUG_INFO_LV > 1) std::cout << "[TEXTURE] 提交异步加载 路径:" << path << " 提交线程:" << std::this_thread::get_id() << std::endl;
 
     s_ActiveLoads.fetch_add(1);
-
-    // 记录加载状态,标记为进行中
-    diag.stats.texturesLoaded--;
 
     auto decode = [=]() mutable {
         try {
@@ -241,7 +238,6 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
 #pragma GCC optimize("O2")
 #endif
 TexturePtr TL::CreateFromData(ImagePtr data, const string& path, const string& type) {
-    auto& diag = Diagnostic::Get();
     // 确保在主线程创建
     if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] Vulkan 纹理资源必须在主线程创建!");
     // 参数验证

@@ -1,0 +1,247 @@
+// src/graphics/ray_tracing/geometry_updater.cpp
+// 场景光追几何同步：通过场景签名检测模型/变换/材质变化，在 IO 线程防抖重建几何快照与 TLAS/BLAS，并由主线程上传 GPU 缓冲。
+#include "pch.h"
+#include "graphics/ray_tracing/geometry_updater.h"
+#include "resources/model.h"
+#include "resources/model_registry.h"
+#include "resources/material.h"
+#include "resources/texture.h"
+#include "loaders/resource.h"
+#include "graphics/ray_tracing/path_tracer.h"
+
+#include <iomanip>
+
+namespace Cubewright {
+extern bool RT_INTERACTIVE_EDIT;
+extern unsigned int DEBUG_INFO_LV;
+}
+
+namespace Cubewright::RT {
+
+// 后台重建任务：IO线程写CPU结果，主线程轮询done后接管并上传
+struct GeometryRebuildJob {
+    GeometrySnapshot geometry;
+    SceneTLAS tlas;
+    std::atomic<bool> done{false};
+    bool ok = false;
+    bool cancelled = false;
+    uint64_t signature = 0;
+    double geometryMs = 0.0;
+    double tlasMs = 0.0;
+    std::chrono::steady_clock::time_point started{};
+};
+
+namespace {
+using RL = Loaders::Resource;
+using Clock = std::chrono::steady_clock;
+
+// 连续变换防抖：拖动模型时等签名稳定100ms后再投递IO重建，避免每帧重复构建
+constexpr auto kDynamicDebounce = std::chrono::milliseconds(100);
+
+uint64_t HashBytes(uint64_t hash, const void* data, size_t bytes) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < bytes; ++i) {
+        hash ^= static_cast<uint64_t>(p[i]);
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+// 场景签名：模型列表（指针/顺序）+各模型矩阵+网格数据地址/规模+材质/纹理版本；任一变化即需重建快照
+uint64_t ComputeSceneSignature() {
+    uint64_t hash = 1469598103934665603ull;
+    const size_t count = ModelRegistry::All().size();
+    hash = HashBytes(hash, &count, sizeof(count));
+    for (::Cubewright::Model* model : ModelRegistry::All()) {
+        const uintptr_t ptr = reinterpret_cast<uintptr_t>(model);
+        hash = HashBytes(hash, &ptr, sizeof(ptr));
+        if (!model) continue;
+        const mat4& m = model->GetModelMatrix();
+        hash = HashBytes(hash, &m, sizeof(m));
+        const auto& meshes = model->GetMeshes();
+        const size_t meshCount = meshes.size();
+        hash = HashBytes(hash, &meshCount, sizeof(meshCount));
+        for (const Mesh& mesh : meshes) {
+            const size_t vertexCount = mesh.Vertices.size();
+            const size_t indexCount = mesh.GetIndices().size();
+            hash = HashBytes(hash, &vertexCount, sizeof(vertexCount));
+            hash = HashBytes(hash, &indexCount, sizeof(indexCount));
+            const void* vertexData = static_cast<const void*>(mesh.Vertices.data());
+            const void* indexData = static_cast<const void*>(mesh.GetIndices().data());
+            hash = HashBytes(hash, &vertexData, sizeof(vertexData));
+            hash = HashBytes(hash, &indexData, sizeof(indexData));
+            // 材质字段与纹理内容（预制体基础颜色/自发光等编辑）变化也需重建光追快照，
+            // 否则路径追踪读取的RTMaterial副本与纹理数组仍是旧值。
+            if (const MaterialPtr& mat = mesh.GetMaterial()) {
+                hash = HashBytes(hash, &mat->diffuse, sizeof(mat->diffuse));
+                hash = HashBytes(hash, &mat->specular, sizeof(mat->specular));
+                hash = HashBytes(hash, &mat->emission, sizeof(mat->emission));
+                hash = HashBytes(hash, &mat->shininess, sizeof(mat->shininess));
+                hash = HashBytes(hash, &mat->opacity, sizeof(mat->opacity));
+            }
+            for (const TexturePtr& tex : mesh.m_textures) {
+                const uint64_t texId = tex ? static_cast<uint64_t>(tex->ID.load()) : 0;
+                const uint64_t texVer = tex ? static_cast<uint64_t>(tex->ContentVersion.load()) : 0;
+                hash = HashBytes(hash, &texId, sizeof(texId));
+                hash = HashBytes(hash, &texVer, sizeof(texVer));
+            }
+        }
+    }
+    return hash;
+}
+} // namespace
+
+GeometryUpdater::~GeometryUpdater() {
+    WaitPending();
+}
+
+// 阻塞入口：整理场景几何，构建TLAS/BLAS并上传GPU缓冲（全部在主线程）
+void GeometryUpdater::BuildBlocking() {
+    m_buffer.Release();
+    m_geometry.Build(ModelRegistry::All());
+    m_tlas.Build(m_geometry);
+    Upload();
+}
+
+// 接管IO线程完成的CPU结果（主线程调用，纯数据移交，不触碰GPU）
+void GeometryUpdater::Install(GeometrySnapshot&& geometry, SceneTLAS&& tlas) {
+    m_geometry = std::move(geometry);
+    m_tlas = std::move(tlas);
+}
+
+// 把TLAS/BLAS上传到SSBO（主线程调用，GPU上下文必须可用），并记录当前场景签名
+bool GeometryUpdater::Upload() {
+    // 整场景加载：清空上一快照追踪，使加载后的首快照必为“非刚性切换”（路径追踪全屏重置历史）
+    m_buffer.ClearSnapshotTracking();
+    m_buffer.Upload(m_tlas);
+    // 新场景几何/材质就绪：通知路径追踪器清空HDR累积重新采样
+    if (m_buffer.IsValid()) PathTracer::RequestReset();
+    const auto now = Clock::now();
+    const uint64_t sig = ComputeSceneSignature();
+    m_sceneSignature = sig;
+    m_observedSignature = sig;
+    m_observedChangeTime = now;
+    m_hasSignature = true;
+    return m_buffer.IsValid();
+}
+
+bool GeometryUpdater::HasInFlight() const {
+    return m_job && !m_job->done.load(std::memory_order_acquire);
+}
+
+bool GeometryUpdater::TickForLoad() {
+    if (!m_hasSignature) return true;
+    Update(true);
+    // 完成一次安装后若无在途任务且签名一致，则当前GPU快照已与场景同步
+    return !m_job && m_observedSignature == m_sceneSignature;
+}
+
+// 每帧主线程调用：完成在途动态重建任务，或在签名变化稳定后发起新任务
+void GeometryUpdater::Update(bool immediate) {
+    if (!m_hasSignature) return; // 首次场景加载尚未完成（由加载状态机安装并上传快照）
+    const auto now = Clock::now();
+    const uint64_t sig = ComputeSceneSignature();
+
+    // 记录最近一次变化时间（用于防抖）
+    if (sig != m_observedSignature) {
+        m_observedSignature = sig;
+        m_observedChangeTime = now;
+    }
+
+    // ----------1.完成在途任务：安装新快照、上传SSBO、重置累积----------
+    if (m_job && m_job->done.load(std::memory_order_acquire)) {
+        auto job = m_job;
+        m_job.reset();
+        if (job->ok && !job->cancelled) {
+            const auto uploadStart = Clock::now();
+            m_geometry = std::move(job->geometry);
+            m_tlas = std::move(job->tlas);
+            // 不在此处显式RequestReset：PathTracer通过TLAS代际变化自行判定——
+            // 仅实例刚体变换（拖动/旋转/缩放）时保留NRD历史并用实例级运动向量重投影；
+            // 实例增删/几何拓扑变化时才全屏重置累积与历史。
+            m_buffer.Upload(m_tlas);
+            const double uploadMs = std::chrono::duration<double, std::milli>(
+                Clock::now() - uploadStart).count();
+            // 快照对应的是任务捕获时的签名；若期间又有变化，下一帧会继续触发重建
+            m_sceneSignature = job->signature;
+            ++m_dynamicUpdateCount;
+            if (DEBUG_INFO_LV > 0) {
+                const double latencyMs = std::chrono::duration<double, std::milli>(
+                    uploadStart - job->started).count();
+                const TLASStats& st = m_tlas.GetStats();
+                std::cout << "[RT] 场景几何更新 #" << m_dynamicUpdateCount
+                          << ": 实例 " << st.instanceCount
+                          << ", TLAS 节点 " << st.tlasNodeCount
+                          << " (深度 " << st.tlasDepth << ")"
+                          << ", BLAS 节点 " << st.blasNodeCount
+                          << ", 三角形 " << st.blasTriangleCount
+                          << "; IO 构建 " << std::fixed << std::setprecision(1)
+                          << (job->geometryMs + job->tlasMs) << " ms (快照 " << job->geometryMs
+                          << " + TLAS/BLAS " << job->tlasMs << "), 上传 " << uploadMs
+                          << " ms, IO 起算耗时 " << latencyMs << " ms" << std::endl;
+            }
+        } else if (!job->cancelled && DEBUG_INFO_LV > 0) {
+            std::cerr << "[RT] 场景几何重建失败或结果无效，保留旧快照" << std::endl;
+        }
+    }
+
+    // ----------2.变化稳定后发起新的IO重建（无在途任务时才投递）----------
+    if (!m_job && m_observedSignature != m_sceneSignature) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - m_observedChangeTime);
+        // 编辑面板拖动几何预制体时跳过防抖：让场景几何每帧跟手重建。
+        // 普通场景变化仍用100ms防抖，避免连续变换反复重建。
+        if (!immediate && !RT_INTERACTIVE_EDIT && elapsed < kDynamicDebounce) return;
+
+        auto job = std::make_shared<GeometryRebuildJob>();
+        job->signature = m_observedSignature;
+        job->started = Clock::now();
+        std::vector<::Cubewright::Model*> models = ModelRegistry::All();
+        m_job = job;
+
+        if (DEBUG_INFO_LV > 1) {
+            std::cout << "[RT] 场景签名变化：投递 IO 重建任务（模型 " << models.size()
+                      << "）" << std::endl;
+        }
+        RL::EnqueueIOJob([job, models = std::move(models)]() {
+            try {
+                const auto t0 = Clock::now();
+                job->geometry.Build(models);
+                job->geometryMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+                const auto t1 = Clock::now();
+                job->tlas.Build(job->geometry);
+                job->tlasMs = std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
+                job->ok = job->tlas.IsReady();
+            } catch (const std::exception& e) {
+                if (DEBUG_INFO_LV > 0)
+                    std::cerr << "[RT] 场景几何后台重建异常: " << e.what() << std::endl;
+                job->ok = false;
+            } catch (...) {
+                job->ok = false;
+            }
+            job->done.store(true, std::memory_order_release);
+        });
+    }
+}
+
+// 删除模型/切换场景/退出前等待在途任务结束并丢弃结果（防止IO线程读取已释放的模型）
+void GeometryUpdater::WaitPending() {
+    if (!m_job) return;
+    while (!m_job->done.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    m_job.reset();
+}
+
+void GeometryUpdater::Reset() {
+    WaitPending();
+    m_buffer.Release();
+    m_tlas.Clear();
+    m_geometry.Clear();
+    m_hasSignature = false;
+    m_sceneSignature = 0;
+    m_observedSignature = 0;
+    m_dynamicUpdateCount = 0;
+}
+
+} // namespace Cubewright::RT

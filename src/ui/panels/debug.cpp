@@ -1,9 +1,9 @@
 // src/ui/panels/debug.cpp
+// 调试面板：实时显示 FPS、GPU/CPU 信息、相机位置与内存占用。
 #include "pch.h"
 #include "graphics/vk.h"
 #include "ui/panels/debug.h"
 #include "core/monitor.h"
-#include "graphics/renderer.h"
 
 using MONITOR = Cubewright::System::MONITOR;
 

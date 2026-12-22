@@ -3,7 +3,7 @@
 程序语言：C/C++ (标准库版本: C++23)
 使用的图形 API：Vulkan 1.3（计算着色器+动态渲染）
 开发依赖库：Vulkan, GLFW, GLM, JSON, DearImGui, Assimp, STB_image, TinyBVH, NRD, Slang
-简介：一个3D图形渲染的游戏引擎项目，使用 Vulkan 与 Slang 着色器探索游戏开发和计算机图形学的知识。
+简介：Cubewright是一个以探索计算机图形学和引擎开发为目的、持续迭代的3D游戏（或者3D渲染引擎）项目。它经历了从OpenGL到Vulkan 1.3、从GLSL到Slang的整体重构，现在同时提供光栅化、光线追踪混合与路径追踪三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
 基础操作说明：WASD移动, Space/Shift上升/下降, 鼠标滚轮调整FOV, 按住ALT呼出鼠标, F11切换全屏模式
 面板说明：F3调试面板，E编辑模式面板，C预设库面板，ESC暂停菜单与设置面板
 
@@ -44,10 +44,10 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   ├── camera
 │   │   ├── inputs
 │   │   ├── monitor
+│   │   ├── task_queue
 │   │   ├── time
 │   │   └── window
 │   ├── loaders/ (加载器模块)
-│   │   ├── async_tex
 │   │   ├── font
 │   │   ├── image
 │   │   ├── material
@@ -58,6 +58,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   └── texture
 │   ├── resources/ (资源模块)
 │   │   ├── model
+│   │   ├── model_registry
 │   │   ├── place_holder
 │   │   ├── texture
 │   │   ├── material
@@ -65,18 +66,36 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   ├── graphics/ (图形模块)
 │   │   ├── bound_sphere
 │   │   ├── lod
-│   │   ├── ray_tracing
-│   │   ├── renderer
-│   │   └── shader
-│   ├── threads/ (线程模块)
-│   │   ├── diagnostic
-│   │   └── task_queue
+│   │   ├── shader
+│   │   ├── hybrid_renderer
+│   │   ├── vulkan/ (Vulkan 后端)
+│   │   │   ├── buffer
+│   │   │   ├── commands
+│   │   │   ├── context
+│   │   │   ├── descriptor
+│   │   │   ├── memory
+│   │   │   ├── pipeline
+│   │   │   ├── raster
+│   │   │   ├── swapchain
+│   │   │   └── texture
+│   │   └── ray_tracing/ (光追模块)
+│   │       ├── bvh
+│   │       ├── bvh_buffer
+│   │       ├── frame
+│   │       ├── gbuffer
+│   │       ├── geometry_snapshot
+│   │       ├── geometry_updater
+│   │       ├── lights
+│   │       ├── nrd
+│   │       ├── path_tracer
+│   │       └── render
 │   ├── utils/ (工具模块)
 │   │   ├── json_config
 │   │   ├── string_conv
 │   │   └── UTF8_to_unicode
 │   ├── prefabs/ (预制体模块)
 │   │   ├── lights
+│   │   ├── light_loader
 │   │   └── volum_beam
 │   ├── ui/ (UI模块)
 │   │   ├── panels/
@@ -101,6 +120,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   │   ├── panel
 │   │   │   ├── paralist_area
 │   │   │   └── presetlist_area
+│   │   ├── ui_system
 │   │   ├── edit/ (编辑模式)
 │   │   │   ├── model_table
 │   │   │   ├── panel
@@ -108,21 +128,14 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   │   └── scene
 │   │   └── screens/
 │   │       └── loading
-│   ├── main/ (主程序阶段模块)
-│   │   ├── cleanup
-│   │   ├── init
-│   │   ├── loop
 │   ├── scenes/ (场景模块)
-│   │   ├── dynamic_scene
-│   │   └── scene_info
-│   └── managers/ (管理器模块)
-│       ├── uiMng
-│       ├── light_utils
-│       ├── json_mapper
-│       ├── lightMng
-│       ├── modelMng
-│       ├── model_getter
-│       └── sceneMng
+│   │   ├── scene
+│   │   ├── scene_info
+│   │   └── scene_library
+│   └── main/ (主程序阶段模块)
+│       ├── cleanup
+│       ├── init
+│       └── loop
 │
 ├── include/ (头文件. 格式为.h后缀)
 │   ├── 与src保持镜像结构. 与之不同的是可能会多出一些头文件专属文件(见下面).

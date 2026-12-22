@@ -1,6 +1,5 @@
 // include/main/cleanup.h
 #pragma once
-#include "main/rendering.h"
 
 namespace Cubewright {
     class Camera;

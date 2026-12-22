@@ -1,6 +1,7 @@
 // src/core/camera.cpp
+// 相机实现：视角/投影矩阵、鼠标视角与缩放控制、视锥体计算及全局相机实例保存。
 #include "pch.h"
-#include "graphics/rt_frame.h"
+#include "graphics/ray_tracing/frame.h"
 
 namespace Cubewright {
 using namespace glm;

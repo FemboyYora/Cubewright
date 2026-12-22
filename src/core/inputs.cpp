@@ -1,6 +1,6 @@
 // src/core/inputs.cpp
+// 键鼠输入处理：按键绑定映射、面板切换快捷键、相机移动/视角控制与光标模式切换。
 #include "pch.h"
-#include "core/settings.h"
 
 namespace Cubewright {
 

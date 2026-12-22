@@ -1,10 +1,9 @@
 // src/graphics/lod.cpp
+// 网格 LOD 生成：基于二次误差度量（QEM）的边折叠简化，为模型生成多级索引网格并统计各级三角形数。
 #include "pch.h"
 #include "graphics/lod.h"
 
-#include <cmath>
 #include <limits>
-#include <tuple>
 
 namespace Cubewright {
 namespace {

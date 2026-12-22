@@ -1,4 +1,5 @@
-// src/progress/progress_tracker.cpp
+// src/loaders/progress_tracker.cpp
+// 加载进度跟踪：按资源权重汇总模型/贴图/字体等加载进度，并同步给加载界面。
 #include "pch.h"
 #include "loaders/progress_tracker.h"
 #include "ui/screens/loading.h"

@@ -1,18 +1,15 @@
 // src/prefabs/preset_registry.cpp
+// 预设库与放置实例管理：扫描预设元数据、创建/编辑/删除场景中的预制体实例，以及场景状态（预设与相机）的 JSON 存取。
 #include "pch.h"
 #include "prefabs/preset_registry.h"
 #include "prefabs/prefab_factory.h"
-#include "managers/scene.h"
-#include "managers/model_getter.h"
-#include "scenes/dynamic_scene.h"
-#include "resources/mesh.h"
+#include "scenes/scene_library.h"
+#include "resources/model.h"
+#include "resources/model_registry.h"
 #include "resources/material.h"
-#include "resources/lang.h"
 #include "loaders/model_initer.h"
 
 namespace Cubewright {
-    extern Managers::SceneMng* SCENE_MNG;
-    extern std::vector<Model*> MODEL_POINTERS;
     extern unsigned int DEBUG_INFO_LV;
 }
 
@@ -203,9 +200,8 @@ static bool RegisterPlacedInstance(const PresetEntry& entry, const PresetParams&
 
 bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera,
                  ::Cubewright::Model* preloadedModel, bool asyncCustomModel) {
-    auto* scene = SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr;
-    auto* dyn = dynamic_cast<Scenes::DynamicScene*>(scene);
-    if (!dyn) {
+    auto* scene = Scenes::Library().Current();
+    if (!scene) {
         std::cerr << "[Preset] 当前没有可编辑的场景" << std::endl;
         return false;
     }
@@ -222,7 +218,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             const vec3 emission = vec3(p.emission) * p.emissionStrength;
             TexturePtr tex = nullptr;
             // 继承场景中第一个模型的着色器，使预制体光照与场景一致
-            ::Cubewright::Model* shaderSource = MODEL_POINTERS.empty() ? nullptr : MODEL_POINTERS[0];
+            ::Cubewright::Model* shaderSource = ModelRegistry::All().empty() ? nullptr : ModelRegistry::All()[0];
             auto* model = SpawnPrimitive(entry.primitive, pos, p.rotation, p.scale,
                                          vec3(p.baseColor), p.baseColor.a, emission, &tex,
                                          shaderSource);
@@ -250,7 +246,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->atmosphereThickness = 0.5f;
             light->skyColor = vec3(0.4f, 0.6f, 0.8f);
             light->Init();
-            dyn->AddDirLight(light);
+            scene->AddDirLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -270,7 +266,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->cutOff = 15.0f;
             light->outerCutOff = 25.0f;
             light->Init();
-            dyn->AddSpotLight(light);
+            scene->AddSpotLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -288,7 +284,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->linear = 0.09f;
             light->quadratic = 0.032f;
             light->Init();
-            dyn->AddPointLight(light);
+            scene->AddPointLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -303,7 +299,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->color = vec3(p.baseColor);
             light->intensity = intenScale;
             light->Init();
-            dyn->AddAreaLight(light);
+            scene->AddAreaLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -325,9 +321,9 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             cfg.rotation = glm::degrees(p.rotation);
             cfg.scale = p.scale;
             // 继承场景着色器
-            if (!MODEL_POINTERS.empty() && MODEL_POINTERS[0]) {
-                cfg.vsh_path = MODEL_POINTERS[0]->GetVshPath();
-                cfg.fsh_path = MODEL_POINTERS[0]->GetFshPath();
+            if (!ModelRegistry::All().empty() && ModelRegistry::All()[0]) {
+                cfg.vsh_path = ModelRegistry::All()[0]->GetVshPath();
+                cfg.fsh_path = ModelRegistry::All()[0]->GetFshPath();
             }
             if (asyncCustomModel) {
                 // 运行期点击放置：投递异步加载任务立即返回，加载完成后在主线程回调里登记实例，
@@ -353,10 +349,10 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
                     });
                 return true;
             }
-            const size_t before = MODEL_POINTERS.size();
+            const size_t before = ModelRegistry::All().size();
             Loaders::ModelIniter::LoadPrefabModel(entry.modelPath, cfg);
-            if (MODEL_POINTERS.size() <= before) return false;
-            auto* model = MODEL_POINTERS.back();
+            if (ModelRegistry::All().size() <= before) return false;
+            auto* model = ModelRegistry::All().back();
             s_LastPlaced = PlacedHandle{entry.type, model, nullptr, basePos};
             break;
         }
@@ -447,9 +443,8 @@ bool DeleteInstance(size_t index) {
     if (inst.handle.type == PresetType::Primitive || inst.handle.type == PresetType::CustomModel) {
         if (inst.handle.object) static_cast<::Cubewright::Model*>(inst.handle.object)->Delete();
     } else {
-        auto* dyn = dynamic_cast<Scenes::DynamicScene*>(
-            SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
-        if (dyn && inst.handle.object) dyn->RemoveLight(inst.handle.object);
+        auto* scene = Scenes::Library().Current();
+        if (scene && inst.handle.object) scene->RemoveLight(inst.handle.object);
     }
     if (index == 0 || s_LastPlaced.object == inst.handle.object) s_LastPlaced = PlacedHandle{};
     s_Instances.erase(s_Instances.begin() + index);
@@ -540,7 +535,7 @@ bool SaveSceneState(const string& sceneDir) {
     if (sceneDir.empty()) return false;
     json out;
     out["models"] = json::array();
-    for (auto* m : MODEL_POINTERS) {
+    for (auto* m : ModelRegistry::All()) {
         if (!m) continue;
         vec3 pos = m->GetPosition(), rot = m->GetRotation(), scl = m->GetScale();
         out["models"].push_back(json{
@@ -682,7 +677,7 @@ bool LoadSceneState(const string& sceneDir) {
     if (j.contains("models") && j["models"].is_array()) {
         for (const auto& mj : j["models"]) {
             const string id = mj.value("id", "");
-            for (auto* m : MODEL_POINTERS) {
+            for (auto* m : ModelRegistry::All()) {
                 if (!m || m->GetID() != id) continue;
                 auto getV3 = [&mj](const char* key, vec3 def) -> vec3 {
                     if (!mj.contains(key) || !mj[key].is_array() || mj[key].size() < 3) return def;

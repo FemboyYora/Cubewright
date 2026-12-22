@@ -1,27 +1,31 @@
 // include/utils/defines.h
 #pragma once
 
+#include "utils/paths.h"
+
+// 资源路径宏：运行时基于可执行文件位置解析 resources 根目录（不再依赖“工作目录必须是 bin/”）
+
 // 预设库路径（预留，当前仅存放原始模型资源，暂未实装预设库功能）
-#define PREFAB_PATH "../resources/prefabs/"
+#define PREFAB_PATH (Cubewright::Paths::ResourcePath("prefabs/"))
 
 // 纹理路径
-#define TEX_PATH "../resources/textures/"
+#define TEX_PATH (Cubewright::Paths::ResourcePath("textures/"))
 
 // 图标路径
-#define ICON_PATH "../resources/textures/icon/"
+#define ICON_PATH (Cubewright::Paths::ResourcePath("textures/icon/"))
 
 // 字体路径
-#define FONT_PATH "../resources/fonts/"
+#define FONT_PATH (Cubewright::Paths::ResourcePath("fonts/"))
 
 // 着色器路径
-#define VSH_PATH "../resources/shaders/vertex/"
-#define FSH_PATH "../resources/shaders/fragment/"
-#define GSH_PATH "../resources/shaders/geometry/"
-#define CSH_PATH "../resources/shaders/compute/"
-#define PTX_PATH "../resources/shaders/ptx/"
+#define VSH_PATH (Cubewright::Paths::ResourcePath("shaders/vertex/"))
+#define FSH_PATH (Cubewright::Paths::ResourcePath("shaders/fragment/"))
+#define GSH_PATH (Cubewright::Paths::ResourcePath("shaders/geometry/"))
+#define CSH_PATH (Cubewright::Paths::ResourcePath("shaders/compute/"))
+#define PTX_PATH (Cubewright::Paths::ResourcePath("shaders/ptx/"))
 
 // 场景配置文件
-#define SCENE_CONF_PATH "../resources/scenes/"
+#define SCENE_CONF_PATH (Cubewright::Paths::ResourcePath("scenes/"))
 
 // π单精度
 #define FLOAT_PI 3.1415926535f

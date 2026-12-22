@@ -1,4 +1,5 @@
 // src/prefabs/geometry.cpp
+// 程序化基础几何体生成：在内存中构造立方体、球体、四面体等预制体的顶点与索引。
 #include "pch.h"
 #include "prefabs/geometry.h"
 

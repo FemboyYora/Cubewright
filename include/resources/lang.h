@@ -7,8 +7,7 @@ namespace Cubewright {
 // 未找到的key会原样返回，便于发现遗漏的翻译项。
 class Lang {
 public:
-    // 语言文件目录（相对程序工作目录bin/）
-    static constexpr const char* DIR = "../resources/lang/";
+    // 语言文件目录由 Cubewright::Paths::ResourcePath("lang/") 在运行时解析（与工作目录无关）
 
     // 加载指定语言（如"zh_cn"/"en_us"），成功返回true
     static bool Load(const string& langCode);

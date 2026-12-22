@@ -1,6 +1,6 @@
 // include/ui/main_menu/base.h
 #pragma once
-#include "scenes/base.h"
+#include "scenes/scene_info.h"
 
 namespace Cubewright::UI::MainMenu {
 

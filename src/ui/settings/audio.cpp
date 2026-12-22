@@ -1,4 +1,5 @@
 // src/ui/settings/audio.cpp
+// 设置-音频页：主音量/音乐/音效/环境音音量滑条及音频设备与空间音效选项。
 #include "pch.h"
 #include "ui/settings/audio.h"
 

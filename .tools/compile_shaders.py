@@ -13,7 +13,7 @@
 #
 # 说明：
 # -编译器使用PDT-C\slang\bin\slangc.exe（Slang2026.24.2，已加入PATH；
-# 本脚本优先从PATH查找，找不到则按PDT_I环境变量推导）。
+# 本脚本优先从 PATH 查找，找不到则按 CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR 推导）。
 # -统一开启-fvk-use-scalar-layout与列主序矩阵：与C++侧std430/GLM列主序内存布局一致。
 # -反射表直接来自slangc-reflection-json：按字段递归展开结构体数组（dir_lights[i].field等）。
 
@@ -29,20 +29,29 @@ ROOT = Path(__file__).resolve().parent.parent
 SHADER_DIR = ROOT / "resources" / "shaders"
 OUT_DIR = SHADER_DIR / "spv"
 
-# Slang编译器已从项目内.tools/slang迁移到PDT-C根目录（D:\PDT-C\slang）。
-# 优先用PATH中的slangc（若已配置环境变量），否则按PDT_I环境变量推导PDT-C路径。
+# Slang编译器可通过 PATH、CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR
+# （依赖根目录/slang/bin）或项目内工具目录提供；不再写死 Windows 盘符或 .exe 后缀。
 def _find_slangc() -> Path:
     import shutil
-    in_path = shutil.which("slangc")
+    exe_name = "slangc.exe" if os.name == "nt" else "slangc"
+    in_path = shutil.which("slangc") or shutil.which(exe_name)
     if in_path:
         return Path(in_path)
-    pdt_i = os.environ.get("PDT_I")
-    if pdt_i:
-        pdt_root = Path(pdt_i).parent  # PDT-I = D:\PDT-C\include -> D:\PDT-C
-        candidate = pdt_root / "slang" / "bin" / "slangc.exe"
+    for env_name in ("CUBEWRIGHT_THIRD_PARTY_DIR", "CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR"):
+        value = os.environ.get(env_name)
+        if not value:
+            continue
+        root = Path(value)
+        if env_name == "CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR":
+            root = root.parent  # <root>/include -> <root>
+        for candidate in (root / "slang" / "bin" / exe_name, root / "bin" / exe_name):
+            if candidate.is_file():
+                return candidate
+    for candidate in (ROOT / ".tools" / "slang" / "bin" / exe_name,
+                      ROOT / "tools" / "slang" / "bin" / exe_name):
         if candidate.is_file():
             return candidate
-    return Path("D:/PDT-C/slang/bin/slangc.exe")
+    return Path(exe_name)
 
 SLANGC = _find_slangc()
 

@@ -1,6 +1,5 @@
 // include/ui/edit/panel.h
 #pragma once
-#include "managers/scene.h"
 
 namespace Cubewright {
     class Camera;

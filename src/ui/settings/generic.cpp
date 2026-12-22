@@ -1,9 +1,8 @@
 // src/ui/settings/generic.cpp
+// 设置-通用页：界面语言切换与主题（深色/浅色）选择。
 #include "pch.h"
 #include "ui/settings/generic.h"
-#include "resources/lang.h"
-#include "managers/ui.h"
-#include "core/settings.h"
+#include "ui/ui_system.h"
 
 namespace Cubewright::UI {
 
@@ -56,7 +55,7 @@ void GenericSettings::Render() {
     ImGui::SetNextItemWidth(US::S(240.0f));
     int& selectedTheme = Settings::Data().theme;
     if (ImGui::Combo("##Theme", &selectedTheme, themeOptions, IM_ARRAYSIZE(themeOptions))) {
-        UIMng::SetTheme(selectedTheme); // 即时生效；落盘由"应用设置"统一处理
+        SetTheme(selectedTheme); // 即时生效；落盘由"应用设置"统一处理
     }
 }
 } // namespace Cubewright::UI

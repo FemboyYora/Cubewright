@@ -1,12 +1,14 @@
 // src/main/loop.cpp
+// 程序主循环：每帧更新计时与输入、推进加载状态、渲染场景与 UI、处理主线程任务队列。
 #include "pch.h"
 #include "main/loop.h"
-#include "threads/task_queue.h"
-#include "managers/ui.h"
+#include "ui/ui_system.h"
+#include "scenes/scene_library.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
 #include "ui/settings/window.h"
 #include "graphics/lod.h"
+#include "graphics/vk.h"
 #include "prefabs/preset_registry.h"
 #include "loaders/model_initer.h"
 #include "ui/panels/unsaved_dialog.h"
@@ -15,12 +17,10 @@
 #include "ui/toast.h"
 #include <cctype>
 #include <cstring>
-#include <vector>
 
 namespace Cubewright {
 
 // 外部变量声明
-extern SceneMng* SCENE_MNG;
 extern bool RAY_TRACING_ENABLED, RT_DEBUG;
 
 /* ----------------程序主循环--------------*/
@@ -94,7 +94,7 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
     // 是否处于分辨率不支持的状态
     if (!WINDOW::IsResolutionSupported()) {
         // 渲染分辨率错误的界面
-        UIMng::RenderResolutionError();
+        UI::RenderResolutionError();
         return;
     }
     // 场景内切换场景：全屏纯色加载画面（主菜单发起时保留菜单交互，只叠加底部进度条）
@@ -105,7 +105,7 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 
     // 是否处于主菜单阶段
     if (UI::MainMenuPanel::s_isMainMenuPhase) {
-        // 主菜单阶段不经过UIMng::RenderLoop，需单独渲染未保存提示弹窗
+        // 主菜单阶段不经过UI::RenderLoop，需单独渲染未保存提示弹窗
         UI::UnsavedDialog::Render();
         UI::MainMenuPanel::Render();
         UI::LoadingScreen::RenderMainMenuBar();
@@ -117,7 +117,7 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
     /* ------若以上情况都不是，那么正常渲染画面------*/
 
     /* 渲染UI面板*/
-    UIMng::RenderLoop(window, camera);
+    UI::RenderLoop(window, camera);
 
     /* 模型状态更新*/
 
@@ -128,7 +128,7 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 /* <------------渲染循环------------>*/
 void render_scene(GLFWwindow* window, Camera* camera) {
     // 场景渲染（光栅化/混合/路径追踪由场景与渲染后端决定）
-    if(auto* scene = SCENE_MNG->GetCurrentScene()) scene->Render(window, camera);
+    if(auto* scene = Scenes::Library().Current()) scene->Render(window, camera);
 }
 
 // 输入管理
@@ -136,15 +136,24 @@ void handle_input(GLFWwindow* window, Camera* camera) {
     INPUTS::ProcPanelKeys(window);
     INPUTS::ProcCameraKeys(window, camera, TIME::GetDeltaTime());
 }
-// 开始帧
+// 开始帧：等待/获取交换链图像并开启 ImGui 新帧
 bool begin_frame(Camera* camera) {
     TIME::Update();
-    return Renderer::BeginFrame();
+    if (!VK::BeginFrame()) return false;
+
+    // ImGui 新帧（Vulkan 后端）；响应式缩放需在 NewFrame 前同步字体与全局样式
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    UI::UIScale::BeginFrame();
+    ImGui::NewFrame();
+    return true;
 }
 
-// 结束帧
+// 结束帧：提交 ImGui 绘制数据并呈现交换链
 void end_frame_handling(GLFWwindow* window) {
-    Renderer::EndFrame(window);
+    (void)window;
+    ImGui::Render();
+    VK::EndFrame();
     glfwPollEvents();
 }
 

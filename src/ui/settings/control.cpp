@@ -1,8 +1,8 @@
 // src/ui/settings/control.cpp
+// 设置-控制页：按键绑定列表，支持重新绑定按键与单项/全部恢复默认。
 #include "pch.h"
 #include "ui/settings/control.h"
 #include "ui/theme.h"
-#include "core/settings.h"
 
 namespace Cubewright::UI {
 
@@ -14,7 +14,7 @@ static void DrawGroupHeader(const char* label) {
     ImVec2 textSz = ImGui::CalcTextSize(label);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float y = p.y + textSz.y * 0.5f;
-    ImU32 line = UIMng::IsLightTheme() ? ImColor(0.60f, 0.63f, 0.70f, 90.0f/255.0f) : ImColor(0.45f, 0.45f, 0.50f, 90.0f/255.0f);
+    ImU32 line = IsLightTheme() ? ImColor(0.60f, 0.63f, 0.70f, 90.0f/255.0f) : ImColor(0.45f, 0.45f, 0.50f, 90.0f/255.0f);
     float gap = US::S(10.0f);
     dl->AddLine(ImVec2(p.x, y), ImVec2(p.x + (w - textSz.x) * 0.5f - gap, y), line, 1.0f);
     dl->AddLine(ImVec2(p.x + (w + textSz.x) * 0.5f + gap, y), ImVec2(p.x + w, y), line, 1.0f);

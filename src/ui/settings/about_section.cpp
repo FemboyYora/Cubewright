@@ -1,8 +1,10 @@
 // src/ui/settings/about_section.cpp
+// 设置-关于页：显示应用图标、版本信息与项目/作者说明。
 #include "pch.h"
 #include "ui/settings/about_section.h"
 #include "loaders/image.h"
 #include "graphics/vk.h"
+#include "utils/paths.h"
 
 namespace Cubewright { extern const char* APPLICATION_VERSION; }
 
@@ -11,7 +13,7 @@ namespace Cubewright::UI {
 // 关于页Logo：把应用图标PNG上传为Vulkan纹理，静态缓存，只加载一次
 static ImTextureID GetLogoTex() {
     static ImTextureID tex = []() -> ImTextureID {
-        auto img = IL::LoadWindowIcon("../resources/images/icon/Cubewright.png");
+        auto img = IL::LoadWindowIcon(Paths::ResourcePath("images/icon/Cubewright.png"));
         if (!img || img->width <= 0 || img->height <= 0) return ImTextureID(0);
         const int w = img->width, h = img->height;
         if (img->channels != 4) {

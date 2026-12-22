@@ -1,17 +1,12 @@
 // src/ui/panels/unsaved_dialog.cpp
+// 未保存改动提示弹窗：切换/退出场景或退出程序时询问是否保存、放弃或取消。
 #include "pch.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
 #include "prefabs/preset_registry.h"
-#include "managers/scene.h"
-#include "core/window.h"
-#include "core/inputs.h"
+#include "scenes/scene_library.h"
 #include "ui/widgets.h"
-
-namespace Cubewright {
-    extern Managers::SceneMng* SCENE_MNG;
-}
 
 namespace Cubewright::UI {
 
@@ -126,7 +121,7 @@ void Render() {
     const ImVec2 btnSize(btnW, US::S(50.0f));
 
     if (WrappedButton(L("dialog.yes").c_str(), btnSize)) {
-        auto* scene = SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr;
+        auto* scene = Scenes::Library().Current();
         if (scene) Prefabs::SaveSceneState(scene->GetSceneInfo().resourcePath);
         ImGui::CloseCurrentPopup();
         ExecuteAction();

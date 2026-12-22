@@ -1,103 +1,259 @@
-# 项目根目录的CMakeLists.txt文件
+# 项目根目录的 CMakeLists.txt
+# 说明：这里只描述“项目本身”（目标、源码、标准、依赖关系），保持生成器无关；
+#       生成器（Ninja / Unix Makefiles / Visual Studio / Xcode ...）和具体工具链
+#       （GCC / Clang / MSVC）的选择交给 CMakePresets.json 或命令行参数。
 
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.25)
 
 set(PROJECT_NAME "Cubewright")
 
-project(${PROJECT_NAME} LANGUAGES C CXX RC)
+# 只声明语言无关的 C/CXX；资源脚本 RC 仅在 Windows 下启用
+project(${PROJECT_NAME} LANGUAGES C CXX)
 
-# 应用图标：生成带绝对路径的RC脚本（windres的工作目录不固定，相对路径会失效）
-set(APP_ICON_RC "${CMAKE_BINARY_DIR}/app_icon.rc")
-file(WRITE "${APP_ICON_RC}" "1 ICON \"${CMAKE_SOURCE_DIR}/resources/images/icon/Cubewright.ico\"\n")
-
-# 设置标准库为c23的版本
+# 语言标准：C23 / C++23
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 设置输出目录
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/lib)
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/lib)
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
-
-
-# 检查环境变量
-if(NOT DEFINED ENV{PDT_I})
-    message(FATAL_ERROR "未设置环境变量$PDT_I!")
-endif()
-if(NOT DEFINED ENV{PDT_L})
-    message(FATAL_ERROR "未设置环境变量$PDT_L!")
+# 单配置生成器（Ninja / Unix Makefiles）未指定构建类型时默认 Release
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "构建类型：Debug / Release / RelWithDebInfo / MinSizeRel" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-# 将路径转换为CMake路径格式
-file(TO_CMAKE_PATH "$ENV{PDT_I}" PDT_I_DIR)
-file(TO_CMAKE_PATH "$ENV{PDT_L}" PDT_L_DIR)
-# 确保路径以斜杠结尾
-if(NOT PDT_I_DIR MATCHES "/$" )
-    set(PDT_I_DIR "${PDT_I_DIR}/")
-endif()
-if(NOT PDT_L_DIR MATCHES "/$" )
-    set(PDT_L_DIR "${PDT_L_DIR}/")
+# 便于 clangd / IDE 读取编译数据库（生成器不支持时会被忽略）
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# MSVC 下源码含 UTF-8 中文字符串，必须显式指定源/执行字符集
+if(MSVC)
+    add_compile_options(/utf-8)
 endif()
 
-# TinyBVH：header-only的BVH构建与遍历库（路径追踪使用）
-if(NOT EXISTS "${PDT_I_DIR}tinybvh/tiny_bvh.h")
-    message(FATAL_ERROR "未找到 TinyBVH: ${PDT_I_DIR}tinybvh/tiny_bvh.h")
+# 输出目录（默认沿用源码树 bin/ 与 lib/，程序运行时依赖 ../resources 相对路径）
+set(CUBEWRIGHT_RUNTIME_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "可执行文件输出目录")
+set(CUBEWRIGHT_LIBRARY_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/lib" CACHE PATH "静态库/导入库输出目录")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CUBEWRIGHT_RUNTIME_OUTPUT_DIR}")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CUBEWRIGHT_LIBRARY_OUTPUT_DIR}")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CUBEWRIGHT_LIBRARY_OUTPUT_DIR}")
+
+# 应用图标：仅 Windows 需要 RC 资源（windres / rc 的工作目录不固定，使用绝对路径）
+set(APP_ICON_SOURCE "")
+if(WIN32)
+    enable_language(RC)
+    set(APP_ICON_RC "${CMAKE_BINARY_DIR}/app_icon.rc")
+    file(WRITE "${APP_ICON_RC}" "1 ICON \"${CMAKE_SOURCE_DIR}/resources/images/icon/Cubewright.ico\"\n")
+    set(APP_ICON_SOURCE "${APP_ICON_RC}")
 endif()
 
-# 添加imgui的源文件（Vulkan 后端）
-add_library(imgui STATIC
-    "${PDT_I_DIR}imgui/imgui.cpp"
-    "${PDT_I_DIR}imgui/imgui_draw.cpp"
-    "${PDT_I_DIR}imgui/imgui_tables.cpp"
-    "${PDT_I_DIR}imgui/imgui_widgets.cpp"
-    "${PDT_I_DIR}imgui/backends/imgui_impl_glfw.cpp"
-    "${PDT_I_DIR}imgui/backends/imgui_impl_vulkan.cpp"
+# ---------------------------------------------------------------------------
+# 第三方依赖定位
+# ---------------------------------------------------------------------------
+# 目录约定：<root>/include、<root>/lib、<root>/bin
+# 推荐通过环境变量或同名 CMake 缓存变量（优先级：-D 显式指定 > 同名环境变量）提供：
+#   CUBEWRIGHT_THIRD_PARTY_DIR          依赖根目录（如 D:/PDT-C；最常用）
+#   CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR  头文件目录（可选，默认 <root>/include）
+#   CUBEWRIGHT_THIRD_PARTY_LIB_DIR      库目录（可选，默认 <root>/lib）
+#
+# 命名说明：采用“项目前缀_用途_DIR”的写法（参考 NVIDIA 的 CUDA_PATH / VULKAN_SDK、
+# vcpkg 的 VCPKG_ROOT、CMake 的 <Package>_DIR）；加 CUBEWRIGHT_ 前缀可避免与其它工程或
+# 工具链的通用环境变量（如 INCLUDE / LIB）冲突。
+set(CUBEWRIGHT_THIRD_PARTY_DIR "" CACHE PATH "第三方依赖根目录（其下应有 include/、lib/、bin/）")
+set(CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR "" CACHE PATH "第三方头文件目录；留空时由 CUBEWRIGHT_THIRD_PARTY_DIR 推导")
+set(CUBEWRIGHT_THIRD_PARTY_LIB_DIR "" CACHE PATH "第三方库目录；留空时由 CUBEWRIGHT_THIRD_PARTY_DIR 推导")
+
+# 缓存未显式指定（-D...）时，读取同名环境变量
+if(NOT CUBEWRIGHT_THIRD_PARTY_DIR AND DEFINED ENV{CUBEWRIGHT_THIRD_PARTY_DIR} AND NOT "$ENV{CUBEWRIGHT_THIRD_PARTY_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{CUBEWRIGHT_THIRD_PARTY_DIR}" CUBEWRIGHT_THIRD_PARTY_DIR)
+endif()
+if(NOT CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR AND DEFINED ENV{CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR} AND NOT "$ENV{CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR}" CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR)
+endif()
+if(NOT CUBEWRIGHT_THIRD_PARTY_LIB_DIR AND DEFINED ENV{CUBEWRIGHT_THIRD_PARTY_LIB_DIR} AND NOT "$ENV{CUBEWRIGHT_THIRD_PARTY_LIB_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{CUBEWRIGHT_THIRD_PARTY_LIB_DIR}" CUBEWRIGHT_THIRD_PARTY_LIB_DIR)
+endif()
+
+# 统一内部变量；只提供根目录时自动补全 include/lib/bin
+set(_CUBEWRIGHT_TP_INCLUDE_DIR "${CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR}")
+set(_CUBEWRIGHT_TP_LIB_DIR "${CUBEWRIGHT_THIRD_PARTY_LIB_DIR}")
+set(_CUBEWRIGHT_TP_BIN_DIR "")
+if(NOT _CUBEWRIGHT_TP_INCLUDE_DIR AND CUBEWRIGHT_THIRD_PARTY_DIR)
+    set(_CUBEWRIGHT_TP_INCLUDE_DIR "${CUBEWRIGHT_THIRD_PARTY_DIR}/include")
+endif()
+if(NOT _CUBEWRIGHT_TP_LIB_DIR AND CUBEWRIGHT_THIRD_PARTY_DIR)
+    set(_CUBEWRIGHT_TP_LIB_DIR "${CUBEWRIGHT_THIRD_PARTY_DIR}/lib")
+endif()
+if(CUBEWRIGHT_THIRD_PARTY_DIR)
+    set(_CUBEWRIGHT_TP_BIN_DIR "${CUBEWRIGHT_THIRD_PARTY_DIR}/bin")
+elseif(_CUBEWRIGHT_TP_LIB_DIR)
+    get_filename_component(_CUBEWRIGHT_TP_BIN_DIR "${_CUBEWRIGHT_TP_LIB_DIR}/../bin" ABSOLUTE)
+endif()
+
+if(NOT _CUBEWRIGHT_TP_INCLUDE_DIR OR NOT IS_DIRECTORY "${_CUBEWRIGHT_TP_INCLUDE_DIR}")
+    message(FATAL_ERROR
+        "未找到第三方依赖头文件目录。请设置环境变量或 CMake 缓存变量 CUBEWRIGHT_THIRD_PARTY_DIR（推荐），"
+        "或分别设置 CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR（头文件目录）与 CUBEWRIGHT_THIRD_PARTY_LIB_DIR（库目录）。")
+endif()
+message(STATUS "[Cubewright] 第三方依赖目录: include=${_CUBEWRIGHT_TP_INCLUDE_DIR}, lib=${_CUBEWRIGHT_TP_LIB_DIR}, bin=${_CUBEWRIGHT_TP_BIN_DIR}")
+
+# 检查随项目第三方目录提供的源码/头文件
+foreach(_required_dep
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/imgui.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/tinybvh/tiny_bvh.h"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/stb/stb_image.h"
 )
-# 设置imgui包含目录
-target_include_directories(imgui PUBLIC
-    ${PDT_I_DIR}
-    ${PDT_I_DIR}/imgui
-    ${PDT_I_DIR}/imgui/backends
-)
-target_compile_definitions(imgui PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+    if(NOT EXISTS "${_required_dep}")
+        message(FATAL_ERROR "缺少第三方依赖文件：${_required_dep}\n请确认 CUBEWRIGHT_THIRD_PARTY_DIR 指向的依赖目录布局为 <root>/include、<root>/lib、<root>/bin。")
+    endif()
+endforeach()
 
-# 添加子目录(用于添加项目目录的源文件)
+# ---------------------------------------------------------------------------
+# ImGui（源码随依赖目录提供，编译为静态库）
+# ---------------------------------------------------------------------------
+add_library(cubewright_imgui STATIC
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/imgui.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/imgui_draw.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/imgui_tables.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/imgui_widgets.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/backends/imgui_impl_glfw.cpp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/backends/imgui_impl_vulkan.cpp"
+)
+add_library(Cubewright::imgui ALIAS cubewright_imgui)
+target_include_directories(cubewright_imgui PUBLIC
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/backends"
+)
+if(WIN32)
+    # 仅 Windows 需要 Win32 原生窗口/表面相关声明
+    target_compile_definitions(cubewright_imgui PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+endif()
+
+# ---------------------------------------------------------------------------
+# Vulkan
+# ---------------------------------------------------------------------------
+add_library(cubewright_vulkan INTERFACE)
+if(WIN32 AND _CUBEWRIGHT_TP_BIN_DIR AND EXISTS "${_CUBEWRIGHT_TP_BIN_DIR}/vulkan-1.dll")
+    # 随依赖目录提供的 Vulkan 运行时导入库（Windows 下可直接链接 DLL）
+    target_link_libraries(cubewright_vulkan INTERFACE "${_CUBEWRIGHT_TP_BIN_DIR}/vulkan-1.dll")
+else()
+    find_package(Vulkan REQUIRED)
+    target_link_libraries(cubewright_vulkan INTERFACE Vulkan::Vulkan)
+endif()
+
+# ---------------------------------------------------------------------------
+# GLFW
+# ---------------------------------------------------------------------------
+add_library(cubewright_glfw INTERFACE)
+if(WIN32 AND _CUBEWRIGHT_TP_LIB_DIR AND EXISTS "${_CUBEWRIGHT_TP_LIB_DIR}/libglfw3.dll.a")
+    target_link_libraries(cubewright_glfw INTERFACE "${_CUBEWRIGHT_TP_LIB_DIR}/libglfw3.dll.a")
+elseif(WIN32 AND _CUBEWRIGHT_TP_LIB_DIR AND EXISTS "${_CUBEWRIGHT_TP_LIB_DIR}/libglfw3.a")
+    target_link_libraries(cubewright_glfw INTERFACE "${_CUBEWRIGHT_TP_LIB_DIR}/libglfw3.a")
+else()
+    find_package(glfw3 3.3 CONFIG QUIET)
+    if(TARGET glfw)
+        target_link_libraries(cubewright_glfw INTERFACE glfw)
+    elseif(TARGET glfw3::glfw)
+        target_link_libraries(cubewright_glfw INTERFACE glfw3::glfw)
+    else()
+        find_package(PkgConfig QUIET)
+        if(PKG_CONFIG_FOUND)
+            pkg_check_modules(GLFW3 QUIET IMPORTED_TARGET glfw3)
+        endif()
+        if(TARGET PkgConfig::GLFW3)
+            target_link_libraries(cubewright_glfw INTERFACE PkgConfig::GLFW3)
+        else()
+            message(FATAL_ERROR "未找到 GLFW。Windows 请将 libglfw3 放入依赖目录 lib/；其他平台请安装 glfw3（提供 CMake 包或 pkg-config）。")
+        endif()
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Assimp
+# ---------------------------------------------------------------------------
+add_library(cubewright_assimp INTERFACE)
+set(_CUBEWRIGHT_ASSIMP_FOUND FALSE)
+if(WIN32 AND _CUBEWRIGHT_TP_LIB_DIR AND EXISTS "${_CUBEWRIGHT_TP_LIB_DIR}/libassimp.dll.a")
+    target_link_libraries(cubewright_assimp INTERFACE "${_CUBEWRIGHT_TP_LIB_DIR}/libassimp.dll.a")
+    set(_CUBEWRIGHT_ASSIMP_FOUND TRUE)
+elseif(WIN32 AND _CUBEWRIGHT_TP_LIB_DIR AND EXISTS "${_CUBEWRIGHT_TP_LIB_DIR}/libassimp.a")
+    target_link_libraries(cubewright_assimp INTERFACE "${_CUBEWRIGHT_TP_LIB_DIR}/libassimp.a")
+    set(_CUBEWRIGHT_ASSIMP_FOUND TRUE)
+else()
+    find_package(assimp CONFIG QUIET)
+    if(TARGET assimp::assimp)
+        target_link_libraries(cubewright_assimp INTERFACE assimp::assimp)
+        set(_CUBEWRIGHT_ASSIMP_FOUND TRUE)
+    elseif(TARGET assimp)
+        target_link_libraries(cubewright_assimp INTERFACE assimp)
+        set(_CUBEWRIGHT_ASSIMP_FOUND TRUE)
+    else()
+        find_package(PkgConfig QUIET)
+        if(PKG_CONFIG_FOUND)
+            pkg_check_modules(ASSIMP QUIET IMPORTED_TARGET assimp)
+        endif()
+        if(TARGET PkgConfig::ASSIMP)
+            target_link_libraries(cubewright_assimp INTERFACE PkgConfig::ASSIMP)
+            set(_CUBEWRIGHT_ASSIMP_FOUND TRUE)
+        endif()
+    endif()
+endif()
+if(NOT _CUBEWRIGHT_ASSIMP_FOUND)
+    message(FATAL_ERROR "未找到 Assimp。Windows 请将 libassimp 放入依赖目录 lib/；其他平台请安装 assimp（提供 CMake 包或 pkg-config）。")
+endif()
+
+# ---------------------------------------------------------------------------
+# NVIDIA NRD（降噪库，当前源码为必需依赖）
+# ---------------------------------------------------------------------------
+find_path(CUBEWRIGHT_NRD_INCLUDE_DIR
+    NAMES NRD.h
+    HINTS "${_CUBEWRIGHT_TP_INCLUDE_DIR}/NRD/Include" "${_CUBEWRIGHT_TP_INCLUDE_DIR}"
+)
+find_library(CUBEWRIGHT_NRD_LIBRARY
+    NAMES NRD
+    HINTS "${_CUBEWRIGHT_TP_LIB_DIR}"
+)
+if(NOT CUBEWRIGHT_NRD_INCLUDE_DIR OR NOT CUBEWRIGHT_NRD_LIBRARY)
+    message(FATAL_ERROR "未找到 NVIDIA NRD（需要 NRD.h 与 NRD 库）。请将 NRD 头文件/库放入依赖目录，或通过 CMAKE_PREFIX_PATH 提供。")
+endif()
+add_library(cubewright_nrd INTERFACE)
+target_include_directories(cubewright_nrd INTERFACE "${CUBEWRIGHT_NRD_INCLUDE_DIR}")
+target_link_libraries(cubewright_nrd INTERFACE "${CUBEWRIGHT_NRD_LIBRARY}")
+
+# 线程库（Linux 下需要 -pthread，Windows 下为空操作）
+find_package(Threads REQUIRED)
+
+# ---------------------------------------------------------------------------
+# 项目主体
+# ---------------------------------------------------------------------------
 add_subdirectory(src)
 
-# 设置${PROJECT_NAME}目标的属性
 set_target_properties(${PROJECT_NAME} PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/lib"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/lib"
     LINKER_LANGUAGE CXX
 )
 
-# 设置项目的include目录
 target_include_directories(${PROJECT_NAME} PRIVATE
-    ${CMAKE_SOURCE_DIR}/include   # 项目include目录
-    ${PDT_I_DIR}/NRD/Include      # NVIDIA NRD 降噪库头文件（PDT-C/include/NRD）
-    ${PDT_I_DIR}                  # 第三方库目录
-    ${PDT_I_DIR}/assimp           # assimp库目录
-    ${PDT_I_DIR}/stb              # stb库目录
+    "${CMAKE_SOURCE_DIR}/include"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/assimp"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/stb"
 )
 
-# 设置链接目录
-target_link_directories(${PROJECT_NAME} PRIVATE
-    ${CMAKE_BINARY_DIR}/lib  # 项目lib目录
-    "${PDT_L_DIR}"           # 第三方库目录
-)
-
-# 链接静态链接库
-target_link_libraries(${PROJECT_NAME} PRIVATE 
-    imgui glfw3 assimp.dll       # 项目依赖的基本静态库
-    "${PDT_L_DIR}libNRD.a"       # NVIDIA NRD 降噪库（REBLUR/RELAX 内嵌 SPIR-V，PDT-C/lib）
-    "${PDT_I_DIR}../bin/vulkan-1.dll"  # Vulkan 运行时（PDT-C/bin）
-    setupapi                     # 修复windows API链接问题
-)
-
-# 添加必要的宏定义
+# 资源目录兜底路径：可执行文件不在源码树 bin/ 下时仍能定位 resources/（可用环境变量 CUBEWRIGHT_RESOURCE_DIR 覆盖）
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    VK_USE_PLATFORM_WIN32_KHR
+    CUBEWRIGHT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
+
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    Cubewright::imgui
+    cubewright_glfw
+    cubewright_assimp
+    cubewright_nrd
+    cubewright_vulkan
+    Threads::Threads
+)
+
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE setupapi)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_WIN32_KHR)
+endif()

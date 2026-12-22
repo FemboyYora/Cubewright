@@ -1,4 +1,5 @@
 // src/ui/panels/control.cpp
+// 控制面板（F3）：调节相机移动速度等运行时控制参数。
 #include "pch.h"
 #include "ui/panels/control.h"
 

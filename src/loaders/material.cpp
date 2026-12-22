@@ -1,27 +1,60 @@
 // src/loaders/material.cpp
+// 材质处理：从 Assimp 网格提取材质参数与贴图，管理异步贴图加载批次（回调、日志与等待完成）。
 #include "pch.h"
 #include "loaders/material.h"
 #include "loaders/texture.h"
-#include "threads/task_queue.h"
 #include "resources/material.h"
 
 // 别名
 using MaL = Cubewright::Loaders::Material;
+using TLS = Cubewright::Texture::LoadState;
 
 namespace Cubewright {
+
+// 异步贴图加载完成回调：汇总本批次结果，最后一个完成后兑现 promise
+void MaL::OnTextureLoaded(const std::shared_ptr<AsyncTextureBatch>& batch,
+                          const string& path, TexturePtr tex) {
+    std::lock_guard<std::mutex> lock(batch->mutex);
+    LogTextureState(tex, path);
+    batch->loadedTextures.push_back(tex);
+
+    if (batch->pendingCount.fetch_sub(1) == 1) {
+        *batch->output = batch->loadedTextures;
+        batch->completionPromise.set_value();
+        std::cout << "[TEXTURE] 全部纹理加载完成\n";
+    }
+}
+
+void MaL::LogTextureState(TexturePtr tex, const string& path) {
+    if (!tex) return;
+    switch (tex->State.load()) {
+        case TLS::Ready:
+            std::cout << "[Success] 加载完成: " << path << std::endl;
+            break;
+        case TLS::Placeholder:
+            std::cout << "[Warning] 使用占位纹理: " << path << std::endl;
+            break;
+        case TLS::Failed:
+            std::cerr << "[Error] 最终加载失败: " << path << std::endl;
+            break;
+        default:
+        case TLS::Uninited:
+            std::cout << "[Warning] 状态异常, 未能成功初始化: " << path << std::endl;
+            break;
+    }
+}
 
 string MaL::BuildTexPath(const char* aiPath) const {
     return this->Directory + "/textures/" + fs::path(aiPath).filename().string();
 }
 
-void MaL::WaitForCompletion(const std::shared_ptr<ATL::Context>& ctx) {
-
-    auto future = ctx->completionPromise.get_future();
+void MaL::WaitForCompletion(const std::shared_ptr<AsyncTextureBatch>& batch) {
+    auto future = batch->completionPromise.get_future();
     // 带超时等待：若某纹理回调缺失导致计数不归零，避免永久卡死工作线程
     auto status = future.wait_for(seconds(20));
     if (status != std::future_status::ready) {
         std::cerr << "[TEXTURE] WaitForCompletion 超时，剩余待加载="
-            << ctx->pendingCount.load() << std::endl;
+            << batch->pendingCount.load() << std::endl;
     }
 }
 void MaL::ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync) {

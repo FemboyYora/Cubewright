@@ -1,14 +1,11 @@
 // include/main/global_variables.h
 #pragma once
 
-// 注意:该头文件必须要在init_inc.h下面包含
+// 注意: 该头文件需在 pch.h 之后包含
 
 namespace Cubewright {
-// 全局变量(生命周期是到程序结束)
-ModelPtrArray MODEL_POINTERS;
-
-// 管理器
-SceneMng* SCENE_MNG; LightMng* LIGHT_MNG; ModelMng* MODEL_MNG;
+// 全局运行时开关（生命周期到程序结束）
+// 说明：场景、模型、光源、UI 不再由全局 Manager 指针持有，分别由 scenes / resources / prefabs / ui 模块自行管理。
 
 // 同步模式（debug安全模式）：默认关闭，即默认使用异步加载
 bool DEBUG_SYNC_MODE = false, RAY_TRACING_ENABLED = false, RT_DEBUG = false, RT_PATH_TRACING = false;

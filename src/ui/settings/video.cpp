@@ -1,9 +1,9 @@
 // src/ui/settings/video.cpp
+// 设置-视频页：分辨率/显示模式、渲染管线切换（光栅/混合/路径追踪）及各渲染器详细参数与统计。
 #include "pch.h"
 #include "ui/settings/video.h"
-#include "core/settings.h"
-#include "graphics/rt_path_tracer.h"
-#include "graphics/rt_render.h"
+#include "graphics/ray_tracing/path_tracer.h"
+#include "graphics/ray_tracing/render.h"
 #include "graphics/hybrid_renderer.h"
 
 namespace Cubewright {

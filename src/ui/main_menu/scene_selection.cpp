@@ -1,15 +1,15 @@
 // src/ui/main_menu/scene_selection.cpp
+// 主菜单-场景选择区：搜索框与场景卡片列表，支持按关键字过滤和选中场景。
 #include "pch.h"
 #include "graphics/vk.h"
 #include "ui/main_menu/scene_selection.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 #include "loaders/texture.h"
-#include "managers/scene.h"
+#include "scenes/scene_library.h"
 #include "utils/graphic_drawing.inl"
 #include "ui/theme.h"
 
-namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
 namespace Cubewright::UI::MainMenu {
 

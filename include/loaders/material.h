@@ -1,25 +1,34 @@
 // include/loaders/material.h
 #pragma once
+#include "loaders/fwd.h"
+#include "loaders/texture.h"
 #include "resources/fwd.h"
-#include "loaders/async_tex.h"
 
 namespace Cubewright {
 
-// 别名
-using ATL = Cubewright::Loaders::AsyncTexture;
-using VertexArray = std::vector<Vertex>;
-using MeshArray = std::vector<Mesh>;
-
 class Loaders::Material {
 public:
-
     string Directory;
     void ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync);
     MaterialPtr CreateMaterial(aiMaterial* aiMat);
 
+    // 一批异步加载贴图的共享上下文：全部完成后把结果写回 output
+    struct AsyncTextureBatch {
+        TexPtrArray* output = nullptr;
+        std::mutex mutex;
+        TexPtrArray loadedTextures;
+        std::atomic<int> pendingCount{0};
+        std::promise<void> completionPromise;
+    };
+
+    // 异步贴图加载完成回调（由纹理加载回调触发）
+    static void OnTextureLoaded(const std::shared_ptr<AsyncTextureBatch>& batch,
+                                const string& path, TexturePtr tex);
+
 private:
+    static void LogTextureState(TexturePtr tex, const string& path);
     string BuildTexPath(const char* aiPath) const;
-    void WaitForCompletion(const std::shared_ptr<ATL::Context>& ctx);
+    void WaitForCompletion(const std::shared_ptr<AsyncTextureBatch>& batch);
 
     template<typename LoaderFunc>
     TexPtrArray LoadTextures(aiMaterial*, aiTextureType, const string&, LoaderFunc);
@@ -28,5 +37,6 @@ private:
     TexPtrArray LoadTex(aiMaterial* mat, aiTextureType type, const string& type_name, bool is_async);
 };
 }
+
 // 模板实现
 #include "loaders/material.inl"

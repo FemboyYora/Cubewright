@@ -1,14 +1,84 @@
-// include/loaders/fonts.cpp
+// src/loaders/font.cpp
+// 界面字体加载：通过 ImGui 字体系统加载英文/中文字体（含合并与字形范围）以及 Font Awesome 图标字体。
 #include "pch.h"
 #include "loaders/font.h"
 #include "loaders/progress_tracker.h"
-#include "kits/file_system.h"
 #include "utils/defines.h"
 #include "utils/font_defines.h"
+#include "utils/paths.h"
+
+#include <cstdlib>
 
 // 外部函数声明
 extern int utf8_conv_unicode(unsigned int* out_char, const char* in_text, const char* in_text_end);
 namespace Cubewright {
+
+namespace {
+
+std::string FirstExistingFont(const std::vector<std::string>& candidates) {
+    std::error_code ec;
+    for (const auto& p : candidates) {
+        if (p.empty()) continue;
+        ec.clear();
+        if (fs::is_regular_file(fs::path(p), ec) && !ec) return p;
+    }
+    return {};
+}
+
+// 基础（拉丁）字体：Windows 保持原来的 Consolas；其他平台按常见发行版路径查找。
+std::string ResolveLatinFont() {
+    std::vector<std::string> candidates;
+    if (const char* env = std::getenv("CUBEWRIGHT_FONT_LATIN"); env && *env) {
+        candidates.emplace_back(env);
+    }
+#ifdef _WIN32
+    candidates.push_back("C:/Windows/Fonts/consola.ttf");
+    candidates.push_back("C:/Windows/Fonts/segoeui.ttf");
+#elif defined(__APPLE__)
+    candidates.push_back("/System/Library/Fonts/Supplemental/Arial.ttf");
+    candidates.push_back("/System/Library/Fonts/Supplemental/Verdana.ttf");
+    candidates.push_back("/Library/Fonts/Arial.ttf");
+#else
+    candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/dejavu/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+    candidates.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/noto/NotoSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/truetype/freefont/FreeSans.ttf");
+#endif
+    return FirstExistingFont(candidates);
+}
+
+// 中文字体：Windows 保持原来的等线（Deng.ttf）；其他平台查找常见 CJK 字体。
+std::string ResolveCjkFont() {
+    std::vector<std::string> candidates;
+    if (const char* env = std::getenv("CUBEWRIGHT_FONT_CJK"); env && *env) {
+        candidates.emplace_back(env);
+    }
+#ifdef _WIN32
+    candidates.push_back("C:/Windows/Fonts/Deng.ttf");
+    candidates.push_back("C:/Windows/Fonts/msyh.ttc");
+    candidates.push_back("C:/Windows/Fonts/simhei.ttf");
+#elif defined(__APPLE__)
+    candidates.push_back("/System/Library/Fonts/PingFang.ttc");
+    candidates.push_back("/System/Library/Fonts/STHeiti Medium.ttc");
+    candidates.push_back("/System/Library/Fonts/Hiragino Sans GB.ttc");
+#else
+    candidates.push_back("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf");
+    candidates.push_back("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc");
+    candidates.push_back("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc");
+    candidates.push_back("/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc");
+    candidates.push_back("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf");
+#endif
+    return FirstExistingFont(candidates);
+}
+
+} // namespace
 
 // 辅助函数：加载带中文字体合并的字体
 ImFont* FL::AddFontWithMergedCN(
@@ -22,7 +92,13 @@ ImFont* FL::AddFontWithMergedCN(
     float fa_offset_y
 ) {
     ImGuiIO& io = ImGui::GetIO();
-    
+
+    // 基础字体路径为空或文件不存在时直接返回，避免 ImGui 内部断言
+    if (!en_font_path || !*en_font_path || !fs::exists(en_font_path)) {
+        std::cerr << "无法加载英文字体: " << (en_font_path ? en_font_path : "") << std::endl;
+        return nullptr;
+    }
+
     // 加载基础字体（英文字体）
     ImFont* font = io.Fonts->AddFontFromFileTTF(
         en_font_path,
@@ -36,19 +112,25 @@ ImFont* FL::AddFontWithMergedCN(
         return nullptr;
     }
     
-    // 合并中文字体
-    if (fs::exists(cn_font_path)) {
-        ImFontConfig cn_config;
-        cn_config.MergeMode = true;
-        cn_config.GlyphOffset.y = cn_offset_y;
-        
-        io.Fonts->AddFontFromFileTTF(
-            cn_font_path,
-            size, // 中文字体大小与英文字体相同
-            &cn_config,
-            cn_ranges.Data
-        );
-    } else std::cerr << "中文字体文件不存在: " << cn_font_path << std::endl;
+    // 合并中文字体（找不到 CJK 字体时仅使用基础字体，不阻塞启动）
+    if (cn_font_path && *cn_font_path) {
+        if (fs::exists(cn_font_path)) {
+            ImFontConfig cn_config;
+            cn_config.MergeMode = true;
+            cn_config.GlyphOffset.y = cn_offset_y;
+
+            io.Fonts->AddFontFromFileTTF(
+                cn_font_path,
+                size, // 中文字体大小与英文字体相同
+                &cn_config,
+                cn_ranges.Data
+            );
+        } else {
+            std::cerr << "中文字体文件不存在: " << cn_font_path << std::endl;
+        }
+    } else {
+        std::cerr << "[Font] 未找到可用的中文字体，中文可能显示为占位符" << std::endl;
+    }
     
     // 合并图标字体
     if (fs::exists(fa_font_path)) {
@@ -88,9 +170,16 @@ void FL::LoadFonts() {
     ImVector<ImWchar> cn_ranges;
     builder.BuildRanges(&cn_ranges);
 
-    // 定义字体路径
-    const char* en_font_path = "C:/Windows/Fonts/consola.ttf";
-    const char* cn_font_path = "C:/Windows/Fonts/Deng.ttf";
+    // 定义字体路径：Windows 沿用系统字体，Linux/macOS 按候选列表查找常见系统字体；
+    // 也可用环境变量 CUBEWRIGHT_FONT_LATIN / CUBEWRIGHT_FONT_CJK 显式指定字体文件。
+    const string en_font_path_str = ResolveLatinFont();
+    const string cn_font_path_str = ResolveCjkFont();
+    if (en_font_path_str.empty()) {
+        std::cerr << "[Font] 未找到可用的基础字体，将使用 ImGui 默认字体" << std::endl;
+        io.Fonts->AddFontDefault();
+    }
+    const char* en_font_path = en_font_path_str.c_str();
+    const char* cn_font_path = cn_font_path_str.c_str();
     string fa_path_str = FONT_PATH + string("Font Awesome 6 Free-Solid-900.otf");
     const char* fa_font_path = fa_path_str.c_str();
     

@@ -1,13 +1,13 @@
 // src/ui/panels/pause.cpp
+// 暂停菜单：覆盖层提供继续、设置、返回主菜单/退出等操作，并与未保存提示联动。
 #include "pch.h"
 #include "ui/panels/unsaved_dialog.h"
-#include "managers/ui.h"
+#include "ui/ui_system.h"
 #include "ui/theme.h"
 #include "ui/panels/pause.h"
 #include "ui/settings/window.h"
 #include "ui/main_menu/panel.h"
 #include "ui/widgets.h"
-#include "core/settings.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 
@@ -23,8 +23,8 @@ static bool DrawMenuButton(const char* id, const char* icon, const char* label, 
     const float r = US::S(12.0f);
 
     ImU32 bg = hovered
-        ? (UIMng::IsLightTheme() ? ImColor(0.80f, 0.84f, 0.92f, 1.0f) : ImColor(0.24f, 0.26f, 0.30f, 1.0f))
-        : (UIMng::IsLightTheme() ? ImColor(0.93f, 0.94f, 0.97f, 1.0f) : ImColor(0.17f, 0.17f, 0.19f, 1.0f));
+        ? (IsLightTheme() ? ImColor(0.80f, 0.84f, 0.92f, 1.0f) : ImColor(0.24f, 0.26f, 0.30f, 1.0f))
+        : (IsLightTheme() ? ImColor(0.93f, 0.94f, 0.97f, 1.0f) : ImColor(0.17f, 0.17f, 0.19f, 1.0f));
     dl->AddRectFilled(pos, max, bg, r);
     // 左侧强调竖条
     dl->AddRectFilled(pos, ImVec2(pos.x + US::S(5.0f), max.y), accent, r, ImDrawFlags_RoundCornersLeft);
@@ -52,7 +52,7 @@ void PausePanel::Render(GLFWwindow* window) {
     if (SettingsWindow::IsOpen()) return;
     if (UnsavedDialog::IsOpen()) return;
 
-    const ImVec2 center = UIMng::GetWindowCenter(window);
+    const ImVec2 center = GetWindowCenter(window);
     m_MenuSize = US::S(720.0f, 680.0f);
 
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -78,7 +78,7 @@ void PausePanel::Render(GLFWwindow* window) {
 
 void PausePanel::DrawBackground(ImVec2 p_min, ImVec2 p_max, float rounding) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (UIMng::IsLightTheme()) {
+    if (IsLightTheme()) {
         dl->AddRectFilledMultiColor(p_min, p_max,
             ImColor(0.91f, 0.93f, 0.97f, 0.98f), ImColor(0.87f, 0.89f, 0.95f, 0.98f),
             ImColor(0.94f, 0.95f, 0.99f, 0.98f), ImColor(0.89f, 0.91f, 0.96f, 0.98f));

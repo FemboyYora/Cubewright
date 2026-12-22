@@ -1,4 +1,5 @@
 // src/ui/main_menu/title_section.cpp
+// 主菜单标题区：显示问候语与欢迎标题文字。
 #include "pch.h"
 #include "ui/main_menu/title_section.h"
 #include "loaders/font.h"

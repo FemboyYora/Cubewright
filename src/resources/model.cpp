@@ -1,22 +1,22 @@
 // src/resources/model.cpp
+// 模型资源：模型变换与属性、包围球/LOD、材质贴图、着色器绑定、绘制调用及模型延迟删除。
 #include "pch.h"
 #include "resources/model.h"
+#include "resources/model_registry.h"
 #include "loaders/model.h"
-#include "managers/scene.h"
-#include "scenes/dynamic_scene.h"
+#include "scenes/scene_library.h"
+#include "utils/defines.h"
 
 using ML = Cubewright::Loaders::Model;
 
 namespace Cubewright {
 
-extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
 extern unsigned int DEBUG_INFO_LV;
 extern bool DEBUG_LOD_ENABLED;
-extern Managers::SceneMng* SCENE_MNG;
 
 // Model构造函数传递路径到Loaders:Model类
 Model::Model(const string& path)
-    : m_Path(path), Managers::ModelGetter(this) {}
+    : m_Path(path) {}
 
 void Model::Init() {
 }
@@ -148,16 +148,8 @@ void Model::Delete() {
     // 模型立即从场景逻辑列表移除；真正的delete延迟到ProcessDeferredModelDeletes，
     // 且会等IO任务读完几何后再释放（见该函数）。
 
-    // 找到当前对象在容器中的迭代器
-    auto it = std::find(MODEL_POINTERS.begin(), MODEL_POINTERS.end(), this);
-
-    if (it == MODEL_POINTERS.end()) return; // 如果找不到，则直接返回
-
-    // 交换当前迭代器与末尾元素
-    std::iter_swap(it, MODEL_POINTERS.end() - 1);
-
-    // 从容器移除末尾指针
-    MODEL_POINTERS.pop_back();
+    // 从当前场景模型列表中移除（找不到说明已被移除/销毁，直接返回）
+    if (!ModelRegistry::Remove(this)) return;
 
     if(DEBUG_INFO_LV > 0) std::cout << "[DELETER] 删除模型: " << this << " (" << this->GetID() << ")" << std::endl;
 
@@ -172,16 +164,101 @@ void Model::Delete() {
 void ProcessDeferredModelDeletes() {
     if (g_PendingModelDeletes.empty()) return;
     // IO线程若仍在读取该模型几何，延后到任务结束帧再释放；避免在点击删除时阻塞主线程
-    if (SCENE_MNG) {
-        if (auto* dyn = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene())) {
-            if (dyn->HasInFlightRayTracingUpdate()) return;
-        }
+    if (auto* scene = Scenes::Library().Current()) {
+        if (scene->GetGeometryUpdater().HasInFlight()) return;
     }
     std::vector<Model*> pending;
     pending.swap(g_PendingModelDeletes);
     for (Model* m : pending) {
         if (m) delete m;
     }
+}
+
+/* -----------属性初始化与访问----------- */
+
+void Model::InitModelAttri(const Utils::ModelConfig& config) {
+    // ID、名字、类型名、路径
+    m_ID = config.id;
+    m_Name = config.name;
+    m_Type = config.type;
+    // 自定义模型预制体传入的是完整路径（已含 VSH_PATH/FSH_PATH），避免重复拼接
+    m_vshPath = config.vsh_path.rfind(VSH_PATH, 0) == 0 ? config.vsh_path : VSH_PATH + config.vsh_path;
+    m_fshPath = config.fsh_path.rfind(FSH_PATH, 0) == 0 ? config.fsh_path : FSH_PATH + config.fsh_path;
+    m_IconPath = config.icon_path.empty() ? string()
+               : (config.icon_path.rfind(config.baseDir, 0) == 0 ? config.icon_path : config.baseDir + config.icon_path);
+    m_Description = config.description;
+
+    // LOD 配置
+    m_LODConfig.enabled = config.lod_enabled;
+    m_LODConfig.ratios = config.lod_ratios;
+    m_LODConfig.thresholds = config.lod_thresholds;
+
+    // transform 三要素（位置、旋转、缩放）
+    m_PosCopy = m_Position = config.position;
+    m_RotCopy.x = m_Rotation.x = config.rotation.x;
+    m_RotCopy.y = m_Rotation.y = config.rotation.y;
+    m_RotCopy.z = m_Rotation.z = config.rotation.z;
+    m_ScaleCopy = m_Scale = config.scale;
+
+    UpdateModelMatrix();
+}
+
+std::atomic<bool>& Model::SetMeshMarker() { return m_MeshesReady; }
+std::atomic<bool>& Model::SetLoadingMarker() { return m_isLoading; }
+
+void Model::SetID(const string& id) { m_ID = id; }
+void Model::SetName(const string& name) { m_Name = name; }
+void Model::SetType(const string& type) { m_Type = type; }
+
+void Model::SetPosition(vec3 pos) {
+    m_Position = pos;
+    UpdateModelMatrix();
+}
+
+void Model::SetRotation(vec3 rotation) {
+    m_Rotation = rotation;
+    UpdateModelMatrix();
+}
+
+void Model::SetScale(vec3 scale) {
+    m_Scale = scale;
+    UpdateModelMatrix();
+}
+
+void Model::SetTransform(const vec3& pos, vec3 rotation, const vec3& scale) {
+    m_Position = pos;
+    m_Rotation = rotation;
+    m_Scale = scale;
+    UpdateModelMatrix();
+}
+
+void Model::SetShaderPaths(const string& vsh_path, const string& fsh_path) {
+    m_vshPath = VSH_PATH + vsh_path;
+    m_fshPath = FSH_PATH + fsh_path;
+}
+
+void Model::SetShaderPathsRaw(const string& vsh_full, const string& fsh_full) {
+    m_vshPath = vsh_full;
+    m_fshPath = fsh_full;
+}
+
+void Model::SetModelMatrix(const mat4& matrix) { m_ModelMatrix = matrix; }
+
+MeshArray& Model::GetMeshes() { return m_Meshes; }
+const mat4& Model::GetModelMatrix() const { return m_ModelMatrix; }
+bool Model::IsReady() const { return m_MeshesReady.load(std::memory_order_acquire); }
+const std::atomic<bool>& Model::isLoading() const { return m_isLoading; }
+vec3 Model::GetPosition() const { return m_Position; }
+vec3 Model::GetRotation() const { return m_Rotation; }
+vec3 Model::GetScale() const { return m_Scale; }
+string Model::GetID() const { return m_ID; }
+string Model::GetName() const { return m_Name; }
+string Model::GetType() const { return m_Type; }
+string Model::GetVshPath() const { return m_vshPath; }
+string Model::GetFshPath() const { return m_fshPath; }
+
+void Model::CreateShader() {
+    ModelShader = new Shader(m_vshPath, m_fshPath);
 }
 
 Model::~Model() {

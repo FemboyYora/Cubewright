@@ -1,14 +1,41 @@
 // src/main/init.cpp
+// 程序启动初始化：解析命令行参数、加载设置与语言、创建窗口与 Vulkan 后端、初始化场景库、相机与 ImGui。
 #include "pch.h"
-#include "main/init_inc.h"
+#include "main/init.h"
 #include "main/global_variables.h"
-#include "core/settings.h"
-#include "graphics/rt_render.h"
-#include "graphics/rt_path_tracer.h"
+#include "scenes/scene_library.h"
+#include "resources/model.h"
+#include "resources/model_registry.h"
+#include "prefabs/light_loader.h"
+#include "loaders/model_initer.h"
+#include "loaders/progress_tracker.h"
+#include "loaders/resource.h"
+#include "ui/ui_system.h"
+#include "graphics/ray_tracing/render.h"
+#include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/vk.h"
 
 namespace Cubewright {
 
+namespace {
+// 启动期致命错误提示：双击启动时没有控制台，用系统消息框告知用户而不是白窗闪退。
+// 只负责提示，不改变退出流程（调用方仍会回收IO线程并返回失败）。
+void ShowFatalMessage(const char* detail) {
+    std::string message = "Cubewright 初始化失败，程序无法启动。\n\n";
+    if (detail && *detail) {
+        message += detail;
+        message += "\n\n";
+    }
+    message += "请确认显卡驱动已更新并支持 Vulkan 1.3，然后重试。";
+#ifdef _WIN32
+    MessageBoxA(nullptr, message.c_str(), "Cubewright 启动失败",
+                MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+#else
+    // 非 Windows 平台没有系统消息框：直接输出到标准错误（由桌面环境/日志记录）
+    std::cerr << "[INITER_ERROR] 启动失败: " << message << std::endl;
+#endif
+}
+}  // namespace
 
 // Init函数
 GLFWwindow* Init(int argc, char* argv[]) {
@@ -16,16 +43,30 @@ GLFWwindow* Init(int argc, char* argv[]) {
     /* 解析参数*/
     if(argc != 0) parsing_arguments(argc, argv);
 
-    init_program_core();    // 程序核心
-    WINDOW::Init(1920, 1080, "Cubewright");
+    if (!init_program_core()) {
+        ShowFatalMessage("窗口系统（GLFW）初始化失败。");
+        return nullptr;
+    }
+    try {
+        WINDOW::Init(1920, 1080, "Cubewright");
+    } catch (const std::exception& e) {
+        std::cerr << "[INITER_ERROR] 窗口创建失败: " << e.what() << std::endl;
+        Loaders::Resource::Shutdown();  // 回收IO线程，避免exit/析构时joinable线程触发std::terminate
+        ShowFatalMessage(e.what());
+        return nullptr;
+    }
     if (!VK::Init(WINDOW::GetWindow())) {
         std::cerr << "[INITER_ERROR] Vulkan 初始化失败" << std::endl;
-        exit(EXIT_FAILURE);
+        // 先停止并等待IO线程池退出，不能直接exit：静态std::thread析构时仍joinable会调用std::terminate
+        Loaders::Resource::Shutdown();
+        if (GLFWwindow* w = WINDOW::GetWindow()) glfwDestroyWindow(w);
+        glfwTerminate();
+        ShowFatalMessage("Vulkan 渲染后端初始化失败（详细错误信息打印在标准错误输出，"
+                         "命令行启动可查看控制台）。");
+        return nullptr;
     }
     std::cout << "Vulkan: " << VK::VersionString() << std::endl;
     std::cout << "GPU: " << VK::DeviceName() << std::endl;
-    Renderer::Init();       // 渲染器
-    init_managers();        // 场景与预制体
     init_camera();          // 摄像机
     // 重建按键映射（不依赖ImGui，可提前）
     INPUTS::RebuildKeyMappings();
@@ -34,14 +75,14 @@ GLFWwindow* Init(int argc, char* argv[]) {
     // 按配置中保存的语言代码加载（支持重启后保持语言切换结果）
     Lang::Load(Settings::Data().language);
 
-    SCENE_MNG->Init();      // 场景管理器
-    UIMng::Init();          // GUI（此处创建ImGui上下文）
+    Scenes::Library().Load();   // 扫描并加载场景配置
+    UI::Init();                 // GUI（创建 ImGui 上下文、字体与主题）
     if (!VK::InitImGuiBackend()) {
         std::cerr << "[INITER_ERROR] ImGui Vulkan 后端初始化失败" << std::endl;
     }
-    // 应用主题：UIMng::Init()已按Data().theme配置了初始样式，这里同步响应式基准
-    UIMng::SetTheme(Settings::Data().theme);
-    // 应用设置：必须在UIMng::Init()之后，因为ApplyVideo会使用ImGui::GetIO()
+    // 应用主题：UI::Init() 已按 Data().theme 配置初始样式，这里同步响应式缩放基准
+    UI::SetTheme(Settings::Data().theme);
+    // 应用设置：必须在 UI::Init() 之后，因为 ApplyVideo 会使用 ImGui::GetIO()
     Settings::ApplyAll(Camera::GetCamera());
 
     /* ----------结束------------*/
@@ -69,7 +110,8 @@ void parsing_arguments(int argc, char* argv[]) {
     }
 }
 // 程序核心初始化（GLFW、线程池等）
-void init_program_core() {
+// 返回false表示GLFW初始化失败（线程池已回收），调用方应终止启动。
+bool init_program_core() {
 
     // 分配线程数量：默认异步模式用CPU核心数，同步安全模式只需1个
     unsigned int cores = std::thread::hardware_concurrency();
@@ -80,18 +122,13 @@ void init_program_core() {
     // 初始化GLFW（仅窗口/输入，不创建任何图形上下文；渲染上下文由Vulkan后端创建）
     if (!glfwInit()) {
         std::cerr << "[INITER_ERROR] GLFW初始化失败" << std::endl;
-        exit(EXIT_FAILURE);
+        Loaders::Resource::Shutdown();
+        return false;
     }
     glfwSetErrorCallback([](int error, const char* what) {
         std::cerr << "[INITER_ERROR] GLFW错误 " << error << ": " << what << std::endl;
     });
-}
-// 初始化管理器
-void init_managers() {
-    // 创建场景和光源管理器
-    SCENE_MNG = SceneMng::CreateInst();
-    LIGHT_MNG = LightMng::CreateInst();
-    MODEL_MNG = ModelMng::CreateInst();
+    return true;
 }
 // 初始化相机
 void init_camera() {

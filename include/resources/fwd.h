@@ -1,8 +1,5 @@
 // include/resources/fwd.h
 #pragma once
-#include <memory>
-#include <unordered_map>
-#include "kits/strings.h"
 
 namespace Cubewright {
     // 前向声明

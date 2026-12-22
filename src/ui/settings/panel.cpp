@@ -1,4 +1,5 @@
 // src/ui/settings/panel.cpp
+// 设置内容面板：绘制左侧分类选项卡与右侧各设置页内容。
 #include "pch.h"
 #include "ui/settings/_all.h"
 #include "utils/font_defines.h"

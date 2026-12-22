@@ -1,7 +1,7 @@
 // src/resources/lang.cpp
+// 多语言文本管理：扫描并加载 resources/lang 下的 .lang 文件，提供按键查找与当前语言切换。
 #include "pch.h"
-#include "resources/lang.h"
-#include <filesystem>
+#include "utils/paths.h"
 
 namespace Cubewright {
 
@@ -16,11 +16,12 @@ const std::vector<Lang::LanguageInfo>& Lang::Available() {
         std::vector<LanguageInfo> result;
         namespace fs = std::filesystem;
         std::error_code ec;
-        if (!fs::exists(DIR, ec) || !fs::is_directory(DIR, ec)) {
-            std::cerr << "[Lang] 语言目录不存在: " << DIR << std::endl;
+        const string langDir = Paths::ResourcePath("lang/");
+        if (!fs::exists(langDir, ec) || !fs::is_directory(langDir, ec)) {
+            std::cerr << "[Lang] 语言目录不存在: " << langDir << std::endl;
             return result;
         }
-        for (const auto& entry : fs::directory_iterator(DIR, ec)) {
+        for (const auto& entry : fs::directory_iterator(langDir, ec)) {
             if (ec) break;
             if (!entry.is_regular_file(ec)) continue;
             if (entry.path().extension() != ".lang") continue;
@@ -68,7 +69,7 @@ const std::vector<Lang::LanguageInfo>& Lang::Available() {
 }
 
 bool Lang::Load(const string& langCode) {
-    string path = string(DIR) + langCode + ".lang";
+    string path = Paths::ResourcePath("lang/") + langCode + ".lang";
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "[Lang] 无法打开语言文件: " << path << std::endl;

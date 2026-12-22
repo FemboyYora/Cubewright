@@ -11,15 +11,13 @@
 //   -计算着色器（路径追踪/降噪/主射线调试）使用显式绑定的描述符集合。
 #pragma once
 
-#ifndef VK_USE_PLATFORM_WIN32_KHR
+// 仅在 Windows 下启用 Win32 平台声明；Linux/macOS 由 GLFW 选择各自的表面扩展
+#if defined(_WIN32) && !defined(VK_USE_PLATFORM_WIN32_KHR)
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <cstddef>
-#include <string>
-#include <vector>
-#include "kits/glm.h"
 
 struct GLFWwindow;
 

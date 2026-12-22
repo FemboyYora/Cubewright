@@ -1,10 +1,10 @@
 // src/ui/settings/window.cpp
+// 设置窗口（Modal）：维护打开/关闭状态与窗口外观，组合分类面板供主菜单和暂停菜单复用。
 #include "pch.h"
 #include "ui/settings/window.h"
 #include "ui/settings/_all.h"
 #include "ui/widgets.h"
 #include "ui/theme.h"
-#include "core/settings.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 
@@ -27,7 +27,7 @@ void SettingsWindow::Render() {
     }
 
     // 居中、固定尺寸（响应式）
-    const ImVec2 center = UIMng::GetWindowCenter(window);
+    const ImVec2 center = GetWindowCenter(window);
     m_WindowSize = US::S(1680.0f, 1024.0f);
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(m_WindowSize, ImGuiCond_Always);
@@ -72,7 +72,7 @@ void SettingsWindow::Render() {
 
 void SettingsWindow::DrawBackground(ImVec2 p_min, ImVec2 p_max, float rounding) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (UIMng::IsLightTheme()) {
+    if (IsLightTheme()) {
         dl->AddRectFilledMultiColor(p_min, p_max,
             ImColor(0.90f, 0.92f, 0.96f, 0.98f), ImColor(0.87f, 0.89f, 0.94f, 0.98f),
             ImColor(0.93f, 0.94f, 0.98f, 0.98f), ImColor(0.89f, 0.91f, 0.96f, 0.98f));
@@ -123,7 +123,7 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
     if (WrappedButton((string(ICON_FA_UNDO " ") + L("pause.reset")).c_str(), US::S(200.0f, 56.0f))) {
         Settings::ResetAndApply(Camera::GetCamera());
         Settings::Save();
-        UIMng::SetTheme(Settings::Data().theme);
+        SetTheme(Settings::Data().theme);
     }
     ImGui::PopStyleColor(3);
 

@@ -1,14 +1,11 @@
 // src/ui/edit/picking.cpp
+// 编辑模式点选：将鼠标位置转换为世界射线，与模型/预制体包围球求交以确定选中对象。
 #include "pch.h"
 #include "ui/edit/picking.h"
-#include "core/camera.h"
 #include "resources/model.h"
+#include "resources/model_registry.h"
 #include "prefabs/preset_registry.h"
 #include "graphics/bound_sphere.h"
-
-namespace Cubewright {
-    extern std::vector<Model*> MODEL_POINTERS;
-}
 
 namespace Cubewright::UI {
 
@@ -39,7 +36,7 @@ PickResult PickModelAtScreen(float mx, float my, int viewportW, int viewportH) {
     const float focalY = float(viewportH) * 0.5f / glm::tan(glm::radians(cam->attribute.zoom) * 0.5f);
 
     float bestScore = FLT_MAX;
-    for (auto* m : MODEL_POINTERS) {
+    for (auto* m : ModelRegistry::All()) {
         if (!m || !m->IsReady()) continue;
         const auto& bs = m->bounds;
         if (bs.Rad <= 0.0f || bs.Rad > 50.0f) continue; // 跳过地形等巨型包围球

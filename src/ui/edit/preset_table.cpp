@@ -1,4 +1,5 @@
 // src/ui/edit/preset_table.cpp
+// 编辑模式-预制体实例列表：显示已放置实例、支持选中/编辑参数与删除。
 #include "pch.h"
 #include "ui/edit/preset_table.h"
 #include "ui/edit/model_table.h"

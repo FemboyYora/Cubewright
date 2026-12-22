@@ -1,6 +1,7 @@
 // src/scenes/scene_info.cpp
+// 场景元数据解析：从 scene_info.json 读取 id、名称、描述、预览图与预制体引用列表。
 #include "pch.h"
-#include "scenes/base.h"
+#include "scenes/scene_info.h"
 
 namespace Cubewright::Scenes {
 

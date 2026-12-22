@@ -1,6 +1,8 @@
-// src/ui/panels/paralist_area.cpp
+// src/ui/presetlib/paralist_area.cpp
+// 预设库右侧参数区：编辑所选预制体的位置、旋转、缩放、颜色/强度等参数并触发放置。
 #include "pch.h"
-#include "ui/presetlib/_areas.h"
+#include "ui/presetlib/paralist_area.h"
+#include "ui/presetlib/presetlist_area.h"
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
 

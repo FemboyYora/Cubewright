@@ -48,20 +48,22 @@ Just run `bin/Cubewright.exe`. On first launch you can switch the render pipelin
 
 ### Building from source
 
-**Requirements**: Windows + MinGW-w64 (C++23) + CMake (≥ 3.15, using the `MinGW Makefiles` generator) + a Vulkan 1.3 capable GPU driver.
+**Requirements**: GCC with C++23 support (`gcc`/`g++` on PATH) + CMake (≥ 3.25) + the `Ninja` generator (`ninja` on PATH) + a Vulkan 1.3 capable GPU driver.
 
-Third-party dependencies are provided through two environment variables:
+Third-party dependencies are provided through the following environment variables (or CMake cache variables with the same names). The expected directory layout is `<root>/include`, `<root>/lib`, `<root>/bin`:
 
-- `PDT_I`: third-party include root (contains `imgui/`, `assimp/`, `stb/`, `tinybvh/`, `NRD/Include/`, etc.)
-- `PDT_L`: third-party library directory (contains `glfw3`, `libassimp`, `libNRD.a`, `vulkan-1.dll`, etc.)
+- `CUBEWRIGHT_THIRD_PARTY_DIR` (recommended): third-party dependency root, e.g. `D:\PDT-C` (containing `include/`, `lib/`, `bin/`)
+- `CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR` (optional): third-party include directory, defaults to `<root>/include`
+- `CUBEWRIGHT_THIRD_PARTY_LIB_DIR` (optional): third-party library directory, defaults to `<root>/lib`
 
 ```bat
-set PDT_I=<include path>
-set PDT_L=<lib path>
+set CUBEWRIGHT_THIRD_PARTY_DIR=<deps root>
 
 cmake --preset release
-cmake --build <build path>
+cmake --build --preset release
 ```
+
+> For a debug build use `cmake --preset debug && cmake --build --preset debug`.
 
 Outputs go straight to `bin/Cubewright.exe` and `lib/`.
 
@@ -136,7 +138,7 @@ python .tools/compile_shaders.py --check  :: validate only, write nothing
 | UI | Dear ImGui (Vulkan backend, dynamic fonts and localization) |
 | Models / textures / fonts | Assimp, stb_image / stb_image_resize2, FreeType |
 | Math / config | GLM, JSON |
-| Language / build | C++23, CMake (`MinGW Makefiles`) |
+| Language / build | C++23, CMake (`Ninja` generator) |
 
 ## 🗺️ Roadmap
 

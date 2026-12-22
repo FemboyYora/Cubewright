@@ -6,9 +6,6 @@
 #pragma once
 
 #include "graphics/vk.h"
-#include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace Cubewright {
 class Camera;

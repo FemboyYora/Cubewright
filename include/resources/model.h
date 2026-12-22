@@ -2,14 +2,14 @@
 #pragma once
 #include "graphics/bound_sphere.h"
 #include "graphics/lod.h"
-#include "managers/model_getter.h"
 #include "ui/fwd.h"
+
+namespace Cubewright::Utils { struct ModelConfig; }
 
 namespace Cubewright {
 
-class Model : public Managers::ModelGetter {
+class Model {
 
-    friend class Managers::ModelGetter;
     friend class UI::ModelTablePanel;
 
 public:
@@ -40,6 +40,37 @@ public:
         const std::vector<SkL*>& skyLights,
         const std::vector<AL*>& areaLights
     );
+
+    // ----------------属性初始化与访问 ----------------
+    void InitModelAttri(const Utils::ModelConfig& config);
+
+    std::atomic<bool>& SetMeshMarker();
+    std::atomic<bool>& SetLoadingMarker();
+    void SetID(const string& id);
+    void SetName(const string& name);
+    void SetType(const string& type);
+    void SetPosition(vec3 pos);
+    void SetRotation(vec3 rotation);
+    void SetScale(vec3 scale);
+    void SetTransform(const vec3& pos, vec3 rotation, const vec3& scale);
+    void SetShaderPaths(const string& vsh_path, const string& fsh_path);
+    // 直接赋值完整路径（不再加 VSH_PATH/FSH_PATH 前缀），用于继承场景已有模型的着色器
+    void SetShaderPathsRaw(const string& vsh_full, const string& fsh_full);
+    void SetModelMatrix(const mat4& matrix);
+    void CreateShader();
+
+    MeshArray& GetMeshes();
+    const mat4& GetModelMatrix() const;
+    bool IsReady() const;
+    const std::atomic<bool>& isLoading() const;
+    vec3 GetPosition() const;
+    vec3 GetRotation() const;
+    vec3 GetScale() const;
+    string GetID() const;
+    string GetName() const;
+    string GetType() const;
+    string GetVshPath() const;
+    string GetFshPath() const;
 
 private:
     // 模型的基本属性(不可见)

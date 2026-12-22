@@ -1,10 +1,10 @@
 // src/loaders/resource.cpp
+// 加载器 IO 线程池：初始化/关闭工作线程、投递 IO 任务并执行任务循环。
 #include "pch.h"
 #include "loaders/resource.h"
 
 // 别名
 using RL = Cubewright::Loaders::Resource;
-using DTS = Cubewright::Diagnostic::ThreadState;
 
 namespace Cubewright {
 
@@ -24,13 +24,8 @@ void RL::Init(int ioThreads) {
     for(int i=0; i<ioThreads; ++i) {
 
         s_IOThreads.emplace_back([]{
-            // Diagnostic记录
-            auto& diag = Diagnostic::Get();
-            const auto tid = std::this_thread::get_id();
-            diag.ReportThreadState(tid, DTS::Created);
-
             // 线程启动运行循环
-            RunningLoop(diag, tid);
+            RunningLoop();
         });
     }
 }
@@ -44,10 +39,10 @@ bool RL::IsIOThread() {
 }
 
 // s_Running=true时循环执行
-void RL::RunningLoop(Diagnostic& diag, const TID& tid) {
+void RL::RunningLoop() {
+    const auto tid = std::this_thread::get_id();
     while (s_Running) {
         // 阻塞等待任务（由条件变量唤醒，无任务时不占用CPU）
-        diag.ReportThreadState(tid, DTS::Waiting);
         auto task = s_IOQueue.WaitPop();
         if (!task) {
             // s_Running变为false或队列被关闭
@@ -56,7 +51,6 @@ void RL::RunningLoop(Diagnostic& diag, const TID& tid) {
         }
 
         // 处理任务
-        diag.ReportThreadState(tid, DTS::Running);
         ++s_ActiveTasks;
         try {
             if (DEBUG_INFO_LV > 1) std::cout << "IO线程ID: " << tid << " 处理任务..." << std::endl;
@@ -68,7 +62,6 @@ void RL::RunningLoop(Diagnostic& diag, const TID& tid) {
         }
         --s_ActiveTasks;
     }
-    diag.ReportThreadState(tid, DTS::Terminated);
     if (DEBUG_INFO_LV > 1) std::cout << "[THREAD] IO线程退出 ID:" << tid << std::endl;
 }
 

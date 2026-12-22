@@ -1,4 +1,5 @@
 // src/core/time.cpp
+// 帧时间计时：累计运行时间、帧间隔 deltaTime 与平滑后的 FPS 统计。
 #include "pch.h"
 
 namespace Cubewright {

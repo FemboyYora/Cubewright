@@ -1,7 +1,6 @@
 // include/ui/panels/unsaved_dialog.h
 // 未保存改动提示弹窗：退出场景/退出桌面时询问是否保存。
 #pragma once
-#include <string>
 
 namespace Cubewright::UI {
 

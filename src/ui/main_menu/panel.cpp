@@ -1,18 +1,43 @@
 // src/ui/main_menu/panel.cpp
+// 主菜单主面板：初始化并逐帧组装标题区、场景选择、预览区和底栏，管理场景卡片列表与问候语。
 #include "pch.h"
-#include "ui/main_menu/_all.h"
+#include "ui/main_menu/panel.h"
+#include "ui/main_menu/menubar.h"
+#include "ui/main_menu/preview_panel.h"
+#include "ui/main_menu/scene_selection.h"
+#include "ui/main_menu/title_section.h"
+#include "ui/main_menu/bottombar.h"
 #include "loaders/font.h"
 #include "loaders/image.h"
-#include "utils/time.h"
 #include "utils/font_defines.h"
-#include "managers/scene.h"
-#include "managers/ui.h"
+#include "scenes/scene_library.h"
+#include "ui/ui_system.h"
+#include <ctime>
 
 using TLS = Cubewright::Texture::LoadState;
 
-namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
-
 namespace Cubewright::UI {
+
+namespace {
+
+// 根据当前时间返回问候语（文案来自语言文件）
+string TimeGreeting() {
+    const std::time_t now = std::time(nullptr);
+    std::tm ltm{};
+#ifdef _WIN32
+    localtime_s(&ltm, &now);
+#else
+    localtime_r(&now, &ltm);
+#endif
+    const int hour = ltm.tm_hour;
+    if (hour >= 5 && hour < 12) return L("greeting.morning");
+    if (hour >= 12 && hour < 14) return L("greeting.noon");
+    if (hour >= 14 && hour < 18) return L("greeting.afternoon");
+    if (hour >= 18 && hour < 22) return L("greeting.evening");
+    return L("greeting.late");
+}
+
+} // namespace
 
 void MainMenuPanel::Init() {
     glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -21,7 +46,7 @@ void MainMenuPanel::Init() {
     LoadScenelistFrom();
     // 加载场景预览图
     LoadScenePreviews();
-    m_greeting = Utils::Time::get_time_greeting();
+    m_greeting = TimeGreeting();
 }
 
 void MainMenuPanel::LoadScenelistFrom() {
@@ -30,7 +55,7 @@ void MainMenuPanel::LoadScenelistFrom() {
     MainMenuBase::m_sceneList.clear();
     
     // 从场景管理器获取所有场景
-    const auto& scenes = SCENE_MNG->GetAllScenes();
+    const auto& scenes = Scenes::Library().All();
     
     // 构建场景列表
     for (const auto& [sceneID, scene] : scenes) {
@@ -50,7 +75,7 @@ void MainMenuPanel::LoadScenelistFrom() {
 
 void MainMenuPanel::LoadScenePreviews() {
     // 从场景管理器获取所有场景
-    const auto& scenes = SCENE_MNG->GetAllScenes();
+    const auto& scenes = Scenes::Library().All();
     
     for (auto& sceneItem : MainMenuBase::m_sceneList) {
         // 查找对应的场景信息
@@ -137,7 +162,7 @@ void MainMenuPanel::Render() {
         const ImVec2 p_max = ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
         
         // 背景随主题切换：深色沿用原星空渐变，浅色用柔和的浅色渐变
-        const bool light = UIMng::IsLightTheme();
+        const bool light = IsLightTheme();
         if (light) {
             draw_list->AddRectFilledMultiColor(
                 p_min, p_max,

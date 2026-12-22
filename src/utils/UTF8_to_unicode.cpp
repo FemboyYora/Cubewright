@@ -1,4 +1,5 @@
 // src/utils/UTF8_to_unicode.cpp
+// UTF-8 解码工具：从 UTF-8 字节流解析出 Unicode 码点，供字体与文本处理使用。
 
 int utf8_conv_unicode(unsigned int* out_char, const char* in_text, const char* in_text_end) {
     if (!in_text || !out_char) return 0;

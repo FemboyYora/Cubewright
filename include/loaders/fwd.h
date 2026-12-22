@@ -5,7 +5,7 @@
 // 仅为向前声明使用
 
 namespace Cubewright::Loaders {
-    class Texture;   class AsyncTexture;   class Resource;
+    class Texture;   class Resource;
     class Model;     class ModelIniter;    class Material;
     class Image;     class Font;           class ProcessTracker;
 

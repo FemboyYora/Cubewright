@@ -47,20 +47,22 @@ Cubewright/
 
 ### 从源码构建
 
-**环境要求**：Windows+MinGW-w64（支持C++23）+CMake（≥3.15，使用`MinGW Makefiles`生成器）+支持Vulkan 1.3的显卡驱动。
+**环境要求**：支持C++23的GCC（`gcc`/`g++`需在PATH中）+ CMake（≥3.25）+ Ninja生成器（`ninja`需在PATH中）+ 支持Vulkan 1.3的显卡驱动。
 
-第三方依赖通过两个环境变量提供：
+第三方依赖通过以下环境变量（或同名 CMake 缓存变量）提供，目录布局约定为 `<root>/include`、`<root>/lib`、`<root>/bin`：
 
-- `PDT_I`：第三方头文件根目录（包含`imgui/`、`assimp/`、`stb/`、`tinybvh/`、`NRD/Include/`等）
-- `PDT_L`：第三方库目录（包含`glfw3`、`libassimp`、`libNRD.a`、`vulkan-1.dll`等）
+- `CUBEWRIGHT_THIRD_PARTY_DIR`（推荐）：第三方依赖根目录，如 `D:\PDT-C`（其下包含 `include/`、`lib/`、`bin/`）
+- `CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR`（可选）：第三方头文件目录，默认 `<root>/include`
+- `CUBEWRIGHT_THIRD_PARTY_LIB_DIR`（可选）：第三方库目录，默认 `<root>/lib`
 
 ```bat
-set PDT_I=<include path>
-set PDT_L=<lib path>
+set CUBEWRIGHT_THIRD_PARTY_DIR=<deps root>
 
 cmake --preset release
-cmake --build <build path>
+cmake --build --preset release
 ```
+
+> Debug构建使用`cmake --preset debug && cmake --build --preset debug`。
 
 产物直接输出到`bin/Cubewright.exe`与`lib/`。
 
@@ -135,7 +137,7 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 | UI | DearImGui（Vulkan后端，动态字体与多语言） |
 | 模型/纹理/字体 | Assimp、stb_image/stb_image_resize2、FreeType |
 | 数学/配置 | GLM、JSON |
-| 语言/构建 | C++23、CMake（MinGW Makefiles） |
+| 语言/构建 | C++23、CMake（Ninja 生成器） |
 
 ## 🗺️路线图
 

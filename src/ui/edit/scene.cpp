@@ -1,16 +1,14 @@
 // src/ui/edit/scene.cpp
+// 编辑模式-场景页：显示场景列表与当前场景，支持保存、重置场景及相关确认弹窗与提示。
 #include "pch.h"
 #include "ui/widgets.h"
 #include "ui/screens/loading.h"
 #include "ui/edit/scene.h"
 #include "utils/font_defines.h"
 #include "loaders/model_initer.h"
+#include "scenes/scene_library.h"
 #include "prefabs/preset_registry.h"
 #include "ui/panels/unsaved_dialog.h"
-#include <filesystem>
-
-// 外部变量声明
-namespace Cubewright { extern SceneMng* SCENE_MNG; }
 
 namespace Cubewright::UI {
 
@@ -39,7 +37,7 @@ void ScenePanel::DrawToast() {
 static void ShowToast(const string& msg) { s_ToastMsg = msg; s_ToastTimer = 2.5f; }
 
 void ScenePanel::SaveCurrentScene() {
-    auto* scene = SCENE_MNG->GetCurrentScene();
+    auto* scene = Scenes::Library().Current();
     if (!scene) return;
     const string& dir = scene->GetSceneInfo().resourcePath;
     if (Prefabs::SaveSceneState(dir)) {
@@ -58,7 +56,7 @@ void ScenePanel::ClearCurrentScene() {
 
 // 执行真正重置：删除存档后重新加载当前场景（回到初始状态）
 static void DoResetScene() {
-    auto* scene = SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr;
+    auto* scene = Scenes::Library().Current();
     if (!scene) return;
     // 场景管理器以“目录名”为key，而不是scene_info.json里的id
     const string id = fs::path(scene->GetSceneInfo().resourcePath).filename().string();
@@ -133,8 +131,8 @@ void ScenePanel::Render() {
     ImGui::Text(L("edit.switch_scene").c_str());
     
     // 获取所有可用场景
-    const auto& allScenes = SCENE_MNG->GetAllScenes();
-    auto* currentScene = SCENE_MNG->GetCurrentScene();
+    const auto& allScenes = Scenes::Library().All();
+    auto* currentScene = Scenes::Library().Current();
     string currentSceneID = currentScene ? currentScene->GetID() : "";
     
     // 为每个场景创建切换按钮
@@ -198,7 +196,7 @@ void ScenePanel::ScenePreview() {
     }
     
     // 场景名称居中显示
-    const char* sceneName = SCENE_MNG->GetCurrentScene()->GetName().c_str();
+    const char* sceneName = Scenes::Library().Current()->GetName().c_str();
     ImVec2 textSize = ImGui::CalcTextSize(sceneName);
     ImVec2 textPos = ImVec2((p_min.x + p_max.x - textSize.x) * 0.5f, (p_min.y + p_max.y - textSize.y) * 0.5f);
     draw_list->AddText(textPos, IM_COL32(200, 200, 200, 255), sceneName);

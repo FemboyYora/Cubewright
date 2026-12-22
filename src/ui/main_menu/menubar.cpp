@@ -1,4 +1,5 @@
-// include/ui/main_menu/menubar.h
+// src/ui/main_menu/menubar.cpp
+// 主菜单顶栏：文件/帮助菜单（新建、打开、保存、退出、设置、关于等）。
 #include "pch.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/main_menu/menubar.h"

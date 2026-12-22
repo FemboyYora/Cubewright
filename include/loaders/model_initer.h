@@ -1,12 +1,5 @@
 // include/loaders/model_initer.h
 #pragma once
-#include "utils/json_config.h"
-#include <atomic>
-#include <functional>
-#include <memory>
-#include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace Cubewright {
 class Model;
@@ -55,7 +48,7 @@ private:
     // 这样即使超时后s_Tasks.clear()，仍在飞行的回调也持有shared_ptr，
     // 对象不会被提前销毁——消除悬空指针；最后一个持有者统一释放资源——消除泄漏。
     struct LoadGuard {
-        ::Cubewright::Model* model = nullptr;   // 成功时转移给全局MODEL_POINTERS
+        ::Cubewright::Model* model = nullptr;   // 成功时转移给 ModelRegistry
         ML* loader = nullptr;                 // 始终由guard析构释放
         std::atomic<bool> done{false};
         std::atomic<bool> failed{false};

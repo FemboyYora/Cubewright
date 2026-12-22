@@ -1,6 +1,5 @@
 // include/ui/edit/scene.h
 #pragma once
-#include "managers/scene.h"
 
 namespace Cubewright::UI {
 class EditPanel;

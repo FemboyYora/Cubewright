@@ -1,7 +1,6 @@
 // include/loaders/resource.h
 #pragma once
 #include "loaders/fwd.h"
-#include "threads/task_queue.h"
 
 namespace Cubewright {
 
@@ -9,7 +8,8 @@ class Loaders::Resource {
 public:
     static void Init(int ioThreads = 2);
     static void Shutdown();
-    static void RunningLoop(Diagnostic& diag, const TID& tid);
+    // IO 线程主循环（内部使用）
+    static void RunningLoop();
     // 当前线程是否属于IO线程池（用于避免单线程模式下的任务自等待）
     static bool IsIOThread();
     static size_t IOThreadCount() { return s_IOThreads.size(); }

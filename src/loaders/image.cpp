@@ -1,4 +1,5 @@
 // src/loaders/image.cpp
+// 图像加载：使用 stb_image 解码图片为 RGBA 数据，并提供窗口图标专用加载。
 #include "pch.h"
 #include "loaders/image.h"
 #include "loaders/progress_tracker.h"

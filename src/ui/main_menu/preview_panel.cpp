@@ -1,4 +1,5 @@
 // src/ui/main_menu/preview_panel.cpp
+// 主菜单-场景预览区：展示当前选中场景的预览图并提供加载场景按钮。
 #include "pch.h"
 #include "graphics/vk.h"
 #include "ui/widgets.h"
@@ -9,12 +10,11 @@
 #include "ui/theme.h"
 #include "loaders/font.h"
 #include "loaders/texture.h"
-#include "managers/scene.h"
+#include "scenes/scene_library.h"
 #include "ui/panels/unsaved_dialog.h"
 
 using MainMenuPanel = Cubewright::UI::MainMenuPanel;
 
-namespace Cubewright { extern Managers::SceneMng* SCENE_MNG; }
 
 namespace Cubewright::UI::MainMenu {
 
@@ -51,7 +51,7 @@ void PreviewPanel::Render() {
     // “加载场景”主按钮：仅选中场景后显示，固定在标题行右侧
     if (selected) {
         string selectedSceneID;
-        for (const auto& [id, scenePtr] : SCENE_MNG->GetAllScenes()) {
+        for (const auto& [id, scenePtr] : Scenes::Library().All()) {
             if (scenePtr->GetSceneInfo().resourcePath == selected->path) {
                 selectedSceneID = id;
                 break;

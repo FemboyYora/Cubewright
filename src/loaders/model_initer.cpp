@@ -1,9 +1,18 @@
 // src/loaders/model_initer.cpp
+// 模型加载调度：分阶段异步/同步加载场景模型与贴图、收集结果、协调光追几何快照构建并加载场景光源。
 #include "pch.h"
-#include "loaders/MIL_inc.h"
+#include "loaders/model_initer.h"
+#include "loaders/progress_tracker.h"
+#include "loaders/model.h"
 #include "loaders/resource.h"
-#include "scenes/dynamic_scene.h"
+#include "resources/model.h"
+#include "resources/model_registry.h"
+#include "utils/defines.h"
+#include "scenes/scene_library.h"
+#include "prefabs/light_loader.h"
 #include "prefabs/preset_registry.h"
+#include "ui/ui_system.h"
+#include "ui/screens/loading.h"
 #include <iomanip>
 
 namespace Cubewright {
@@ -13,21 +22,20 @@ extern bool DEBUG_SYNC_MODE;
 using UMC = Utils::JsonConfig;
 
 // 外部变量声明
-extern bool DEBUG_SYNC_MODE; extern unsigned int DEBUG_INFO_LV;
-extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
-extern SceneMng* SCENE_MNG;
+extern bool DEBUG_SYNC_MODE;
+extern unsigned int DEBUG_INFO_LV;
 
 // 并行加载起始时间（供各模型完成耗时统计）
 static timepoint_steady s_ParallelStart;
 
 // 光追几何+BVH后台构建任务：IO线程写入CPU结果，主线程在done==true后接管
 struct Loaders::ModelRTBuildJob {
-    RT::StaticScene scene;
+    RT::GeometrySnapshot geometry;
     RT::SceneTLAS tlas;
     std::atomic<bool> done{false};
     bool ok = false;         // 构建成功（在done的release之前写入）
     bool cancelled = false;  // 因取消标志提前退出
-    double sceneMs = 0.0;    // StaticScene几何整理耗时
+    double geometryMs = 0.0; // 几何快照整理耗时
     double tlasMs = 0.0;     // TLAS/BLAS构建耗时
 };
 
@@ -56,13 +64,13 @@ void MIL::InitModels() {
 bool MIL::BeginLoad() {
     if (s_LoadBegun) return true;
 
-    // 检查场景管理器是否初始化
-    if (!SCENE_MNG || !SCENE_MNG->GetCurrentScene()) {
-        throw std::runtime_error("场景管理器未初始化");
+    // 检查场景库是否已加载并选中场景
+    if (!Scenes::Library().Current()) {
+        throw std::runtime_error("场景未初始化");
     }
-    auto* scene = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene());
+    Scenes::Scene* scene = Scenes::Library().Current();
     if (!scene) {
-        throw std::runtime_error("当前场景不是动态场景类型");
+        throw std::runtime_error("场景未初始化");
     }
 
     s_LoadStart = steady_clock::now();
@@ -151,11 +159,12 @@ bool MIL::TickLoad() {
     if (glfwWindowShouldClose(WINDOW::GetWindow())) {
         // 用户关闭窗口：置取消标志让IO任务收尾，避免退出时join卡死
         s_CancelFlag.store(true);
+        Loaders::Resource::Shutdown();   // 回收IO线程，避免静态std::thread析构触发std::terminate
         glfwTerminate();
         exit(EXIT_SUCCESS);
     }
 
-    // 阶段1：模型IO全部完成→主线程按配置顺序收集到MODEL_POINTERS
+    // 阶段1：模型IO全部完成→主线程按配置顺序收集到模型注册表
     if (completed >= s_Tasks.size() && !s_ModelsCollected) {
         s_ModelsDoneTime = steady_clock::now();
         CollectResults(s_Tasks);
@@ -181,10 +190,9 @@ void MIL::StartRayTracingBuild() {
     s_RTStage = 0;
     s_RTJob.reset();
 
-    auto* scene = dynamic_cast<Scenes::DynamicScene*>(
-        SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
+    auto* scene = Scenes::Library().Current();
     if (!scene) {
-        s_RTStage = 2; // 无动态场景：跳过光追阶段
+        s_RTStage = 2; // 无场景：跳过光追阶段
         s_RTDoneTime = steady_clock::now();
         return;
     }
@@ -193,9 +201,9 @@ void MIL::StartRayTracingBuild() {
     s_RTJob = job;
     s_RTStage = 1;
 
-    // 只拷贝指针列表（数量很小），避免IO线程直接访问全局MODEL_POINTERS；
+    // 只拷贝指针列表（数量很小），避免 IO 线程直接访问模型注册表；
     // 模型对象在整个光追构建期间保持只读且不会被释放（清理路径会先WaitPendingRT）。
-    std::vector<::Cubewright::Model*> models = MODEL_POINTERS;
+    std::vector<::Cubewright::Model*> models = ModelRegistry::All();
 
     RL::EnqueueIOJob([job, models = std::move(models)]() {
         auto finish = [&job]() {
@@ -208,10 +216,10 @@ void MIL::StartRayTracingBuild() {
                 return;
             }
 
-            // 1)静态场景世界空间三角形+材质索引
+            // 1)世界空间光追几何快照（三角形+材质索引）
             auto t0 = steady_clock::now();
-            job->scene.Build(models);
-            job->sceneMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+            job->geometry.Build(models);
+            job->geometryMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
 
             if (MIL::s_CancelFlag.load()) {
                 job->cancelled = true;
@@ -221,7 +229,7 @@ void MIL::StartRayTracingBuild() {
 
             // 2)两级加速结构：每实例TinyBVH BLAS+实例包围盒TLAS
             t0 = steady_clock::now();
-            job->tlas.Build(job->scene);
+            job->tlas.Build(job->geometry);
             job->tlasMs = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
             job->ok = job->tlas.IsReady();
         } catch (const std::exception& e) {
@@ -241,12 +249,11 @@ bool MIL::PollRayTracingBuild() {
     if (s_RTStage == 2) return true;
     if (!s_RTJob || !s_RTJob->done.load(std::memory_order_acquire)) return false;
 
-    auto* scene = dynamic_cast<Scenes::DynamicScene*>(
-        SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
+    auto* scene = Scenes::Library().Current();
 
     const bool ok = s_RTJob->ok;
     const bool cancelled = s_RTJob->cancelled;
-    const double sceneMs = s_RTJob->sceneMs;
+    const double geometryMs = s_RTJob->geometryMs;
     const double tlasMs = s_RTJob->tlasMs;
     const RT::TLASStats tlasStats = s_RTJob->tlas.GetStats();
     const size_t triCount = tlasStats.blasTriangleCount;
@@ -254,10 +261,10 @@ bool MIL::PollRayTracingBuild() {
     bool uploaded = false;
     double uploadMs = 0.0;
     if (scene && ok && !cancelled && !s_CancelFlag.load()) {
-        // 主线程接管IO线程构建好的CPU结果（不触碰GL），随后创建/填充节点与三角形SSBO
+        // 主线程接管IO线程构建好的CPU结果（不触碰GPU），随后创建/填充节点与三角形SSBO
         const auto uploadStart = steady_clock::now();
-        scene->InstallRayTracingGeometry(std::move(s_RTJob->scene), std::move(s_RTJob->tlas));
-        uploaded = scene->UploadRayTracingBuffers();
+        scene->GetGeometryUpdater().Install(std::move(s_RTJob->geometry), std::move(s_RTJob->tlas));
+        uploaded = scene->GetGeometryUpdater().Upload();
         uploadMs = std::chrono::duration<double, std::milli>(steady_clock::now() - uploadStart).count();
     }
 
@@ -266,7 +273,7 @@ bool MIL::PollRayTracingBuild() {
         if (uploaded) {
             const double totalMs = std::chrono::duration<double, std::milli>(s_RTDoneTime - s_ModelsDoneTime).count();
             std::cout << "[PERF]   光追TLAS/BLAS阶段: " << std::fixed << std::setprecision(1) << totalMs
-                      << " ms (IO整理几何 " << sceneMs << " ms + IO构建TLAS/BLAS " << tlasMs
+                      << " ms (IO整理几何快照 " << geometryMs << " ms + IO构建TLAS/BLAS " << tlasMs
                       << " ms; 主线程上传 " << uploadMs << " ms; 实例 " << tlasStats.instanceCount
                       << ", TLAS 节点 " << tlasStats.tlasNodeCount
                       << ", BLAS 节点 " << tlasStats.blasNodeCount
@@ -310,11 +317,10 @@ void MIL::EndLoad() {
                   << " ms" << std::endl;
     }
 
-    auto* scene = dynamic_cast<Scenes::DynamicScene*>(
-        SCENE_MNG ? SCENE_MNG->GetCurrentScene() : nullptr);
+    auto* scene = Scenes::Library().Current();
 
     if (s_RTStage != 2) {
-        if (scene) scene->BuildRayTracingGeometry();
+        if (scene) scene->GetGeometryUpdater().BuildBlocking();
         s_RTDoneTime = steady_clock::now();
         s_RTStage = 2;
     }
@@ -325,7 +331,7 @@ void MIL::EndLoad() {
             if (prefab.type != "light") continue;
 
             string fullPath = info.resourcePath + "/" + prefab.path;
-            auto lightResult = LightMng::LoadLightConfigs(fullPath);
+            auto lightResult = Prefabs::LoadLightsFromConfig(fullPath);
 
             for (auto* light : lightResult.dirLights) scene->AddDirLight(light);
             for (auto* light : lightResult.pointLights) scene->AddPointLight(light);
@@ -336,7 +342,7 @@ void MIL::EndLoad() {
     const auto lightsDone = steady_clock::now();
     std::cout << "[PERF]   光源阶段: " << std::chrono::duration_cast<millisec>(lightsDone - s_RTDoneTime).count() << " ms" << std::endl;
 
-    UIMng::PanelUpdate();
+    UI::PanelUpdate();
     const auto panelDone = steady_clock::now();
     std::cout << "[PERF]   面板阶段: " << std::chrono::duration_cast<millisec>(panelDone - lightsDone).count() << " ms" << std::endl;
 
@@ -427,6 +433,7 @@ void MIL::WaitForAll(std::vector<ModelLoadTask>& tasks, const timepoint_steady& 
 
         if (glfwWindowShouldClose(WINDOW::GetWindow())) {
             s_CancelFlag.store(true);
+            Loaders::Resource::Shutdown();
             glfwTerminate();
             exit(EXIT_SUCCESS);
         }
@@ -442,7 +449,7 @@ void MIL::CollectResults(std::vector<ModelLoadTask>& tasks) {
         // 成功：仅在未被取消且确实完成时才接收模型
         if (guard->done.load() && guard->model && !guard->failed.load()
             && !s_CancelFlag.load()) {
-            MODEL_POINTERS.push_back(guard->model);
+            ModelRegistry::Add(guard->model);
             guard->modelTransferred.store(true);
             if (!task.preloadKey.empty()) s_PreloadedPrefabs[task.preloadKey] = guard->model;
             ValidateModelData(guard->model);
@@ -485,7 +492,7 @@ void MIL::LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& 
     });
 }
 
-// 主循环每帧调用：完成主线程回调、把成功加载的模型加入MODEL_POINTERS，并通知放置回调
+// 主循环每帧调用：完成主线程回调、把成功加载的模型加入模型注册表，并通知放置回调
 void MIL::PollPrefabModelLoads() {
     if (s_PrefabAsyncJobs.empty()) return;
     for (auto it = s_PrefabAsyncJobs.begin(); it != s_PrefabAsyncJobs.end(); ) {
@@ -496,7 +503,7 @@ void MIL::PollPrefabModelLoads() {
                         && !job->discard.load();
         if (ok) {
             job->guard->modelTransferred.store(true);
-            MODEL_POINTERS.push_back(model);
+            ModelRegistry::Add(model);
         }
         auto callback = job->onDone;
         it = s_PrefabAsyncJobs.erase(it);
@@ -555,8 +562,8 @@ void MIL::LoadSingleModel(const string& model_path, const Utils::ModelConfig& co
         LoadModelData(model_loaded, &model_loader, !DEBUG_SYNC_MODE);
         WaitForModelLoad(model_loaded);
         
-        // 储存创建好的model指针
-        MODEL_POINTERS.push_back(model);
+        // 储存创建好的 model 指针
+        ModelRegistry::Add(model);
         ValidateModelData(model);
         
         if(DEBUG_INFO_LV > 0) std::cout << "\n[INITER] 成功加载模型: " << model_path << std::endl;
@@ -586,6 +593,7 @@ void MIL::WaitForModelLoad(std::atomic<bool>& model_loaded) {
 
         // 检查窗口关闭
         if (glfwWindowShouldClose(WINDOW::GetWindow())) {
+            Loaders::Resource::Shutdown();
             glfwTerminate();
             exit(EXIT_SUCCESS);
         }

@@ -1,3 +1,5 @@
+// src/resources/mesh.cpp
+// 网格资源：保存 CPU 顶点/索引与材质贴图、生成 LOD，并在主线程上传 VBO/EBO 及按 LOD 绘制。
 #include "pch.h"
 #include "resources/texture.h"
 #include "resources/place_holder.h"

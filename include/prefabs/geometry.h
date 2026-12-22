@@ -1,7 +1,6 @@
 // include/prefabs/geometry.h
 // 程序化基础几何体：不依赖obj文件，直接在内存构造顶点/索引。
 #pragma once
-#include "resources/mesh.h"
 
 namespace Cubewright::Prefabs {
 

@@ -2,7 +2,6 @@
 // 预设库数据表：7个预制体的元数据+可编辑参数，取代硬编码数组。
 #pragma once
 #include "prefabs/geometry.h"
-#include "utils/json_config.h"
 
 namespace Cubewright { class Model; }
 

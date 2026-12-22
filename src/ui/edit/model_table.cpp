@@ -1,11 +1,13 @@
 // src/ui/edit/model_table.cpp
+// 编辑模式-模型列表：展示场景模型、选中高亮与模型属性（变换/材质/删除/传送等）编辑。
 #include "pch.h"
 #include "ui/widgets.h"
 #include "ui/edit/model_table.h"
 #include "ui/edit/preset_table.h"
 #include "resources/model.h"
+#include "resources/model_registry.h"
 #include "loaders/texture.h"
-#include "managers/scene.h"
+#include "scenes/scene_library.h"
 #include "utils/defines.h"
 #include "utils/font_defines.h"
 #include "utils/graphic_drawing.inl"
@@ -13,11 +15,6 @@
 #include "prefabs/preset_registry.h"
 #include "graphics/vk.h"
 #include "utils/defines.h"
-
-namespace Cubewright {
-    extern std::vector<::Cubewright::Model*> MODEL_POINTERS;
-    extern Managers::SceneMng* SCENE_MNG;
-}
 
 namespace Cubewright::UI {
 constexpr float CARD_SPACING_X = 8.0f;   // 卡片所在单元格的左右内边距
@@ -41,7 +38,7 @@ void CMTP::LoadPreviews() {
     // 释放上一场景的预览纹理
     s_PreviewTextures.clear();
 
-    for (auto* model : MODEL_POINTERS) {
+    for (auto* model : ModelRegistry::All()) {
         if (model == nullptr) continue;
 
         const fs::path modelDir = fs::path(model->m_Path).parent_path();
@@ -302,7 +299,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
     // 模型控制区域
     // 查找对应的模型实例
     Model* targetModel = nullptr;
-    for (auto* model : MODEL_POINTERS) {
+    for (auto* model : ModelRegistry::All()) {
         if (model->GetName() == m_SelectedModel) {
             targetModel = model;
             break;
@@ -370,7 +367,7 @@ void CMTP::RenderModelPreview() {
     // 查找选中的模型
     Model* model = nullptr;
     if (!m_SelectedModel.empty()) {
-        for (auto* m : MODEL_POINTERS) {
+        for (auto* m : ModelRegistry::All()) {
             if (m->GetName() == m_SelectedModel) { model = m; break; }
         }
     }

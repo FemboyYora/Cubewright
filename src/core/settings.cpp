@@ -1,7 +1,8 @@
 // src/core/settings.cpp
+// 应用设置：默认值、settings.json 读写、按键绑定持久化，以及视频/加载/渲染管线/控制等设置的即时应用。
 #include "pch.h"
-#include "core/settings.h"
-#include "graphics/rt_path_tracer.h"
+#include "graphics/ray_tracing/path_tracer.h"
+#include "utils/paths.h"
 
 namespace Cubewright {
     extern bool RT_DEBUG;
@@ -43,8 +44,11 @@ AppSettings MakeDefaultSettings() {
     return d;
 }
 
-// 配置文件路径（工作目录为bin/，与PREFAB_PATH等资源路径一致）
-const char* SETTINGS_PATH = "../resources/config/settings.json";
+// 配置文件路径（基于可执行文件位置解析 resources/，与工作目录无关）
+const string& SettingsPath() {
+    static const string path = Paths::ResourcePath("config/settings.json");
+    return path;
+}
 } // anonymous namespace
 
 AppSettings& Settings::Data() {
@@ -62,7 +66,7 @@ int Settings::DefaultKey(BindAction action) {
 }
 
 bool Settings::Load() {
-    std::ifstream in(SETTINGS_PATH);
+    std::ifstream in(SettingsPath());
     if (!in.is_open()) return false; // 无配置文件：静默使用默认值
 
     try {
@@ -93,7 +97,7 @@ bool Settings::Load() {
                 d.keys[i] = ka[i].get<int>();
             }
         }
-        std::cout << "[Settings] 已载入配置: " << SETTINGS_PATH << std::endl;
+        std::cout << "[Settings] 已载入配置: " << SettingsPath() << std::endl;
         return true;
     } catch (const std::exception& e) {
         std::cerr << "[Settings] 配置读取失败，使用默认值: " << e.what() << std::endl;
@@ -122,14 +126,14 @@ bool Settings::Save() {
     try {
         // 确保目录存在（resources/config可能尚未创建）
         std::error_code ec;
-        fs::create_directories(fs::path(SETTINGS_PATH).parent_path(), ec);
-        std::ofstream out(SETTINGS_PATH);
+        fs::create_directories(fs::path(SettingsPath()).parent_path(), ec);
+        std::ofstream out(SettingsPath());
         if (!out.is_open()) {
-            std::cerr << "[Settings] 配置保存失败: 无法写入 " << SETTINGS_PATH << std::endl;
+            std::cerr << "[Settings] 配置保存失败: 无法写入 " << SettingsPath() << std::endl;
             return false;
         }
         out << j.dump(2) << std::endl;
-        std::cout << "[Settings] 已保存配置: " << SETTINGS_PATH << std::endl;
+        std::cout << "[Settings] 已保存配置: " << SettingsPath() << std::endl;
         return true;
     } catch (const std::exception& e) {
         std::cerr << "[Settings] 配置保存失败: " << e.what() << std::endl;

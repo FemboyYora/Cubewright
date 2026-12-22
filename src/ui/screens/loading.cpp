@@ -1,19 +1,16 @@
 // src/ui/screens/loading.cpp
+// 加载界面：分阶段推进场景模型加载、场景状态恢复与路径追踪预热，显示进度条并切换到编辑模式。
 #include "pch.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
-#include "managers/scene.h"
+#include "scenes/scene_library.h"
 #include "loaders/model_initer.h"
 #include "loaders/font.h"
 #include "utils/font_defines.h"
-#include "core/inputs.h"
-#include "core/window.h"
 #include "prefabs/preset_registry.h"
-#include "graphics/rt_path_tracer.h"
-#include "scenes/dynamic_scene.h"
+#include "graphics/ray_tracing/path_tracer.h"
 
 namespace Cubewright {
-    extern Managers::SceneMng* SCENE_MNG;
     extern bool RT_PATH_TRACING;
     extern unsigned int DEBUG_INFO_LV;
 }
@@ -23,7 +20,7 @@ namespace Cubewright::UI {
 // 加载收尾/预热子阶段（逐帧推进一个耗时步骤，保持进度条刷新与事件响应）
 static int s_phaseStep = 0;
 static int s_warmupFrames = 0;
-static Scenes::DynamicScene* s_warmupScene = nullptr;
+static Scenes::Scene* s_warmupScene = nullptr;
 
 void LoadingScreen::Init() {
     if (s_Inited) return;
@@ -89,7 +86,7 @@ void LoadingScreen::Tick() {
     try {
         switch (s_phase) {
         case Phase::Prepare: {
-            if (!SCENE_MNG->PrepareScene(s_targetSceneID)) {
+            if (!Scenes::Library().PrepareScene(s_targetSceneID)) {
                 Abort();
                 return;
             }
@@ -116,14 +113,14 @@ void LoadingScreen::Tick() {
                 s_progress = std::max(s_progress, 0.96f);
                 s_phaseStep = 1;
             } else if (s_phaseStep == 1) {
-                if (auto* scene = SCENE_MNG->GetCurrentScene()) {
+                if (auto* scene = Scenes::Library().Current()) {
                     Prefabs::ClearInstances();
                     Prefabs::ResetCameraForScene(scene->GetSceneInfo().resourcePath, Camera::GetCamera());
                 }
                 s_progress = std::max(s_progress, 0.965f);
                 s_phaseStep = 2;
             } else if (s_phaseStep == 2) {
-                if (auto* scene = SCENE_MNG->GetCurrentScene()) {
+                if (auto* scene = Scenes::Library().Current()) {
                     Prefabs::LoadSceneState(scene->GetSceneInfo().resourcePath);
                 }
                 s_progress = std::max(s_progress, 0.97f);
@@ -133,7 +130,7 @@ void LoadingScreen::Tick() {
                 s_warmupScene = nullptr;
                 RT::PathTracer::ResetPrewarm();
                 if (RT_PATH_TRACING) {
-                    s_warmupScene = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene());
+                    s_warmupScene = Scenes::Library().Current();
                 }
                 s_warmupFrames = 0;
                 s_phaseStep = 0;
@@ -148,7 +145,7 @@ void LoadingScreen::Tick() {
         }
         case Phase::Warmup: {
             bool done = false;
-            if (!s_warmupScene || s_warmupScene != SCENE_MNG->GetCurrentScene()) {
+            if (!s_warmupScene || s_warmupScene != Scenes::Library().Current()) {
                 done = true;
             } else if (s_phaseStep == 0) {
                 // 1)创建路径追踪计算管线/描述符/图像+NRD实例（几十毫秒）
@@ -158,7 +155,7 @@ void LoadingScreen::Tick() {
             } else if (s_phaseStep == 1) {
                 // 2)推进预制体实例放置后的动态场景重建（IO线程重建、主线程上传，可跨多帧）
                 ++s_warmupFrames;
-                if (s_warmupScene->TickRayTracingUpdateForLoad() || s_warmupFrames > 1200) {
+                if (s_warmupScene->GetGeometryUpdater().TickForLoad() || s_warmupFrames > 1200) {
                     s_progress = std::max(s_progress, 0.985f);
                     s_phaseStep = 2;
                 }
@@ -168,7 +165,7 @@ void LoadingScreen::Tick() {
                     s_phaseStep = 3;
                 } else {
                     const float p = RT::PathTracer::PrewarmTexturesStep(
-                        s_warmupScene->GetRayTracingScene());
+                        s_warmupScene->GetGeometryUpdater().Geometry());
                     s_progress = std::max(s_progress, 0.985f + 0.014f * std::clamp(p, 0.0f, 1.0f));
                     if (p >= 1.0f) s_phaseStep = 3;
                 }

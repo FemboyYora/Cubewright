@@ -82,5 +82,3 @@ struct AreaLight {
 };
 
 } // namespace Cubewright::Prefabs
-
-#include "managers/light_mapper.inl"

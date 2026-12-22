@@ -4,17 +4,17 @@
 // 将光栅化颜色×阴影可见度×AO输出到交换链。
 #include "pch.h"
 #include "graphics/hybrid_renderer.h"
-#include "graphics/rt_bvh.h"
+#include "graphics/ray_tracing/bvh.h"
 #include "graphics/vk.h"
+#include "utils/paths.h"
 
 #include <cstring>
-#include <iostream>
 
 namespace Cubewright::RT {
 namespace {
 
 constexpr uint32_t kGroupSize = 8;
-constexpr const char* kHybridSpv = "../resources/shaders/spv/compute/rt_hybrid.comp.spv";
+const std::string kHybridSpv = Paths::ResourcePath("shaders/spv/compute/rt_hybrid.comp.spv");
 
 // 与rt_hybrid.comp.refl一致（成员偏移0..84）
 struct HybridUbo {
@@ -63,7 +63,7 @@ void UploadStorage(VK::BufHandle& h, const void* data, size_t bytes) {
 bool EnsureCompute(int width, int height) {
     if (g.computeFailed || !VK::IsReady()) return false;
     if (g.pipe.pipeline == VK_NULL_HANDLE) {
-        g.pipe = VK::CreateComputePipeline("hybridocc", kHybridSpv);
+        g.pipe = VK::CreateComputePipeline("hybridocc", kHybridSpv.c_str());
         if (g.pipe.pipeline == VK_NULL_HANDLE) {
             std::cerr << "[Hybrid] 遮蔽计算管线创建失败，退回无遮蔽合成" << std::endl;
             g.computeFailed = true;
@@ -117,7 +117,7 @@ bool HybridRenderer::BeginScene(int width, int height) {
     return true;
 }
 
-void HybridRenderer::Composite(const TLASBuffer& tlas, const StaticScene& scene,
+void HybridRenderer::Composite(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                                const Camera* camera, const PathTracerEnv& env,
                                const std::vector<RTLight>& lights, int width, int height) {
     (void)env;
@@ -133,7 +133,7 @@ void HybridRenderer::Composite(const TLASBuffer& tlas, const StaticScene& scene,
     }
 
     // ----------上传材质/灯光SSBO----------
-    const std::vector<RTMaterial>& materials = scene.GetMaterials();
+    const std::vector<RTMaterial>& materials = geometry.GetMaterials();
     const RTMaterial dummyMat{};
     UploadStorage(g.materialBuf,
                   materials.empty() ? static_cast<const void*>(&dummyMat) : static_cast<const void*>(materials.data()),

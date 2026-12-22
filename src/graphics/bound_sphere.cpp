@@ -1,4 +1,5 @@
 // src/graphics/bound_sphere.cpp
+// 包围球计算：根据网格顶点包围盒生成用于视锥剔除与拾取的模型包围球。
 #include "pch.h"
 #include "graphics/bound_sphere.h"
 

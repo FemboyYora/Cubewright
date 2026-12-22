@@ -1,6 +1,9 @@
 // src/ui/presetlib/panel.cpp
+// 预设库面板（编辑模式）：左右分栏组织预设列表与当前预设参数编辑区。
 #include "pch.h"
-#include "ui/presetlib/_all.h"
+#include "ui/presetlib/panel.h"
+#include "ui/presetlib/presetlist_area.h"
+#include "ui/presetlib/paralist_area.h"
 #include "ui/theme.h"
 
 namespace Cubewright::UI {

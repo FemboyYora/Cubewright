@@ -1,4 +1,5 @@
 // src/ui/widgets.cpp
+// 通用 ImGui 控件：自动换行按钮等自定义小部件。
 #include "pch.h"
 #include "ui/widgets.h"
 

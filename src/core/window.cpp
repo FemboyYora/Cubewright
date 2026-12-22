@@ -1,10 +1,10 @@
 // src/core/window.cpp
+// 窗口管理：基于 GLFW 创建主窗口、设置图标与尺寸/全屏模式，并提供窗口属性查询与事件回调。
 #include "pch.h"
-#include "threads/task_queue.h"
-#include "core/settings.h"
 #include "core/screenshot.h"
 #include "loaders/image.h"
 #include "graphics/vk.h"
+#include "utils/paths.h"
 
 namespace Cubewright {
 
@@ -19,7 +19,7 @@ void WINDOW::Init(int width, int height, const char* title) {
     if (!m_Window) { glfwTerminate(); throw std::runtime_error("[Error] 窗口创建失败"); }
 
     // 设置窗口图标（标题栏/任务栏）。加载失败时保持GLFW默认图标，不影响启动
-    if (auto icon = IL::LoadWindowIcon("../resources/images/icon/Cubewright.png")) {
+    if (auto icon = IL::LoadWindowIcon(Paths::ResourcePath("images/icon/Cubewright.png"))) {
         GLFWimage gi{};
         gi.width = icon->width;
         gi.height = icon->height;

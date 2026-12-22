@@ -1,18 +1,12 @@
 // src/prefabs/prefab_factory.cpp
+// 运行时预制体工厂：创建程序化几何体/自定义模型的 Model，并生成纯色纹理以支持颜色参数编辑。
 #include "pch.h"
 #include "prefabs/prefab_factory.h"
-#include "managers/model_getter.h"
-#include "managers/scene.h"
-#include "scenes/dynamic_scene.h"
+#include "scenes/scene_library.h"
 #include "resources/texture.h"
 #include "resources/material.h"
-#include "threads/task_queue.h"
 #include "graphics/vk.h"
 #include "utils/defines.h"
-
-namespace Cubewright {
-    extern Managers::SceneMng* SCENE_MNG;
-}
 
 namespace Cubewright::Prefabs {
 
@@ -75,7 +69,8 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     auto prim = MakePrimitive(kind, emission);
 
     auto* model = new ::Cubewright::Model("");
-    auto getter = model; // Model继承ModelGetter，可直接用其公开setter
+    // Model 本身提供服务全部属性访问器，这里直接用 model 指针
+    auto getter = model;
 
     // 纯色纹理+材质
     TexturePtr tex = CreateSolidTexture(color, alpha);
@@ -117,9 +112,8 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     getter->SetLoadingMarker().store(false);
 
     // 加入当前场景
-    if (SCENE_MNG && SCENE_MNG->GetCurrentScene()) {
-        auto* dyn = dynamic_cast<Scenes::DynamicScene*>(SCENE_MNG->GetCurrentScene());
-        if (dyn) dyn->AddModel(model);
+    if (auto* scene = Scenes::Library().Current()) {
+        scene->AddModel(model);
     }
     return model;
 }

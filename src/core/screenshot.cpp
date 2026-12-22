@@ -1,10 +1,10 @@
 // src/core/screenshot.cpp
+// 运行时截图：帧末读取交换链画面并通过 stb_image_write 保存为 PNG 文件。
 #include "pch.h"
 #include "core/screenshot.h"
 #include "graphics/vk.h"
 #include "ui/toast.h"
-#include "resources/lang.h"
-#include <filesystem>
+#include "utils/paths.h"
 #include <cstdio>
 #include <ctime>
 
@@ -52,8 +52,9 @@ void Screenshot::EndFrame() {
     if (!VK::TakeScreenshot(rgba, w, h)) return;
 
     namespace fs = std::filesystem;
-    // 工作目录为 bin/，截图保存到项目根目录下的 screenshots/
-    const fs::path dir = fs::path("..") / "screenshots";
+    // 截图保存到 resources 同级的 screenshots/（源码树布局下即项目根目录的 screenshots/），与工作目录无关
+    const fs::path resourcesDir(Paths::ResourcesDir());
+    const fs::path dir = (resourcesDir.has_parent_path() ? resourcesDir.parent_path() : fs::current_path()) / "screenshots";
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) {

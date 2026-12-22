@@ -1,10 +1,6 @@
 // src/graphics/shader.cpp
+// 模型着色器封装：Slang/SPIR-V 与反射表加载、管线缓存复用、CPU 常量缓冲写入及相机/灯光等 uniform 上传。
 #include "pch.h"
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <mutex>
-#include <unordered_map>
 
 namespace Cubewright {
 

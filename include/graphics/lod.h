@@ -1,6 +1,5 @@
 // include/graphics/lod.h
 #pragma once
-#include "resources/mesh.h"
 
 namespace Cubewright {
 

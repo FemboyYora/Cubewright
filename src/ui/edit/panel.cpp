@@ -1,20 +1,16 @@
 // src/ui/edit/panel.cpp
+// 编辑模式主面板：布局与标签页调度（场景管理/模型列表/预制体列表），处理鼠标拾取与面板切换。
 #include "pch.h"
 #include "ui/edit/panel.h"
-#include "ui/edit/_all.h"
+#include "ui/edit/scene.h"
+#include "ui/edit/preset_table.h"
+#include "ui/edit/model_table.h"
 #include "resources/model.h"
-#include "managers/model.h"
+#include "resources/model_registry.h"
 #include "utils/font_defines.h"
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
 #include "ui/edit/picking.h"
-
-// 外部变量声明
-namespace Cubewright {
-    extern std::vector<Model*> MODEL_POINTERS;
-    extern SceneMng* SCENE_MNG;
-    extern ModelMng* MODEL_MNG;
-}
 
 namespace Cubewright::UI {
 
@@ -32,7 +28,7 @@ void EditPanel::Init() {
 
     // 初始化模型列表（切换场景会重新调用，先清空避免旧场景卡片残留与重复）
     CMTP::s_AvailableModels.clear();
-    for(const auto& model : MODEL_POINTERS) {
+    for(const auto& model : ModelRegistry::All()) {
         CMTP::s_AvailableModels.push_back(model->GetName());
     }
     // 模型列表卡片的预览图（模型目录下的preview.png）
@@ -160,7 +156,7 @@ void EditPanel::CtrlPanel(Camera* camera) {
     };
 
     // 创建选项卡栏：ImGui的核心布局组件，用于组织多个功能面板
-    if (ImGui::BeginTabBar("ModelMngTabs", ImGuiTabBarFlags_None)) {
+    if (ImGui::BeginTabBar("ModelTabs", ImGuiTabBarFlags_None)) {
         // 场景管理
         if (ImGui::BeginTabItem((string(ICON_FA_EDIT " ") + L("edit.tab.scene")).c_str(), nullptr, tabFlag(0))) {
             ScenePanel::Render();
