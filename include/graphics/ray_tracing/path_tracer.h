@@ -34,7 +34,10 @@ struct PathTracerSettings {
     bool directLighting = true;  // 显式直接光采样（NEE）：方向光/点光/聚光/面光
     bool russianRoulette = true; // 俄罗斯轮盘赌（按吞吐量终止低贡献路径并补偿权重）
     int rrStartDepth = 2;        // 从第几次表面命中（0基）开始启用轮盘赌
-    // 降噪模式（下拉列表）：0=NVIDIA NRD REBLUR（默认），1=引导图À-Trous，2=无降噪
+    // 硬件加速：使用Vulkan硬件光线追踪（VK_KHR_acceleration_structure + VK_KHR_ray_query）：
+    // GPU构建BLAS/TLAS，光线求交由RT Core / Ray Accelerator完成；设备不支持时选项不可用。
+    bool hardwareAcceleration = false;
+    // 降噪模式（下拉列表）：0=NVIDIA NRD REBLUR（默认），1=引导图À-Trous，2=无降噪，3=AI降噪（DLSS RR/FSR RR，需设备与运行库支持）
     int denoiseMode = 0;
     float denoiseStrength = 1.0f; // 降噪强度0..1："无降噪←→全降噪"（NRD与À-Trous均生效；不重置累积）
     // À-Trous详细参数（denoiseMode==1或NRD不可用回退时生效）
@@ -58,6 +61,8 @@ struct PathTracerStats {
     uint32_t textureLayers = 0; // 纹理数组总层数（含白色兜底层0）
     bool denoiseEnabled = false;// 最近一帧是否启用了降噪（denoiseMode!=2）
     bool nrdActive = false;     // 最近一帧NRD（REBLUR）是否生效（false且denoiseEnabled表示À-Trous）
+    bool hardwareRayTracingActive = false; // 最近一帧是否使用硬件光追求交（RT Core/RayQuery）
+    bool aiActive = false;                 // 最近一帧是否启用了AI降噪（DLSS RR）
     int denoisePasses = 0;      // 最近一帧À-Trous实际遍数（NRD生效或无降噪时为0）
     float effectiveExposure = 1.0f; // 最近一帧实际使用的曝光系数（手动值或自动曝光适应结果）
     float avgLuminance = 0.0f;  // 最近一次读取的场景对数平均亮度（自动曝光输入）
@@ -80,6 +85,12 @@ public:
     static const PathTracerStats& Stats();
 
     static bool IsReady();
+    // AI降噪（DLSS RR / FSR RR）是否可用：需设备具备AI硬件加速且工程集成对应厂商运行库。
+    // 当前构建未集成NVIDIA NGX（DLSS RR）与AMD FidelityFX（FSR RR）后端，恒为false，
+    // 设置界面据此将“AI降噪”选项置灰，路径追踪回退NRD REBLUR / À-Trous。
+    static bool AiDenoiseAvailable();
+    // AI降噪不可用/回退原因（供设置界面提示）
+    static const char* AiDenoiseStatus();
     // 加载收尾预热（主线程，逐帧调用）：提前创建计算管线/描述符/图像与NRD实例，
     // 避免场景切换完成后的第一帧一次性初始化导致界面卡住/未响应。返回true表示核心资源已就绪。
     static bool PrewarmStep();

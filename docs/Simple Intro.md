@@ -3,8 +3,10 @@
 程序语言：C/C++ (标准库版本: C++23)
 使用的图形 API：Vulkan 1.3（计算着色器+动态渲染）
 开发依赖库：Vulkan, GLFW, GLM, JSON, DearImGui, Assimp, STB_image, TinyBVH, NRD, Slang
+
 简介：Cubewright是一个以探索计算机图形学和引擎开发为目的、持续迭代的3D游戏（或者3D渲染引擎）项目。它经历了从OpenGL到Vulkan 1.3、从GLSL到Slang的整体重构，现在同时提供光栅化、光线追踪混合与路径追踪三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
-基础操作说明：WASD移动, Space/Shift上升/下降, 鼠标滚轮调整FOV, 按住ALT呼出鼠标, F11切换全屏模式
+
+基础操作说明：WASD移动, Space/Shift上升/下降, 按住ALT呼出鼠标, F11切换全屏模式（画面视野 FOV 可在“设置-图像”中调整）
 面板说明：F3调试面板，E编辑模式面板，C预设库面板，ESC暂停菜单与设置面板
 
 项目链接：https://github.com/FemboyYora/Cubewright
@@ -23,7 +25,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
    "lod": { "enabled": true, "ratios": [0.40, 0.15], "thresholds": [0.22, 0.07] }
    ```
    其中 ratios 为 LOD1/LOD2 相对原始顶点数的保留比例; thresholds 为屏幕空间覆盖率阈值(低于阈值切到更粗层级). 命令行 `-nolod` 可整体关闭 LOD 以便性能对比, `-debug2` 会输出各帧三角形分层统计.
-5. 路径追踪: 基于 Vulkan 计算着色器的迭代式蒙特卡洛路径追踪(支持 NEE 直接光采样、俄罗斯轮盘赌、纹理数组采样与 alpha 裁剪); 两级 TLAS/BLAS 加速结构, 场景模型/变换/网格变化时在 IO 线程异步重建; 降噪支持 NVIDIA NRD (REBLUR_DIFFUSE_SPECULAR, 带 G-buffer 与刚体运动向量) 与引导图 À-Trous 滤波; 自动曝光、ACES/Reinhard/Linear 色调映射与精确 sRGB 输出. 另有光追混合模式(光追阴影 + AO)与主射线遍历调试视图. 设置 > 图像中可切换管线与全部参数.
+5. 路径追踪: 基于Vulkan计算着色器的迭代式蒙特卡洛路径追踪(支持 NEE 直接光采样、俄罗斯轮盘赌、纹理数组采样与 alpha 裁剪); 两级 TLAS/BLAS 加速结构, 场景模型/变换/网格变化时在 IO 线程异步重建; 降噪支持 NVIDIA NRD (REBLUR_DIFFUSE_SPECULAR, 带 G-buffer 与刚体运动向量) 与引导图 À-Trous 滤波; 自动曝光、ACES/Reinhard/Linear 色调映射与精确 sRGB 输出. 支持硬件加速(设置 > 图像 > 光追视图勾选): 设备支持 VK_KHR_acceleration_structure + VK_KHR_ray_query 时由 GPU 构建 BLAS/TLAS, 光线由 RT Core / Ray Accelerator 遍历(RayQuery), 否则选项置灰回退软件 BVH. 降噪模式列表中的 AI 降噪(DLSS RR): 通过 NVIDIA NGX 光线重建(DLSS Ray Reconstruction)对带噪 HDR 辐射度 + G-buffer(法线/粗糙度、线性深度、运动向量、漫反射/镜面反照率、镜面命中距离)直接降噪, 运行时动态加载随程序 bin 目录部署的 nvngx.dll / _nvngx.dll / nvngx_dlssd.dll, 仅 RTX 20 系及以上显卡可用, 不可用时选项置灰并回退 NRD; AMD FSR RR 仅支持 DX12 且需 RX 9000 系, 本Vulkan后端未接入. 另有光追混合模式(光追阴影 + AO)与主射线遍历调试视图. 设置 > 图像中可切换管线与全部参数.
 
 ## TODO
 1. ~~实现全局光照(屏幕光遮蔽): 包括阴影, 全局光照衰减, 全局光照遮挡, 全局光照反射等~~ (已实现路径追踪与光追阴影/AO 混合; 屏幕空间后处理如 Bloom/体积光/SSR 待续).
@@ -38,12 +40,18 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 
 # （三）文件目录结构展示
 
-├── src/ (源文件. 以下全部文件名后缀都为cpp)
-│   ├── main (主程序入口)
+├── src/ (源文件. 除main.cpp外其余文件名后缀都为cpp)
+│   ├── main.cpp (程序入口：初始化 → 主循环 → 清理)
+│   ├── main/ (主程序阶段模块)
+│   │   ├── cleanup
+│   │   ├── init
+│   │   └── loop
 │   ├── core/ (核心模块)
 │   │   ├── camera
 │   │   ├── inputs
 │   │   ├── monitor
+│   │   ├── screenshot
+│   │   ├── settings
 │   │   ├── task_queue
 │   │   ├── time
 │   │   └── window
@@ -57,18 +65,20 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   ├── resource
 │   │   └── texture
 │   ├── resources/ (资源模块)
+│   │   ├── lang
+│   │   ├── material
+│   │   ├── mesh
 │   │   ├── model
 │   │   ├── model_registry
 │   │   ├── place_holder
-│   │   ├── texture
-│   │   ├── material
-│   │   └── mesh
+│   │   └── texture
 │   ├── graphics/ (图形模块)
 │   │   ├── bound_sphere
 │   │   ├── lod
 │   │   ├── shader
 │   │   ├── hybrid_renderer
-│   │   ├── vulkan/ (Vulkan 后端)
+│   │   ├── stb_image_resize_impl
+│   │   ├── vulkan/ (Vulkan后端)
 │   │   │   ├── buffer
 │   │   │   ├── commands
 │   │   │   ├── context
@@ -76,101 +86,110 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   │   ├── memory
 │   │   │   ├── pipeline
 │   │   │   ├── raster
+│   │   │   ├── raytracing (VK_KHR_acceleration_structure: GPU 构建 BLAS/TLAS + RayQuery 硬件光追支持)
 │   │   │   ├── swapchain
 │   │   │   └── texture
 │   │   └── ray_tracing/ (光追模块)
 │   │       ├── bvh
 │   │       ├── bvh_buffer
 │   │       ├── frame
-│   │       ├── gbuffer
 │   │       ├── geometry_snapshot
 │   │       ├── geometry_updater
 │   │       ├── lights
+│   │       ├── dlss_rr (NVIDIA DLSS Ray Reconstruction: NGX 动态加载与逐帧评估)
 │   │       ├── nrd
 │   │       ├── path_tracer
 │   │       └── render
 │   ├── utils/ (工具模块)
+│   │   ├── UTF8_to_unicode
 │   │   ├── json_config
-│   │   ├── string_conv
-│   │   └── UTF8_to_unicode
+│   │   ├── paths
+│   │   └── string_conv
 │   ├── prefabs/ (预制体模块)
-│   │   ├── lights
+│   │   ├── geometry
 │   │   ├── light_loader
-│   │   └── volum_beam
-│   ├── ui/ (UI模块)
-│   │   ├── panels/
-│   │   │   ├── control
-│   │   │   ├── debug
-│   │   │   └── pause
-│   │   ├── main_menu/ (主菜单)
-│   │   │   ├── bottombar
-│   │   │   ├── menubar
-│   │   │   ├── panel
-│   │   │   ├── preview_panel
-│   │   │   ├── scene_selection
-│   │   │   └── title_section
-│   │   ├── settings/ (设置)
-│   │   │   ├── about_section
-│   │   │   ├── audio
-│   │   │   ├── control
-│   │   │   ├── game
-│   │   │   ├── panel
-│   │   │   └── video
-│   │   ├── presetlib/ (预设库)
-│   │   │   ├── panel
-│   │   │   ├── paralist_area
-│   │   │   └── presetlist_area
-│   │   ├── ui_system
-│   │   ├── edit/ (编辑模式)
-│   │   │   ├── model_table
-│   │   │   ├── panel
-│   │   │   ├── preset_table
-│   │   │   └── scene
-│   │   └── screens/
-│   │       └── loading
+│   │   ├── lights
+│   │   ├── prefab_factory
+│   │   └── preset_registry
 │   ├── scenes/ (场景模块)
 │   │   ├── scene
 │   │   ├── scene_info
 │   │   └── scene_library
-│   └── main/ (主程序阶段模块)
-│       ├── cleanup
-│       ├── init
-│       └── loop
+│   └── ui/ (UI模块)
+│       ├── about_window
+│       ├── theme
+│       ├── toast
+│       ├── ui_system
+│       ├── uiscale
+│       ├── widgets
+│       ├── panels/
+│       │   ├── control
+│       │   ├── debug
+│       │   ├── pause
+│       │   └── unsaved_dialog
+│       ├── main_menu/ (主菜单)
+│       │   ├── bottombar
+│       │   ├── menubar
+│       │   ├── panel
+│       │   ├── preview_panel
+│       │   ├── scene_selection
+│       │   └── title_section
+│       ├── settings/ (设置)
+│       │   ├── about_section
+│       │   ├── audio
+│       │   ├── control
+│       │   ├── generic
+│       │   ├── panel
+│       │   ├── video
+│       │   └── window
+│       ├── presetlib/ (预设库)
+│       │   ├── panel
+│       │   ├── paralist_area
+│       │   └── presetlist_area
+│       ├── edit/ (编辑模式)
+│       │   ├── model_table
+│       │   ├── panel
+│       │   ├── picking
+│       │   ├── preset_table
+│       │   └── scene
+│       └── screens/
+│           └── loading
 │
 ├── include/ (头文件. 格式为.h后缀)
 │   ├── 与src保持镜像结构. 与之不同的是可能会多出一些头文件专属文件(见下面).
 │   ├── 向前声明文件(格式为<源文件名>_fwd.h)
-│   ├── 头文件整合文件(格式为<源文件名>_inc.h)
+│   ├── 头文件整合文件(格式为<源文件名>_inc.h / _all.h)
 │   ├── 内联文件(格式为<源文件名>.inl)
 │   ├── 基类文件(格式为<源文件名>_base.h)
 │   ├── 宏定义文件(格式为<源文件名>_defines.h)
+│   ├── kits/ (第三方库统一包含封装: imgui/glfw/glm/assimp/json/...)
 │   └── pch.h (预编译头文件. 包含了常用的C++标准库、第三方库, 项目中部分高频+大体积+不常修改的头文件)
 │
 └── resources/ (资源文件)
-    ├── animations/ (动画文件)
-    │   └── (动画元数据文件, 暂无内容)
-    ├── shaders/ (Slang 着色器源码文件 .slang 与编译产物 spv/)
-    │   ├── core/ (核心着色器)
-    │   │   ├── fragment/ (片段着色器)
-    │   │   ├── vertex/ (顶点着色器)
-    │   │   ├── geometry/ (几何着色器)
-    │   │   └── compute/ (计算着色器)
-    │   └── post/ (后处理着色器)
-    │       └── 文件夹结构与core相同
+    ├── config/ (应用配置文件)
+    │   └── settings.json (分辨率/全屏/垂直同步/HUD/语言/主题/渲染管线/FOV/按键绑定/鼠标灵敏度/路径追踪硬件加速与降噪模式等)
     ├── fonts/ (字体文件)
-    │   └── (ttf文件)
-    ├── prefabs/ (预设库资源，暂无实装功能)
-    ├── textures/ (纹理文件)
-    ├── sounds/ (音频文件)
     ├── images/ (图像文件)
-    └── scenes/ (场景文件)
-        └── (场景名)
-            ├── scene_info.json (场景配置文件)
-            ├── preview.png (场景预览图)
-            ├── data/
-            │   └── camera.json (相机配置文件)
-            ├── models/
-            │   ├── models.json (模型配置文件)
-            │   └── (模型文件夹，如 kokomi/、lawn/)
-            └── lights/
-                └── lights.json (光源配置文件)
+    │   └── icon/ (应用图标 .png/.ico)
+    ├── lang/ (多语言文本)
+    ├── prefabs/ (预制体资源)
+    ├── textures/ (纹理文件)
+    ├── scenes/ (场景文件)
+    │   └── (场景文件夹，如 Cornell-Box、Flat-Grassland、Forest-Night等)
+    │       ├── scene_info.json (场景配置文件)
+    │       ├── preview.png (场景预览图)
+    │       ├── data/
+    │       │   ├── camera.json (相机默认视角配置；每次加载场景均以此为准)
+    │       │   └── editor_state.json (场景编辑存档：仅保存模型/预制体摆放，不再覆盖相机视角)
+    │       ├── models/
+    │       │   ├── models.json (模型配置文件)
+    │       │   └── (模型文件夹，内含obj、mtl、纹理等)
+    │       └── lights/
+    │           └── lights.json (光源配置文件)
+    └── shaders/ (slang着色器源码文件与编译产物)
+        ├── common/
+        ├── compute/
+        ├── fragment/
+        ├── geometry/
+        ├── vertex/
+        └── spv/ (slangc预编译产物.spv与UBO反射表.refl，子目录结构与源码一致)

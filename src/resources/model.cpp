@@ -181,19 +181,19 @@ void Model::InitModelAttri(const Utils::ModelConfig& config) {
     m_ID = config.id;
     m_Name = config.name;
     m_Type = config.type;
-    // 自定义模型预制体传入的是完整路径（已含 VSH_PATH/FSH_PATH），避免重复拼接
+    // 自定义模型预制体传入的是完整路径（已含VSH_PATH/FSH_PATH），避免重复拼接
     m_vshPath = config.vsh_path.rfind(VSH_PATH, 0) == 0 ? config.vsh_path : VSH_PATH + config.vsh_path;
     m_fshPath = config.fsh_path.rfind(FSH_PATH, 0) == 0 ? config.fsh_path : FSH_PATH + config.fsh_path;
     m_IconPath = config.icon_path.empty() ? string()
                : (config.icon_path.rfind(config.baseDir, 0) == 0 ? config.icon_path : config.baseDir + config.icon_path);
     m_Description = config.description;
 
-    // LOD 配置
+    // LOD配置
     m_LODConfig.enabled = config.lod_enabled;
     m_LODConfig.ratios = config.lod_ratios;
     m_LODConfig.thresholds = config.lod_thresholds;
 
-    // transform 三要素（位置、旋转、缩放）
+    // transform三要素（位置、旋转、缩放）
     m_PosCopy = m_Position = config.position;
     m_RotCopy.x = m_Rotation.x = config.rotation.x;
     m_RotCopy.y = m_Rotation.y = config.rotation.y;
@@ -209,6 +209,8 @@ std::atomic<bool>& Model::SetLoadingMarker() { return m_isLoading; }
 void Model::SetID(const string& id) { m_ID = id; }
 void Model::SetName(const string& name) { m_Name = name; }
 void Model::SetType(const string& type) { m_Type = type; }
+void Model::SetPrefabInstance(bool isPrefab) { m_IsPrefabInstance = isPrefab; }
+bool Model::IsPrefabInstance() const { return m_IsPrefabInstance; }
 
 void Model::SetPosition(vec3 pos) {
     m_Position = pos;

@@ -93,6 +93,8 @@ bool UpdateInstance(size_t index, const PresetParams& params);
 void ClearInstances();
 // 删除实例（同时从场景中移除对象）
 bool DeleteInstance(size_t index);
+// 模型对象被外部删除（如模型列表）时，移除引用它的几何/自定义模型预制体记录，避免预制体列表悬空指针
+bool ForgetModelInstance(::Cubewright::Model* model);
 // 克隆实例（复制参数新建一个，名称自动编号）
 bool CloneInstance(size_t index);
 // 传送实例到相机前方

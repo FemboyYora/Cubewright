@@ -37,13 +37,6 @@ void Camera::ProcMouseMovement(float xoffset, float yoffset, bool constrainPitch
     UpdateCameraVec();
 }
 
-// 处理滚轮
-void Camera::ProcMouseScroll(float yoffset) {
-    attribute.zoom -= yoffset;
-    if (attribute.zoom < 1.0f) attribute.zoom = 1.0f;
-    if (attribute.zoom > 45.0f) attribute.zoom = 45.0f;
-}
-
 //跳跃(未时装)
 void Camera::Jump(float velocity) { Position.y += velocity; }
 

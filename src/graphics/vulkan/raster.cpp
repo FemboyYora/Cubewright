@@ -1,5 +1,5 @@
 // src/graphics/vulkan/raster.cpp
-// 离屏光栅通道与模型绘制：场景/预览 RenderTarget 创建与按需重建、Begin/EndSceneRaster、模型网格绘制记录、当前激活着色器，以及 GPU 计时。
+// 离屏光栅通道与模型绘制：场景/预览RenderTarget创建与按需重建、Begin/EndSceneRaster、模型网格绘制记录、当前激活着色器，以及GPU计时。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 
@@ -206,7 +206,7 @@ void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t inde
     vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
 }
 
-// GPU 计时
+// GPU计时
 void TimerBegin() {
     if (!g || !g->frameActive || g->timerInFrame) return;
     vkCmdResetQueryPool(g->cmd, g->timerPool, 0, 2);

@@ -5,6 +5,7 @@
 #include "loaders/image.h"
 #include "graphics/vk.h"
 #include "utils/paths.h"
+#include "ui/widgets.h"
 
 namespace Cubewright { extern const char* APPLICATION_VERSION; }
 
@@ -39,8 +40,11 @@ static ImTextureID GetLogoTex() {
 
 void AboutSection::Render() {
 
+    // 紧凑行距：设置-关于 页与独立关于窗口共用，减少空白以便一屏展示全部内容
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, US::S(15.0f, 8.0f));
+
     // Logo区域（应用图标，正方形居中）
-    const float logoSize = US::S(120.0f);
+    const float logoSize = US::S(104.0f);
     const ImTextureID logoTex = GetLogoTex();
     if (logoTex) {
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - logoSize) * 0.5f);
@@ -55,7 +59,7 @@ void AboutSection::Render() {
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(L("settings.about.subtitle").c_str()).x) * 0.5f);
     ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), L("settings.about.subtitle").c_str());
     
-    ImGui::Dummy(US::S(0.0f, 20.0f));
+    ImGui::Dummy(US::S(0.0f, 12.0f));
     
     // 开发团队
     ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.about.team").c_str());
@@ -72,7 +76,7 @@ void AboutSection::Render() {
         ImGui::EndTooltip();
     }
 
-    ImGui::Dummy(US::S(0.0f, 20.0f));
+    ImGui::Dummy(US::S(0.0f, 12.0f));
     
     // 技术特性
     ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.about.features").c_str());
@@ -82,24 +86,39 @@ void AboutSection::Render() {
     ImGui::BulletText(L("settings.about.f2").c_str());
     ImGui::BulletText(L("settings.about.f3").c_str());
     
-    ImGui::Dummy(US::S(0.0f, 20.0f));
+    ImGui::Dummy(US::S(0.0f, 12.0f));
     
 
     ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.about.about_author").c_str());
     ImGui::Separator();
     ImGui::TextWrapped(L("settings.about.desc").c_str());
     
-    ImGui::Dummy(US::S(0.0f, 10.0f));
+    ImGui::Dummy(US::S(0.0f, 6.0f));
+    // 作者链接：悬停显示半透明字符底纹，点击B站/GitHub用默认浏览器打开，点击QQ复制号码
     ImGui::Text(L("settings.about.bilibili").c_str());
     ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), "https://space.bilibili.com/23009587");
-    
-    ImGui::Text("GitHub: ");
-    ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), "https://github.com/FemboyYora");
+    {
+        const char* url = "https://space.bilibili.com/23009587";
+        LinkText(url, url);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url);
+    }
 
-    ImGui::Text("QQ: ");
+    ImGui::Text(L("settings.about.github").c_str());
     ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), "1424040082");
+    {
+        const char* url = "https://github.com/FemboyYora";
+        LinkText(url, url);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url);
+    }
+
+    ImGui::Text(L("settings.about.qq").c_str());
+    ImGui::SameLine();
+    {
+        const char* qq = "1424040082";
+        if (LinkText(qq, nullptr)) ImGui::SetClipboardText(qq);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("settings.about.copy_qq").c_str());
+    }
+
+    ImGui::PopStyleVar();
 }
 }

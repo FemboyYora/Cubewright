@@ -1,5 +1,5 @@
 // src/graphics/shader.cpp
-// 模型着色器封装：Slang/SPIR-V 与反射表加载、管线缓存复用、CPU 常量缓冲写入及相机/灯光等 uniform 上传。
+// 模型着色器封装：Slang/SPIR-V与反射表加载、管线缓存复用、CPU常量缓冲写入及相机/灯光等uniform上传。
 #include "pch.h"
 
 namespace Cubewright {
@@ -48,7 +48,7 @@ Shader::Shader(
         return;
     }
     if (!VK::IsReady()) {
-        std::cerr << "[ERROR_SHADER] Vulkan 后端未初始化，无法创建着色器: " << vertex_path << std::endl;
+        std::cerr << "[ERROR_SHADER] Vulkan后端未初始化，无法创建着色器: " << vertex_path << std::endl;
         return;
     }
     const string vs = SpvPathFor(vertex_path, ".vert", ".spv");

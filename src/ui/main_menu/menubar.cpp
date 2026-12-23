@@ -4,6 +4,7 @@
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/main_menu/menubar.h"
 #include "ui/settings/window.h"
+#include "ui/about_window.h"
 #include "utils/font_defines.h"
 
 namespace Cubewright::UI::MainMenu {
@@ -12,7 +13,9 @@ void Menubar::Render() {
 
     // 增加菜单栏高度
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, US::S(15.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, US::S(20.0f, 8.0f));
+    // ItemSpacing同时决定下拉菜单项悬停底纹的左右/上下扩展量（Selectable向四周扩展0.5×spacing）：
+    // 加大到(34, 12)让“字符底纹”不再紧贴文字边缘，同时各项之间留出更舒适的间距。
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, US::S(34.0f, 12.0f));
     
     if (ImGui::BeginMainMenuBar()) {
         // 菜单栏高度补偿
@@ -38,7 +41,7 @@ void Menubar::Render() {
             }
             ImGui::Separator();
             if (ImGui::MenuItem(L("menu.about").c_str())) {
-                // 打开关于窗口
+                AboutWindow::Open(); // 打开独立的“关于Cubewright”窗口（内容与 设置-关于 一致）
             }
             ImGui::EndMenu();
         }

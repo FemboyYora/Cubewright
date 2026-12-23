@@ -47,7 +47,7 @@ private:
     SceneTLAS m_tlas;
     TLASBuffer m_buffer;
 
-    // 当前快照签名 vs 最近观察到的场景签名（模型列表/矩阵/网格/材质）
+    // 当前快照签名vs最近观察到的场景签名（模型列表/矩阵/网格/材质）
     bool m_hasSignature = false;
     uint64_t m_sceneSignature = 0;
     uint64_t m_observedSignature = 0;

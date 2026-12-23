@@ -1,6 +1,6 @@
 // resources/shaders/fragment/model/lib/lighting.slang (Vulkan / Slang)
-// 公共光照库：所有光源的定义与计算。场景着色器 #include 本文件即可复用。
-// 光源数据由 common/model_ubo.slang 的 FrameUBO（实例名 U）提供。
+// 公共光照库：所有光源的定义与计算。场景着色器#include本文件即可复用。
+// 光源数据由common/model_ubo.slang的FrameUBO（实例名U）提供。
 
 #define LGP_MAX_LIGHTS 16
 
@@ -12,7 +12,7 @@ float3 LGP_BlinnPhong(float3 lightDir, float3 ambient, float3 diffuseColor, floa
     return ambient + diffuseColor * diff + specularColor * spec;
 }
 
-// 矩形面光：4x4 采样近似面积积分
+// 矩形面光：4x4采样近似面积积分
 float3 LGP_Area(AreaLight light, float3 normal, float3 viewDir, float3 fragPos, float shininess) {
     float3 total = float3(0.0, 0.0, 0.0);
     const int N = 4;

@@ -1,5 +1,5 @@
 // src/loaders/resource.cpp
-// 加载器 IO 线程池：初始化/关闭工作线程、投递 IO 任务并执行任务循环。
+// 加载器IO线程池：初始化/关闭工作线程、投递IO任务并执行任务循环。
 #include "pch.h"
 #include "loaders/resource.h"
 

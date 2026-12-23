@@ -1,8 +1,9 @@
 // src/ui/ui_system.cpp
-// UI 总入口：ImGui 初始化与关闭、全局主题样式、每帧面板渲染调度及分辨率错误提示。
+// UI总入口：ImGui初始化与关闭、全局主题样式、每帧面板渲染调度及分辨率错误提示。
 #include "pch.h"
 #include "ui/ui_system.h"
 #include "ui/settings/window.h"
+#include "ui/about_window.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/edit/panel.h"
 #include "ui/edit/scene.h"
@@ -24,7 +25,7 @@ namespace {
 
 int s_Theme = 0; // 默认深色
 
-// 初始化 ImGui 库（Vulkan 后端由 VK::InitImGuiBackend() 在主流程中初始化）
+// 初始化ImGui库（Vulkan后端由VK::InitImGuiBackend()在主流程中初始化）
 void InitImGui() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -34,7 +35,7 @@ void InitImGui() {
     ImGui_ImplGlfw_InitForVulkan(WINDOW::GetWindow(), true);
 }
 
-// 配置 ImGui 的样式（theme: 0=深色，其余=浅色系）
+// 配置ImGui的样式（theme: 0=深色，其余=浅色系）
 void ConfigureImGuiStyle(int theme) {
     const bool light = (theme != 0);
 
@@ -126,7 +127,7 @@ bool IsLightTheme() { return s_Theme != 0; }
 void Init() {
     InitImGui();
 
-    // 配置 ImGui 样式（读取持久化主题，默认深色）
+    // 配置ImGui样式（读取持久化主题，默认深色）
     s_Theme = Settings::Data().theme;
     ConfigureImGuiStyle(s_Theme);
 
@@ -145,7 +146,7 @@ void PanelUpdate() {
 }
 
 void RenderLoop(GLFWwindow* window, Camera* camera) {
-    // 每帧重置交互编辑标志：面板控件 active 时会在本帧重新置位，供随后场景渲染读取
+    // 每帧重置交互编辑标志：面板控件active时会在本帧重新置位，供随后场景渲染读取
     RT_INTERACTIVE_EDIT = false;
 
     // 保存/重置成功提示（Toast，始终绘制）
@@ -154,8 +155,9 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
     // 未保存改动提示（Modal，优先级最高）
     UnsavedDialog::Render();
 
-    // 设置界面是独立 Modal，主菜单与场景中都可打开，故先于主菜单阶段的提前返回渲染
+    // 设置界面与“关于Cubewright”独立窗口均为Modal，主菜单与场景中都可打开，故先于主菜单阶段的提前返回渲染
     SettingsWindow::Render();
+    AboutWindow::Render();
 
     if (MainMenuPanel::s_isMainMenuPhase) return;
 
@@ -180,7 +182,7 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
 // 切换主题：重新生成样式并重新捕获响应式缩放基准，避免下一帧被旧基准覆盖
 void SetTheme(int theme) {
     s_Theme = theme;
-    // 先把整个样式重置为 ImGui 默认（未缩放），避免把上一帧 ScaleAllSizes 的结果
+    // 先把整个样式重置为ImGui默认（未缩放），避免把上一帧ScaleAllSizes的结果
     // 当作新基准造成逐帧累积放大；随后套用主题配色并重新捕获干净基准。
     ImGui::StyleColorsDark();
     ConfigureImGuiStyle(theme);

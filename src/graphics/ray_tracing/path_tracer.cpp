@@ -9,6 +9,7 @@
 #include "graphics/ray_tracing/frame.h"
 #include "graphics/ray_tracing/gbuffer.h"
 #include "graphics/ray_tracing/nrd.h"
+#include "graphics/ray_tracing/dlss_rr.h"
 #include "graphics/ray_tracing/geometry_snapshot.h"
 #include "graphics/vk.h"
 #include "resources/texture.h"
@@ -39,6 +40,8 @@ constexpr int kTextureArrayHighLayerThreshold = 48;
 constexpr int kTextureArrayLowSize = 512;
 
 const std::string kPathTraceSpv = Paths::ResourcePath("shaders/spv/compute/rt_path_trace.comp.spv");
+// 硬件光追变体（-DHW_RT=1）：同一源码，求交改走VK_KHR_ray_query（RT Core遍历GPU构建的BLAS/TLAS）
+const std::string kPathTraceHwSpv = Paths::ResourcePath("shaders/spv/compute/rt_path_trace_hw.comp.spv");
 const std::string kDenoiseSpv = Paths::ResourcePath("shaders/spv/compute/rt_denoise.comp.spv");
 const std::string kNrdCompositeSpv = Paths::ResourcePath("shaders/spv/compute/rt_nrd_composite.comp.spv");
 const std::string kExposureSpv = Paths::ResourcePath("shaders/spv/compute/rt_exposure.comp.spv");
@@ -113,6 +116,7 @@ static_assert(sizeof(ExposureUbo) == 16, "ExposureUbo 大小必须与 rt_exposur
 
 struct PathTracerState {
     VK::ComputePipeline compute{};
+    VK::ComputePipeline computeHw{};       // 硬件光追变体（设备支持且开启“硬件加速”时使用）
     VK::ComputePipeline denoise{};
     VK::ComputePipeline nrdComposite{};    // NRD输出合成（diff/spec YCoCg解码+albedo重调制+emission叠加）
     VK::ComputePipeline exposurePipe{};    // 自动曝光亮度采样（HDR→64x64log2亮度SSBO）
@@ -137,6 +141,17 @@ struct PathTracerState {
     VK::ImgHandle nrdOutSpec = 0;          // RGBA16F:NRD镜面输出（YCoCg+occlusion）
     VK::ImgHandle nrdCompositeImg = 0;        // RGBA32F:NRD合成结果（线性辐射度，供PresentAccumulation）
     VK::ImgHandle denoiseImg[2] = {0, 0};  // À-Trous ping-pong输出图像
+    // DLSS Ray Reconstruction引导/输入/输出（每帧由路径追踪写入，格式见rt_path_trace.slang）
+    VK::ImgHandle dlssColorIn = 0;         // RGBA16F当前帧线性HDR辐射度
+    VK::ImgHandle dlssDiffuseAlbedo = 0;   // RGBA16F漫反射反照率（线性）
+    VK::ImgHandle dlssSpecularAlbedo = 0;  // RGBA16F镜面反照率（线性）
+    VK::ImgHandle dlssNormalRoughness = 0; // RGBA16F法线rgb +粗糙度a
+    VK::ImgHandle dlssDepth = 0;           // R32F正view-space线性深度（天空65504）
+    VK::ImgHandle dlssMotion = 0;          // RG16F像素运动向量
+    VK::ImgHandle dlssSpecHitDist = 0;     // R32F镜面首段命中距离
+    VK::ImgHandle dlssOutput = 0;          // RGBA16F DLSS RR输出（线性HDR，供曝光/呈现采样）
+    bool dlssHistoryActive = false;        // 上一渲染帧DLSS RR是否实际评估成功（历史连续性）
+    bool dlssFailLogged = false;           // 评估失败日志只打印一次
     bool nrdHistoryActive = false;         // 上一渲染帧NRD是否实际运行（用于决定本帧是否需要重启历史）
     bool nrdInitLogged = false;            // NRD初始化失败日志只打印一次
     bool nrdDenoiseFailLogged = false;     // NRD记录失败日志只打印一次
@@ -146,6 +161,13 @@ struct PathTracerState {
     VK::BufHandle lightBuf = 0;            // RTLight数组（空灯光时退化为1个哑元）
     VK::BufHandle instanceMotionBuf = 0;   // 动态实例运动矩阵（每实例4×vec4=64B：prevFromCur，列主序）
     bool motionWasTransition = false;      // 上一帧绑定的是快照切换矩阵（下一帧需恢复单位阵）
+    // 硬件光追加速结构（GPU构建BLAS/TLAS）与状态
+    VK::AccelHandle hwSceneAccel = 0;      // 当前场景TLAS/BLAS句柄
+    uint64_t hwAccelGeneration = 0;        // hwSceneAccel对应的TLAS代际
+    uint64_t hwBuildFailedGeneration = 0;  // 构建失败的代际（避免同快照每帧重试）
+    VK::AccelHandle hwDummyAccel = 0;      // 占位加速结构（binding 19在软件模式下也需有效描述符）
+    bool lastHwAcceleration = false;       // 上一帧的硬件加速开关（切换时重置累积与历史）
+    bool hwPipelineFailed = false;         // 硬件光追内核创建失败（仅记录一次日志）
     VK::BufHandle ptUbo = 0;               // 路径追踪UBO
     VK::BufHandle denoiseUbos[kMaxDenoisePasses] = {}; // 降噪UBO（每遍独立缓冲，避免同一命令缓冲内互相覆盖）
     VK::BufHandle exposureSamplesBuf = 0;  // 自动曝光log2亮度样本（主机可见一致性内存，CPU回读上一帧）
@@ -529,10 +551,20 @@ void DestroyResources() {
     delImg(g.nrdCompositeImg);
     delImg(g.denoiseImg[0]);
     delImg(g.denoiseImg[1]);
+    delImg(g.dlssColorIn);
+    delImg(g.dlssDiffuseAlbedo);
+    delImg(g.dlssSpecularAlbedo);
+    delImg(g.dlssNormalRoughness);
+    delImg(g.dlssDepth);
+    delImg(g.dlssMotion);
+    delImg(g.dlssSpecHitDist);
+    delImg(g.dlssOutput);
     g.width = 0;
     g.height = 0;
     g.sampleCount = 0;
     g.nrdHistoryActive = false;
+    g.dlssHistoryActive = false;
+    g.dlssFailLogged = false;
     g.gbufLogged = false;
     g.hasSnapshot = false;
     g.autoExposureValid = false;
@@ -545,6 +577,16 @@ void EnsureResources(int width, int height) {
         g.compute = VK::CreateComputePipeline("pt", kPathTraceSpv.c_str());
         if (g.compute.pipeline == VK_NULL_HANDLE) {
             std::cerr << "[RT] 路径追踪计算管线创建失败，路径追踪视图不可用" << std::endl;
+        }
+    }
+    // 硬件光追内核（仅设备支持VK_KHR_acceleration_structure + VK_KHR_ray_query时尝试创建）
+    if (VK::SupportsRayTracing() && g.computeHw.pipeline == VK_NULL_HANDLE && !g.hwPipelineFailed) {
+        g.computeHw = VK::CreateComputePipeline("pt", kPathTraceHwSpv.c_str());
+        if (g.computeHw.pipeline == VK_NULL_HANDLE) {
+            g.hwPipelineFailed = true;
+            std::cerr << "[RT] 硬件光追路径追踪管线创建失败，将回退软件 BVH" << std::endl;
+        } else if (DEBUG_INFO_LV > 0) {
+            std::cout << "[RT] 硬件光追内核已就绪: rt_path_trace_hw.comp.spv" << std::endl;
         }
     }
     if (g.denoise.pipeline == VK_NULL_HANDLE) {
@@ -603,10 +645,14 @@ void EnsureResources(int width, int height) {
         !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufAlbedo ||
         !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
         !g.nrdOutDiff || !g.nrdOutSpec || !g.nrdCompositeImg ||
-        !g.denoiseImg[0] || !g.denoiseImg[1]) {
-        // 分辨率变化：先释放按旧分辨率分配的NRD纹理池/管线（下次使用NRD时按新分辨率重建）
+        !g.denoiseImg[0] || !g.denoiseImg[1] ||
+        !g.dlssColorIn || !g.dlssDiffuseAlbedo || !g.dlssSpecularAlbedo ||
+        !g.dlssNormalRoughness || !g.dlssDepth || !g.dlssMotion || !g.dlssSpecHitDist ||
+        !g.dlssOutput) {
+        // 分辨率变化：先释放按旧分辨率分配的NRD纹理池/管线与DLSS RR功能句柄（下次使用按新分辨率重建）
         if (width != g.width || height != g.height) {
             NrdDenoiser::Release();
+            DlssRrDenoiser::ReleaseFeature();
         }
         DestroyResources();
         g.accumImg = VK::CreateFloatImage(width, height);
@@ -622,6 +668,15 @@ void EnsureResources(int width, int height) {
         g.nrdCompositeImg = VK::CreateFloatImage(width, height);
         g.denoiseImg[0] = VK::CreateFloatImage(width, height);
         g.denoiseImg[1] = VK::CreateFloatImage(width, height);
+        // DLSS RR引导缓冲：输入（线性HDR/法线+粗糙度/线性深度/运动向量/镜面命中距离）与输出
+        g.dlssColorIn = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT);
+        g.dlssDiffuseAlbedo = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT);
+        g.dlssSpecularAlbedo = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT);
+        g.dlssNormalRoughness = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT);
+        g.dlssDepth = VK::CreateStorageImage(width, height, VK_FORMAT_R32_SFLOAT);
+        g.dlssMotion = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16_SFLOAT);
+        g.dlssSpecHitDist = VK::CreateStorageImage(width, height, VK_FORMAT_R32_SFLOAT);
+        g.dlssOutput = VK::CreateStorageImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT);
         g.width = width;
         g.height = height;
         // 新分配的累积图像内容未定义，下一帧sampleIndex=0会重置（着色器以uSampleIndex==0清空）
@@ -661,6 +716,17 @@ const PathTracerStats& PathTracer::Stats() {
     return g.stats;
 }
 
+bool PathTracer::AiDenoiseAvailable() {
+    // AI降噪：已接入NVIDIA DLSS Ray Reconstruction（NGX动态加载，RTX 20系+）。
+    // 运行库位于程序目录或PDT-C/bin（nvngx.dll / nvngx_dlssd.dll）；设备或运行库不满足时返回false。
+    // AMD FidelityFX FSR RR尚无公开可用的独立运行库接入，当前仅支持DLSS RR。
+    return DlssRrDenoiser::IsAvailable();
+}
+
+const char* PathTracer::AiDenoiseStatus() {
+    return DlssRrDenoiser::StatusString();
+}
+
 bool PathTracer::IsReady() {
     return g.compute.pipeline != VK_NULL_HANDLE && g.denoise.pipeline != VK_NULL_HANDLE && !g.initFailed;
 }
@@ -672,6 +738,7 @@ void PathTracer::RequestReset() {
 void PathTracer::Release() {
     ResetPrewarm();
     FrameContext::Get().Reset();
+    DlssRrDenoiser::Release();
     NrdDenoiser::Release();
     if (g.ptSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.ptSet); g.ptSet = VK_NULL_HANDLE; }
     for (int i = 0; i < kMaxDenoisePasses; ++i) {
@@ -680,6 +747,9 @@ void PathTracer::Release() {
     if (g.nrdCompSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.nrdCompSet); g.nrdCompSet = VK_NULL_HANDLE; }
     if (g.exposureSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.exposureSet); g.exposureSet = VK_NULL_HANDLE; }
     VK::DestroyComputePipeline(g.compute);
+    VK::DestroyComputePipeline(g.computeHw);
+    if (g.hwSceneAccel) { VK::DestroyAcceleration(g.hwSceneAccel); g.hwSceneAccel = 0; }
+    if (g.hwDummyAccel) { VK::DestroyAcceleration(g.hwDummyAccel); g.hwDummyAccel = 0; }
     VK::DestroyComputePipeline(g.denoise);
     VK::DestroyComputePipeline(g.nrdComposite);
     VK::DestroyComputePipeline(g.exposurePipe);
@@ -804,12 +874,19 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     const bool directLighting = settings.directLighting;
     const bool enableRR = settings.russianRoulette;
     const int rrStartDepth = std::clamp(settings.rrStartDepth, 0, 63);
-    // 降噪模式：0=NRD REBLUR，1=引导图À-Trous，2=无降噪
-    const int denoiseMode = std::clamp(settings.denoiseMode, 0, 2);
+    // 降噪模式：0=NRD REBLUR，1=引导图À-Trous，2=无降噪，3=AI降噪（DLSS RR/FSR RR，需厂商运行库）
+    // AI模式在运行库未集成/设备不支持时自动回退NRD，避免出现无降噪的退化结果。
+    int denoiseMode = std::clamp(settings.denoiseMode, 0, 3);
+    if (denoiseMode == 3 && !PathTracer::AiDenoiseAvailable()) {
+        denoiseMode = 0;
+        settings.denoiseMode = 0; // 同步回下拉显示，避免停在不可用项
+    }
     const bool denoiseEnabled = denoiseMode != 2;
     const float denoiseStrength = std::clamp(settings.denoiseStrength, 0.0f, 1.0f);
     const int denoisePasses = std::clamp(settings.denoisePasses, 1, kMaxDenoisePasses);
     const float atrousEdgeTolerance = std::clamp(settings.atrousEdgeTolerance, 0.05f, 10.0f);
+    const bool hwSupported = VK::SupportsRayTracing();
+    const bool hwRequested = hwSupported && settings.hardwareAcceleration && g.computeHw.pipeline != VK_NULL_HANDLE;
 
     // ----------1.材质SSBO：材质变化时重新上传（并重置累积）----------
     const std::vector<RTMaterial>& materials = geometry.GetMaterials();
@@ -890,6 +967,11 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         accumReset = true;
         historyReset = true;
     }
+    // 软件BVH <->硬件光追切换：数据通路改变，清空渐进累积与NRD历史
+    if (hwRequested != g.lastHwAcceleration) {
+        accumReset = true;
+        historyReset = true;
+    }
 
     if (accumReset) {
         g.sampleCount = 0;
@@ -911,6 +993,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     g.lastRRStartDepth = rrStartDepth;
     g.lastEnvSky = env.sky;
     g.lastEnvGround = env.ground;
+    g.lastHwAcceleration = hwRequested;
     g.hasSnapshot = true;
 
     // ----------4.5帧上下文：相机矩阵、Halton抖动、上一帧快照与历史连续性----------
@@ -984,9 +1067,80 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         }
     }
 
+    // ----------5.6硬件光追加速结构（GPU构建BLAS/TLAS，仅设备支持时创建）----------
+    bool hwActive = false;
+    if (hwSupported) {
+        // 占位加速结构：软件模式或场景AS尚未就绪时保证binding 19有有效描述符
+        if (!g.hwDummyAccel) {
+            const float tri[9] = {0.0f, -1.0e5f, 0.0f, 1.0f, -1.0e5f, 0.0f, 0.0f, -1.0e5f, 1.0f};
+            const uint32_t off0 = 0, cnt0 = 1;
+            g.hwDummyAccel = VK::CreateSceneAcceleration(tri, 1, &off0, &cnt0, 1);
+        }
+        // 场景快照变化后按需（重新）构建：从TLASBuffer的三角形/实例SSBO读取世界空间几何
+        if (hwRequested && g.hwAccelGeneration != tlasGeneration &&
+            g.hwBuildFailedGeneration != tlasGeneration) {
+            if (g.hwSceneAccel) { VK::DestroyAcceleration(g.hwSceneAccel); g.hwSceneAccel = 0; }
+            const auto hwStart = Clock::now();
+            const size_t instCount = tlas.InstanceCount();
+            const size_t triCount = tlas.TriangleCount();
+            const std::vector<RTInstanceSnapshot>& snaps = tlas.GetInstanceSnapshots();
+            std::vector<RTVec4> triData(triCount * 3);
+            std::vector<RTInstance> instData(instCount);
+            const bool dataOk = triCount > 0 && instCount > 0 && snaps.size() == instCount &&
+                                tlas.GetTriangleSSBO() != 0 && tlas.GetInstanceSSBO() != 0 &&
+                                VK::ReadBuffer(tlas.GetTriangleSSBO(), triData.data(),
+                                               triData.size() * sizeof(RTVec4)) &&
+                                VK::ReadBuffer(tlas.GetInstanceSSBO(), instData.data(),
+                                               instData.size() * sizeof(RTInstance));
+            if (dataOk) {
+                // gTris槽位为v0 / e1 / e2，展开为加速结构输入顶点（每三角形3个float3）
+                std::vector<float> verts(triCount * 9);
+                for (size_t t = 0; t < triCount; ++t) {
+                    const vec3 v0(triData[t * 3].x, triData[t * 3].y, triData[t * 3].z);
+                    const vec3 v1 = v0 + vec3(triData[t * 3 + 1].x, triData[t * 3 + 1].y, triData[t * 3 + 1].z);
+                    const vec3 v2 = v0 + vec3(triData[t * 3 + 2].x, triData[t * 3 + 2].y, triData[t * 3 + 2].z);
+                    float* dst = &verts[t * 9];
+                    dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z;
+                    dst[3] = v1.x; dst[4] = v1.y; dst[5] = v1.z;
+                    dst[6] = v2.x; dst[7] = v2.y; dst[8] = v2.z;
+                }
+                std::vector<uint32_t> triOffsets(instCount), triCounts(instCount);
+                for (size_t i = 0; i < instCount; ++i) {
+                    triOffsets[i] = instData[i].triOffset;
+                    triCounts[i] = static_cast<uint32_t>(snaps[i].triangleCount);
+                }
+                VK::AccelHandle h = VK::CreateSceneAcceleration(
+                    verts.data(), static_cast<uint32_t>(triCount), triOffsets.data(), triCounts.data(),
+                    static_cast<uint32_t>(instCount));
+                if (h) {
+                    g.hwSceneAccel = h;
+                    g.hwAccelGeneration = tlasGeneration;
+                    if (DEBUG_INFO_LV > 0) {
+                        const double hwMs = std::chrono::duration<double, std::milli>(
+                            Clock::now() - hwStart).count();
+                        std::cout << "[RT] 硬件光追加速结构: 实例 " << instCount
+                                  << ", 三角形 " << triCount << ", GPU BLAS/TLAS 构建 "
+                                  << std::fixed << std::setprecision(1) << hwMs << " ms" << std::endl;
+                    }
+                } else {
+                    g.hwBuildFailedGeneration = tlasGeneration;
+                    std::cerr << "[RT] 硬件光追加速结构构建失败，回退软件 BVH" << std::endl;
+                }
+            } else {
+                g.hwBuildFailedGeneration = tlasGeneration;
+                std::cerr << "[RT] 硬件光追加速结构: 场景几何数据读取失败，回退软件 BVH" << std::endl;
+            }
+        }
+        hwActive = hwRequested && g.hwSceneAccel != 0 && g.hwAccelGeneration == tlasGeneration;
+    }
+
     tlas.BindToSet(g.ptSet, 0);
     VK::UpdateStorageBuffer(g.ptSet, 14, tlas.GetNormalSSBO());
     VK::UpdateStorageBuffer(g.ptSet, 18, g.instanceMotionBuf);
+    if (hwSupported) {
+        const VK::AccelHandle boundAS = hwActive ? g.hwSceneAccel : (g.hwDummyAccel ? g.hwDummyAccel : g.hwSceneAccel);
+        if (boundAS) VK::UpdateAccelerationStructure(g.ptSet, 19, boundAS);
+    }
     VK::UpdateStorageBuffer(g.ptSet, 5, g.materialBuf);
     VK::UpdateStorageBuffer(g.ptSet, 6, g.lightBuf);
     VK::UpdateSampledImage(g.ptSet, 7, VK::GetArrayView(g.texArray), VK::GetArraySampler(g.texArray));
@@ -998,20 +1152,66 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     VK::UpdateStorageImage(g.ptSet, 15, VK::GetFloatView(g.nrdDiffuse));
     VK::UpdateStorageImage(g.ptSet, 16, VK::GetFloatView(g.nrdSpecular));
     VK::UpdateStorageImage(g.ptSet, 17, VK::GetFloatView(g.nrdEmission));
+    // DLSS RR引导缓冲写入目标（binding 20..26）
+    VK::UpdateStorageImage(g.ptSet, 20, VK::GetFloatView(g.dlssColorIn));
+    VK::UpdateStorageImage(g.ptSet, 21, VK::GetFloatView(g.dlssDiffuseAlbedo));
+    VK::UpdateStorageImage(g.ptSet, 22, VK::GetFloatView(g.dlssSpecularAlbedo));
+    VK::UpdateStorageImage(g.ptSet, 23, VK::GetFloatView(g.dlssNormalRoughness));
+    VK::UpdateStorageImage(g.ptSet, 24, VK::GetFloatView(g.dlssDepth));
+    VK::UpdateStorageImage(g.ptSet, 25, VK::GetFloatView(g.dlssMotion));
+    VK::UpdateStorageImage(g.ptSet, 26, VK::GetFloatView(g.dlssSpecHitDist));
     VK::UpdateUniformBuffer(g.ptSet, 13, g.ptUbo);
 
     const uint32_t groupsX = static_cast<uint32_t>((width + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
     const uint32_t groupsY = static_cast<uint32_t>((height + static_cast<int>(kGroupSize) - 1) / static_cast<int>(kGroupSize));
 
     VK::TimerBegin();
-    VK::DispatchCompute(g.compute, g.ptSet, groupsX, groupsY, 1);
+    {
+        const VK::ComputePipeline& ptPipe = hwActive ? g.computeHw : g.compute;
+        VK::DispatchCompute(ptPipe, g.ptSet, groupsX, groupsY, 1);
+    }
 
     g.sampleCount += static_cast<uint32_t>(spp);
 
-    // ----------6.降噪：优先NRD（REBLUR_DIFFUSE_SPECULAR）；不可用/未启用时回退引导图À-Trous----------
+    // ----------6.降噪：AI（DLSS RR）/ NRD（REBLUR_DIFFUSE_SPECULAR）/ À-Trous ----------
     VK::ImgHandle finalImg = g.accumImg;
     int finalUseAccum = 1;
     bool nrdOk = false;
+    bool aiOk = false;
+    if (denoiseEnabled && denoiseMode == 3) {
+        // AI降噪：跳过NRD，把带噪辐射度+ G-buffer引导直接喂给DLSS Ray Reconstruction
+        DlssRrInputs ai{};
+        ai.colorIn = g.dlssColorIn;
+        ai.diffuseAlbedo = g.dlssDiffuseAlbedo;
+        ai.specularAlbedo = g.dlssSpecularAlbedo;
+        ai.normalRoughness = g.dlssNormalRoughness;
+        ai.depth = g.dlssDepth;
+        ai.motionVectors = g.dlssMotion;
+        ai.specularHitDistance = g.dlssSpecHitDist;
+        ai.colorOut = g.dlssOutput;
+        ai.width = width;
+        ai.height = height;
+        ai.jitter = frameCtx.Jitter();
+        ai.worldToView = frameCtx.Current().worldToView;
+        // NGX（Vulkan）约定：ViewToClip必须是输出到Vulkan裁剪空间（NDC Y向下）的矩阵，
+        // 与官方DLSS RR示例的proj[1][1] *= -1一致；本项目光线生成用Y向上的NDC，
+        // 因此仅在传给NGX的副本上翻转投影Y轴，而深度/法线/运动向量仍出自同一实际投影（Y已换到屏幕向下）。
+        ai.viewToClip = frameCtx.Current().viewToClip;
+        ai.viewToClip[1][1] *= -1.0f;
+        ai.resetHistory = historyReset || !frameCtx.HistoryValid() || !g.dlssHistoryActive;
+        aiOk = DlssRrDenoiser::Denoise(ai);
+        if (aiOk) {
+            g.dlssFailLogged = false;
+            finalImg = g.dlssOutput;
+            finalUseAccum = 0;
+            // NGX在本帧命令缓冲内录制了读写这些引导/输出图像的管线：确保后续曝光/呈现看到结果
+            VK::ComputeBarrier();
+        } else if (!g.dlssFailLogged) {
+            g.dlssFailLogged = true;
+            std::cerr << "[DLSS-RR] 本帧评估失败，回退 À-Trous: " << DlssRrDenoiser::StatusString() << std::endl;
+        }
+    }
+    g.dlssHistoryActive = aiOk;
     const bool wantNrd = denoiseEnabled && denoiseMode == 0 &&
                          g.nrdComposite.pipeline != VK_NULL_HANDLE && g.nrdCompSet != VK_NULL_HANDLE &&
                          g.nrdCompositeUbo != 0;
@@ -1073,7 +1273,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         }
     }
     g.nrdHistoryActive = nrdOk;
-    if (!nrdOk && denoiseEnabled) {
+    if (!nrdOk && !aiOk && denoiseEnabled) {
         // À-Trous回退路径（同时作为NRD不可用时的降噪方案，保持原有行为）
         VK::ImgHandle inputImg = g.accumImg;
         VkSampler denoiseSampler = VK::LinearRepeatSampler();
@@ -1167,7 +1367,9 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     g.stats.textureLayers = g.textureLayers;
     g.stats.denoiseEnabled = denoiseEnabled;
     g.stats.nrdActive = nrdOk;
-    g.stats.denoisePasses = (denoiseEnabled && !nrdOk) ? denoisePasses : 0;
+    g.stats.hardwareRayTracingActive = hwActive;
+    g.stats.aiActive = aiOk;
+    g.stats.denoisePasses = (denoiseEnabled && !nrdOk && !aiOk) ? denoisePasses : 0;
     g.stats.effectiveExposure = effectiveExposure;
     g.stats.avgLuminance = avgLuminance;
     g.stats.valid = true;
@@ -1193,7 +1395,9 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         }
         std::ostringstream denoiseInfo;
         if (denoiseEnabled) {
-            if (nrdOk) {
+            if (aiOk) {
+                denoiseInfo << "开(AI 降噪 DLSS RR";
+            } else if (nrdOk) {
                 denoiseInfo << "开(NRD REBLUR, " << NrdDenoiser::LastDispatchCount() << " dispatch";
             } else {
                 denoiseInfo << "开(À-Trous " << denoisePasses << "遍";
@@ -1220,6 +1424,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                   << ", 镜面强度 " << specularScale
                   << ", TLAS 实例 " << tlas.InstanceCount() << " / 三角形 " << tlas.TriangleCount()
                   << ", 纹理层 " << g.textureLayers
+                  << ", 求交 " << (hwActive ? "硬件光线追踪(RT Core/RayQuery)" : "软件 BVH")
                   << ", G-buffer 4通道(法线/粗糙度/材质ID, viewZ, 2.5D MV, albedo)"
                   << ", NRD 输入(瓣拆分 diffuse/specular + 归一化 hitT, diffuse albedo 解调/重调制, 自发光/天空解耦)"
                   << ", GPU " << std::fixed << std::setprecision(2) << g.stats.lastMs << " ms"

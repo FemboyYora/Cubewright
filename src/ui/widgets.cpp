@@ -1,7 +1,9 @@
 // src/ui/widgets.cpp
-// 通用 ImGui 控件：自动换行按钮等自定义小部件。
+// 通用ImGui控件：自动换行按钮等自定义小部件。
 #include "pch.h"
 #include "ui/widgets.h"
+#include "ui/theme.h"
+#include "ui/uiscale.h"
 
 namespace Cubewright::UI {
 
@@ -66,6 +68,46 @@ bool WrappedButton(const char* label, const ImVec2& size_arg) {
     ImGui::RenderTextWrapped(ImVec2(textX, textY), label, nullptr, wrapWidth);
     ImGui::PopClipRect();
 
+    return pressed;
+}
+
+bool LinkText(const char* label, const char* url) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems || !label) return false;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiID id = window->GetID(label);
+
+    // 文字绘制位置（与同一行的ImGui::Text基线一致）；底纹框在文字四周外扩少量内边距，避免贴字
+    const ImVec2 textSize = ImGui::CalcTextSize(label, nullptr, false);
+    const ImVec2 linePos = window->DC.CursorPos;
+    const ImVec2 textPos(linePos.x, linePos.y + window->DC.CurrLineTextBaseOffset);
+    const ImVec2 pad = US::S(7.0f, 3.0f);
+    const ImRect bb(ImVec2(textPos.x - pad.x, textPos.y - pad.y),
+                    ImVec2(textPos.x + textSize.x + pad.x, textPos.y + textSize.y + pad.y));
+
+    // 占位尺寸取“文字+内边距”：底纹有呼吸空间，同时后续换行自然与链接拉开一点距离
+    ImGui::ItemSize(ImVec2(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f), 0.0f);
+    if (!ImGui::ItemAdd(bb, id)) return false;
+
+    bool hovered = false, held = false;
+    const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        // 半透明字符底纹：跟随主题文字色（深色主题为浅色半透明、浅色主题为深色半透明）
+        const ImVec4 t = Theme::Text();
+        window->DrawList->AddRectFilled(bb.Min, bb.Max,
+            ImGui::GetColorU32(ImVec4(t.x, t.y, t.z, held ? 0.26f : 0.16f)), US::S(4.0f));
+    }
+
+    const ImVec4 col = hovered ? Theme::AccentHover() : Theme::Accent();
+    window->DrawList->AddText(textPos, ImGui::GetColorU32(col), label, nullptr);
+
+    if (pressed && url && url[0]) {
+        ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+        if (pio.Platform_OpenInShellFn)
+            pio.Platform_OpenInShellFn(ImGui::GetCurrentContext(), url);
+    }
     return pressed;
 }
 

@@ -1,5 +1,5 @@
 // src/loaders/texture.cpp
-// 纹理加载：异步解码贴图、缓存查询与去重，并在主线程创建/更新 GPU 纹理资源。
+// 纹理加载：异步解码贴图、缓存查询与去重，并在主线程创建/更新GPU纹理资源。
 #include "pch.h"
 #include "resources/place_holder.h"
 #include "resources/texture.h"
@@ -239,7 +239,7 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
 #endif
 TexturePtr TL::CreateFromData(ImagePtr data, const string& path, const string& type) {
     // 确保在主线程创建
-    if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] Vulkan 纹理资源必须在主线程创建!");
+    if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] Vulkan纹理资源必须在主线程创建!");
     // 参数验证
     if(!data || !data->data) if(DEBUG_INFO_LV > 0) throw std::runtime_error("[TEXTURE] 无效的纹理数据: " + path);
 
@@ -301,7 +301,7 @@ try {
 
     const unsigned int handle = VK::CreateTextureRGBA(uploadPtr, width, height, true);
     if (handle == 0) {
-        throw std::runtime_error("[TEXTURE] Vulkan 纹理创建失败: " + path);
+        throw std::runtime_error("[TEXTURE] Vulkan纹理创建失败: " + path);
     }
     tex->ID.store(handle);
 

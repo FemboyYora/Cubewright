@@ -41,7 +41,7 @@ public:
         const std::vector<AL*>& areaLights
     );
 
-    // ----------------属性初始化与访问 ----------------
+    // ----------------属性初始化与访问----------------
     void InitModelAttri(const Utils::ModelConfig& config);
 
     std::atomic<bool>& SetMeshMarker();
@@ -49,12 +49,16 @@ public:
     void SetID(const string& id);
     void SetName(const string& name);
     void SetType(const string& type);
+    // 标记该模型是否由预制体系统创建（几何预制体/自定义模型预制体）。
+    // 预制体实例由“预制体列表”管理，不应出现在编辑面板的“模型列表”中，也不写入场景存档的models段。
+    void SetPrefabInstance(bool isPrefab);
+    bool IsPrefabInstance() const;
     void SetPosition(vec3 pos);
     void SetRotation(vec3 rotation);
     void SetScale(vec3 scale);
     void SetTransform(const vec3& pos, vec3 rotation, const vec3& scale);
     void SetShaderPaths(const string& vsh_path, const string& fsh_path);
-    // 直接赋值完整路径（不再加 VSH_PATH/FSH_PATH 前缀），用于继承场景已有模型的着色器
+    // 直接赋值完整路径（不再加VSH_PATH/FSH_PATH前缀），用于继承场景已有模型的着色器
     void SetShaderPathsRaw(const string& vsh_full, const string& fsh_full);
     void SetModelMatrix(const mat4& matrix);
     void CreateShader();
@@ -81,6 +85,7 @@ private:
     string
         m_ID, m_Name, m_Type, m_Path, m_IconPath,
         m_vshPath, m_fshPath, m_Description;
+    bool m_IsPrefabInstance = false;
 
 // -------------模型资源-------------
 

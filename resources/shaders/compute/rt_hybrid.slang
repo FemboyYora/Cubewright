@@ -1,11 +1,11 @@
 // resources/shaders/compute/rt_hybrid.slang (Vulkan / Slang)
-// 混合渲染遮蔽因子（Vulkan 计算着色器）：
-//   对每像素主射线求交（TLAS/BLAS 两级遍历），命中后计算：
-//     r = 阴影可见度（逐灯投射阴影射线，按贡献加权平均）
-//     g = 环境光遮蔽（半球余弦加权采样，半径 uAoRadius）
-//     b = 命中标记（1=命中几何，0=背景）
-// 输出 rgba32f 图像，由 hybrid_composite 片元着色器与光栅化颜色相乘。
-// 绑定：0 TLAS节点 1 实例 2 BLAS节点 3 三角形 4 材质(占位) 5 灯光 6 输出图像 7 UBO
+// 混合渲染遮蔽因子（Vulkan计算着色器）：
+//   对每像素主射线求交（TLAS/BLAS两级遍历），命中后计算：
+//     r =阴影可见度（逐灯投射阴影射线，按贡献加权平均）
+//     g =环境光遮蔽（半球余弦加权采样，半径uAoRadius）
+//     b =命中标记（1=命中几何，0=背景）
+// 输出rgba32f图像，由hybrid_composite片元着色器与光栅化颜色相乘。
+// 绑定：0 TLAS节点1实例2 BLAS节点3三角形4材质(占位) 5灯光6输出图像7 UBO
 
 struct GpuLight {
     float4 positionType;

@@ -56,6 +56,5 @@ public:
 
     // 回调函数
     static void MouseCallback(double xpos, double ypos);
-    static void ScrollCallback(double yoffset);
 };
 } // namespace Cubewright

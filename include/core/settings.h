@@ -28,9 +28,12 @@ struct AppSettings {
     int hudSize;                // HUD缩放档位1~4
     bool asyncLoading;          // 异步加载资源（默认开启；关闭为同步安全模式）
     float mouseSensitivity;     // 鼠标灵敏度（相机实际使用值）
+    float fov;                  // 垂直视场角（度，20~120；设置-图像 中调节）
     bool invertMouseY;          // 反转鼠标Y轴
     int theme;                  // 界面主题：0=深色(默认)1=浅色2=浅色(Skyhelp风格)
     int renderPipeline;         // 渲染管线：0=光栅化1=光线追踪(空壳)2=路径追踪
+    bool hardwareAcceleration;  // 路径追踪：硬件加速（GPU构建BLAS/TLAS + RT Core求交）
+    int denoiseMode;            // 路径追踪降噪：0=NRD REBLUR 1=引导图À-Trous 2=无降噪3=AI降噪(DLSS RR)
     std::string language;       // 界面语言代码（如zh_cn/en_us）
     int keys[static_cast<int>(BindAction::Count)]; // 各动作当前按键keycode
 };
@@ -51,6 +54,8 @@ public:
     static void ApplyVideo();
     static void ApplyControl(Camera* camera = nullptr);
     static void ApplyLoading();
+    // 将路径追踪设置（硬件加速/降噪模式）推送到RT::PathTracer::Settings()
+    static void ApplyPathTracing();
     // 应用渲染管线选择；无RTX时自动回退到光栅化（0），返回实际生效的管线值
     static int ApplyRenderPipeline();
     static void ApplyAll(Camera* camera = nullptr);

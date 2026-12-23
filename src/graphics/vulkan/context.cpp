@@ -1,5 +1,5 @@
 // src/graphics/vulkan/context.cpp
-// Vulkan 设备上下文与生命周期：全局状态、实例/物理设备/逻辑设备创建、命令池与同步对象、描述符布局/池、Arena 与全屏三角形，以及 Init/Shutdown、ImGui 后端初始化。
+// Vulkan设备上下文与生命周期：全局状态、实例/物理设备/逻辑设备创建、命令池与同步对象、描述符布局/池、Arena与全屏三角形，以及Init/Shutdown、ImGui后端初始化。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 #include <cstring>
@@ -20,12 +20,12 @@ bool CreateInstanceAndSurface() {
     ai.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     ai.apiVersion = VK_API_VERSION_1_3;
 
-    // 实例扩展由 GLFW 按当前平台提供（Windows: Win32 surface / Linux: X11 或 Wayland / macOS: Metal），
-    // 表面也统一通过 glfwCreateWindowSurface 创建，避免在业务代码里写死任何平台原生窗口 API。
+    // 实例扩展由GLFW按当前平台提供（Windows: Win32 surface / Linux: X11或Wayland / macOS: Metal），
+    // 表面也统一通过glfwCreateWindowSurface创建，避免在业务代码里写死任何平台原生窗口API。
     uint32_t glfwExtCount = 0;
     const char** glfwExts = glfwGetRequiredInstanceExtensions(&glfwExtCount);
     if (!glfwExts || glfwExtCount == 0) {
-        std::cerr << "[VK] GLFW 未能提供 Vulkan 表面扩展（Vulkan 不可用或窗口系统不受支持）" << std::endl;
+        std::cerr << "[VK] GLFW未能提供Vulkan表面扩展（Vulkan 不可用或窗口系统不受支持）" << std::endl;
         return false;
     }
 
@@ -38,7 +38,7 @@ bool CreateInstanceAndSurface() {
 
     VkInstanceCreateFlags instanceFlags = 0;
 #if defined(__APPLE__) && defined(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)
-    // macOS（MoltenVK）：启用可移植性枚举，才能发现 MoltenVK 设备
+    // macOS（MoltenVK）：启用可移植性枚举，才能发现MoltenVK设备
     if (!hasExt(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     }
@@ -70,7 +70,7 @@ bool PickPhysicalDevice() {
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(g->instance, &count, nullptr);
     if (count == 0) {
-        std::cerr << "[VK] 未发现任何 Vulkan 设备" << std::endl;
+        std::cerr << "[VK] 未发现任何Vulkan设备" << std::endl;
         return false;
     }
     std::vector<VkPhysicalDevice> devs(count);
@@ -124,13 +124,48 @@ bool PickPhysicalDevice() {
     }
 
     if (chosen == VK_NULL_HANDLE) {
-        std::cerr << "[VK] 找不到支持 Vulkan 1.3 与交换链的物理设备" << std::endl;
+        std::cerr << "[VK] 找不到支持Vulkan 1.3与交换链的物理设备" << std::endl;
         return false;
     }
     g->phys = chosen;
     g->devProps = chosenProps;
     g->queueFamily = chosenFamily;
     vkGetPhysicalDeviceMemoryProperties(chosen, &g->memProps);
+
+    // 硬件光线追踪能力检测：VK_KHR_acceleration_structure + VK_KHR_ray_query + bufferDeviceAddress。
+    // 支持设备（NVIDIA RTX 20系及以上、AMD RDNA2+、Intel Arc等）可在路径追踪中启用“硬件加速”。
+    {
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(chosen, nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> exts(extCount);
+        vkEnumerateDeviceExtensionProperties(chosen, nullptr, &extCount, exts.data());
+        bool hasAs = false, hasRq = false;
+        for (const auto& e : exts) {
+            if (std::strcmp(e.extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0) hasAs = true;
+            if (std::strcmp(e.extensionName, VK_KHR_RAY_QUERY_EXTENSION_NAME) == 0) hasRq = true;
+        }
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR asf{};
+        asf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        VkPhysicalDeviceRayQueryFeaturesKHR rqf{};
+        rqf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        VkPhysicalDeviceVulkan12Features f12{};
+        f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        VkPhysicalDeviceFeatures2 f2{};
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &f12;
+        f12.pNext = &asf;
+        asf.pNext = &rqf;
+        vkGetPhysicalDeviceFeatures2(chosen, &f2);
+        g->supportsRayTracing = hasAs && hasRq && asf.accelerationStructure && rqf.rayQuery &&
+                                f12.bufferDeviceAddress;
+        if (g->supportsRayTracing) {
+            std::cout << "[VK] 硬件光线追踪可用: " << chosenProps.deviceName
+                      << " (VK_KHR_acceleration_structure + VK_KHR_ray_query)" << std::endl;
+        } else {
+            std::cout << "[VK] 硬件光线追踪不可用: " << chosenProps.deviceName
+                      << " 缺少 KHR 加速结构/RayQuery 能力，路径追踪仅使用软件 BVH" << std::endl;
+        }
+    }
     return true;
 }
 
@@ -177,8 +212,41 @@ bool CreateDevice() {
     }
 
     std::vector<const char*> devExts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    if (g->supportsRayTracing) {
+        devExts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        devExts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        // VK_KHR_acceleration_structure依赖VK_KHR_deferred_host_operations（Vulkan 1.3核心，
+        // 部分驱动仍以扩展名暴露；保留启用以求稳妥）
+        uint32_t rtExtCount = 0;
+        vkEnumerateDeviceExtensionProperties(g->phys, nullptr, &rtExtCount, nullptr);
+        std::vector<VkExtensionProperties> rtExts(rtExtCount);
+        vkEnumerateDeviceExtensionProperties(g->phys, nullptr, &rtExtCount, rtExts.data());
+        for (const auto& e : rtExts) {
+            if (std::strcmp(e.extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) == 0) {
+                devExts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                break;
+            }
+        }
+        // NVIDIA NGX（DLSS Ray Reconstruction）所需的Vulkan设备扩展（RTX/驱动支持时启用，缺失不影响其他渲染功能）
+        static const char* const kNgxDevExts[] = {
+            VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
+            VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME,
+            VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+            VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+        };
+        for (const char* want : kNgxDevExts) {
+            for (const auto& e : rtExts) {
+                if (std::strcmp(e.extensionName, want) == 0) {
+                    devExts.push_back(want);
+                    if (std::strcmp(want, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) == 0)
+                        g->hasNgxExtBufferDeviceAddress = true;
+                    break;
+                }
+            }
+        }
+    }
 #if defined(__APPLE__) && defined(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)
-    // MoltenVK 设备会要求启用 VK_KHR_portability_subset（若该设备暴露了它）
+    // MoltenVK设备会要求启用VK_KHR_portability_subset（若该设备暴露了它）
     {
         uint32_t extCount = 0;
         vkEnumerateDeviceExtensionProperties(g->phys, nullptr, &extCount, nullptr);
@@ -197,6 +265,24 @@ bool CreateDevice() {
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
+    // 硬件光追特性链（仅设备支持时启用，避免向不支持的设备请求未知/未启用扩展特性）
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR rtAsf{};
+    rtAsf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    VkPhysicalDeviceRayQueryFeaturesKHR rtRqf{};
+    rtRqf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceBufferDeviceAddressFeaturesEXT ngxBda{};
+    ngxBda.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_EXT;
+    if (g->supportsRayTracing) {
+        f12.bufferDeviceAddress = VK_TRUE;
+        rtAsf.accelerationStructure = VK_TRUE;
+        rtRqf.rayQuery = VK_TRUE;
+        f12.pNext = &rtAsf;
+        rtAsf.pNext = &rtRqf;
+        if (g->hasNgxExtBufferDeviceAddress) {
+            ngxBda.bufferDeviceAddress = VK_TRUE;
+            rtRqf.pNext = &ngxBda;
+        }
+    }
     dci.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
     dci.ppEnabledExtensionNames = devExts.data();
     dci.pEnabledFeatures = nullptr;
@@ -307,6 +393,7 @@ bool CreateDescriptorLayouts() {
     const VkDescriptorType SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     const VkDescriptorType CIS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorType SIMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkDescriptorType ACCEL = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 
     g->modelUboLayout = mk({{0, UBOD, 1, VF, nullptr}});
     g->modelTexLayout = mk({{0, CIS, 1, F, nullptr}});
@@ -329,6 +416,11 @@ bool CreateDescriptorLayouts() {
     pt.push_back({14, SSBO, 1, C, nullptr});
     for (uint32_t i = 15; i <= 17; ++i) pt.push_back({i, SIMG, 1, C, nullptr});
     pt.push_back({18, SSBO, 1, C, nullptr});
+    // 硬件光追：binding 19为场景TLAS（RaytracingAccelerationStructure），仅设备支持时加入布局；
+    // 软件/硬件两套路径追踪着色器共用同一描述符集布局（软件变体不使用该绑定）。
+    if (g->supportsRayTracing) pt.push_back({19, ACCEL, 1, C, nullptr});
+    // DLSS RR引导缓冲（颜色/漫反射反照率/镜面反照率/法线+粗糙度/线性深度/运动向量/镜面命中距离）
+    for (uint32_t i = 20; i <= 26; ++i) pt.push_back({i, SIMG, 1, C, nullptr});
     g->ptLayout = mk(pt);
 
     // À-Trous降噪描述符集：0输入辐射度，1G0法线+粗糙度，2G1viewZ，3G3albedo+命中掩码，
@@ -378,7 +470,7 @@ bool CreateDescriptorLayouts() {
 }
 
 bool CreateDescriptorPoolAndSets() {
-    VkDescriptorPoolSize sizes[7] = {
+    VkDescriptorPoolSize sizes[8] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096},
         // 模型绘制描述符集（modelUboLayout/arenaSet）使用动态UBO（UBOD），Vulkan按描述符类型
         // 独立计数：普通UNIFORM_BUFFER的配额不能代替，缺失时严格驱动（如AMD）直接返回
@@ -391,12 +483,13 @@ bool CreateDescriptorPoolAndSets() {
         // set1采样器为不可变采样器+UBO（采样器不消耗池配额）
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8192},
         {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
+        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 256},
     };
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     pci.maxSets = 16384;
-    pci.poolSizeCount = 7;
+    pci.poolSizeCount = g->supportsRayTracing ? 8u : 7u;
     pci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(g->device, &pci, nullptr, &g->persistPool) != VK_SUCCESS) {
         std::cerr << "[VK] vkCreateDescriptorPool 失败" << std::endl;
@@ -479,7 +572,7 @@ bool Init(GLFWwindow* window) {
         return false;
     }
     g->ready = true;
-    std::cout << "[VK] Vulkan 渲染后端初始化完成: " << g->devProps.deviceName
+    std::cout << "[VK] Vulkan渲染后端初始化完成: " << g->devProps.deviceName
               << " | " << g->versionStr << std::endl;
     return true;
 }
@@ -489,6 +582,7 @@ void Shutdown() {
     if (g->device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(g->device);
         FlushPendingTextureDeletes();
+        DestroyAllAccelerations();
     }
 
     for (auto& kv : g->buffers) DestroyBufferObj(kv.second);
@@ -588,6 +682,11 @@ const char* VersionString() {
     return "Vulkan 未初始化";
 }
 
+VkInstance Instance() { return g ? g->instance : VK_NULL_HANDLE; }
+VkPhysicalDevice PhysicalDevice() { return g ? g->phys : VK_NULL_HANDLE; }
+VkQueue Queue() { return g ? g->queue : VK_NULL_HANDLE; }
+uint32_t QueueFamily() { return g ? g->queueFamily : 0u; }
+
 void OnFramebufferResize() {
     if (g) g->swapDirty = true;
 }
@@ -599,7 +698,7 @@ void SetVSync(bool vsync) {
     }
 }
 
-// ImGui 后端
+// ImGui后端
 bool InitImGuiBackend() {
     if (!g || !g->ready) return false;
     if (g->imguiReady) return true;

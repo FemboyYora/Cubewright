@@ -1,5 +1,5 @@
 // src/ui/main_menu/bottombar.cpp
-// 主菜单底栏：设置入口按钮与引擎/Vulkan 版本信息显示。
+// 主菜单底栏：设置入口按钮与引擎/Vulkan版本信息显示。
 #include "pch.h"
 #include "graphics/vk.h"
 #include "ui/widgets.h"

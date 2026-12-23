@@ -1,5 +1,5 @@
 // resources/shaders/fragment/rt_display.slang (Vulkan / Slang)
-// 路径追踪结果显示：读取累积/合成后的线性 HDR 辐射度 → 曝光 → 色调映射 → 精确 sRGB OETF →
+// 路径追踪结果显示：读取累积/合成后的线性HDR辐射度 → 曝光 → 色调映射 → 精确sRGB OETF →
 // 色彩调校（饱和度/对比度）→ 抖动。
 struct DisplayParams {
     float uExposure;
@@ -64,9 +64,9 @@ float4 main(PSIn inp) : SV_Target {
     float3 col = ToneMap(max(hdr, float3(0.0, 0.0, 0.0)) * PC.uExposure, PC.uToneMap);
     col = LinearToSrgb(col);
 
-    // 色彩调校（感知 sRGB 域）：
-    // 1) 饱和度：围绕 Rec.709 亮度缩放色度，抵消 ACES 高光向白漂移、让草地/布料/发色恢复浓度；
-    // 2) 对比度：围绕中灰 0.5 拉伸，压暗阴影并提亮高光，改善整体发灰/惨白感。
+    // 色彩调校（感知sRGB域）：
+    // 1)饱和度：围绕Rec.709亮度缩放色度，抵消ACES高光向白漂移、让草地/布料/发色恢复浓度；
+    // 2)对比度：围绕中灰0.5拉伸，压暗阴影并提亮高光，改善整体发灰/惨白感。
     const float3 LUM709 = float3(0.2126, 0.7152, 0.0722);
     const float luma = dot(col, LUM709);
     col = lerp(float3(luma, luma, luma), col, PC.uSaturation);

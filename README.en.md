@@ -85,7 +85,6 @@ python .tools/compile_shaders.py --check  :: validate only, write nothing
 | `W` `A` `S` `D` | Move forward / left / back / right |
 | `Space` / `Shift` | Ascend / descend |
 | Mouse | Look around |
-| Mouse Wheel | Zoom FOV |
 | Hold `Alt` | Show the cursor |
 | `F11` | Toggle fullscreen |
 | `ESC` | Open / close the pause & settings menu |

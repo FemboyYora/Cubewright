@@ -1,5 +1,5 @@
 // src/prefabs/lights.cpp
-// 光源着色器绑定：把各类光源参数写入模型着色器的对应 uniform。
+// 光源着色器绑定：把各类光源参数写入模型着色器的对应uniform。
 #include "pch.h"
 
 namespace Cubewright::Prefabs {

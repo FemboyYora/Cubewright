@@ -11,7 +11,7 @@ namespace Cubewright::ModelRegistry {
 // 登记一个属于当前场景的模型（忽略空指针）
 void Add(Model* model);
 
-// 从列表移除（不负责 delete）；返回是否确实移除了该项
+// 从列表移除（不负责delete）；返回是否确实移除了该项
 bool Remove(Model* model);
 
 // 删除列表中的所有模型并清空

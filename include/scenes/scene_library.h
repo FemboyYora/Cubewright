@@ -5,23 +5,23 @@
 
 namespace Cubewright::Scenes {
 
-// 场景库：发现 resources/scenes/ 下的场景配置、持有全部场景对象并记录当前场景。
+// 场景库：发现resources/scenes/下的场景配置、持有全部场景对象并记录当前场景。
 class SceneLibrary {
 public:
     SceneLibrary(const SceneLibrary&) = delete;
     SceneLibrary& operator=(const SceneLibrary&) = delete;
     ~SceneLibrary() = default;
 
-    // 扫描 sceneDir 下的所有场景配置（已加载过的场景不会重复创建）
+    // 扫描sceneDir下的所有场景配置（已加载过的场景不会重复创建）
     void Load(const string& sceneDir = SCENE_CONF_PATH);
 
     // 清理并释放所有场景（程序退出时调用；可重复调用）
     void Shutdown();
 
-    // 卸载当前场景并选中目标场景（分步加载的第 1 步，不触发资源初始化）
+    // 卸载当前场景并选中目标场景（分步加载的第1步，不触发资源初始化）
     bool PrepareScene(const string& sceneID);
 
-    // 阻塞切换（供 -testload 等无 UI 阶段使用）
+    // 阻塞切换（供-testload等无UI阶段使用）
     void SwitchTo(const string& sceneID);
 
     Scene* Current() const { return m_currentScene; }

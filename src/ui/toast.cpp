@@ -1,5 +1,5 @@
 // src/ui/toast.cpp
-// 全局 Toast 提示：在屏幕下方居中短暂显示成功/错误消息并自动淡出。
+// 全局Toast提示：在屏幕下方居中短暂显示成功/错误消息并自动淡出。
 #include "pch.h"
 #include "ui/toast.h"
 

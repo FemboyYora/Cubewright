@@ -1,13 +1,13 @@
-# 项目根目录的 CMakeLists.txt
+# 项目根目录的CMakeLists.txt
 # 说明：这里只描述“项目本身”（目标、源码、标准、依赖关系），保持生成器无关；
 #       生成器（Ninja / Unix Makefiles / Visual Studio / Xcode ...）和具体工具链
-#       （GCC / Clang / MSVC）的选择交给 CMakePresets.json 或命令行参数。
+#       （GCC / Clang / MSVC）的选择交给CMakePresets.json或命令行参数。
 
 cmake_minimum_required(VERSION 3.25)
 
 set(PROJECT_NAME "Cubewright")
 
-# 只声明语言无关的 C/CXX；资源脚本 RC 仅在 Windows 下启用
+# 只声明语言无关的C/CXX；资源脚本RC仅在Windows下启用
 project(${PROJECT_NAME} LANGUAGES C CXX)
 
 # 语言标准：C23 / C++23
@@ -16,28 +16,28 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 单配置生成器（Ninja / Unix Makefiles）未指定构建类型时默认 Release
+# 单配置生成器（Ninja / Unix Makefiles）未指定构建类型时默认Release
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "构建类型：Debug / Release / RelWithDebInfo / MinSizeRel" FORCE)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-# 便于 clangd / IDE 读取编译数据库（生成器不支持时会被忽略）
+# 便于clangd / IDE读取编译数据库（生成器不支持时会被忽略）
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# MSVC 下源码含 UTF-8 中文字符串，必须显式指定源/执行字符集
+# MSVC下源码含UTF-8中文字符串，必须显式指定源/执行字符集
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
 
-# 输出目录（默认沿用源码树 bin/ 与 lib/，程序运行时依赖 ../resources 相对路径）
+# 输出目录（默认沿用源码树bin/与lib/，程序运行时依赖../resources相对路径）
 set(CUBEWRIGHT_RUNTIME_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "可执行文件输出目录")
 set(CUBEWRIGHT_LIBRARY_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/lib" CACHE PATH "静态库/导入库输出目录")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CUBEWRIGHT_RUNTIME_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CUBEWRIGHT_LIBRARY_OUTPUT_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CUBEWRIGHT_LIBRARY_OUTPUT_DIR}")
 
-# 应用图标：仅 Windows 需要 RC 资源（windres / rc 的工作目录不固定，使用绝对路径）
+# 应用图标：仅Windows需要RC资源（windres / rc的工作目录不固定，使用绝对路径）
 set(APP_ICON_SOURCE "")
 if(WIN32)
     enable_language(RC)
@@ -50,14 +50,14 @@ endif()
 # 第三方依赖定位
 # ---------------------------------------------------------------------------
 # 目录约定：<root>/include、<root>/lib、<root>/bin
-# 推荐通过环境变量或同名 CMake 缓存变量（优先级：-D 显式指定 > 同名环境变量）提供：
-#   CUBEWRIGHT_THIRD_PARTY_DIR          依赖根目录（如 D:/PDT-C；最常用）
-#   CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR  头文件目录（可选，默认 <root>/include）
-#   CUBEWRIGHT_THIRD_PARTY_LIB_DIR      库目录（可选，默认 <root>/lib）
+# 推荐通过环境变量或同名CMake缓存变量（优先级：-D显式指定>同名环境变量）提供：
+#   CUBEWRIGHT_THIRD_PARTY_DIR依赖根目录（如D:/PDT-C；最常用）
+#   CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR头文件目录（可选，默认<root>/include）
+#   CUBEWRIGHT_THIRD_PARTY_LIB_DIR库目录（可选，默认<root>/lib）
 #
-# 命名说明：采用“项目前缀_用途_DIR”的写法（参考 NVIDIA 的 CUDA_PATH / VULKAN_SDK、
-# vcpkg 的 VCPKG_ROOT、CMake 的 <Package>_DIR）；加 CUBEWRIGHT_ 前缀可避免与其它工程或
-# 工具链的通用环境变量（如 INCLUDE / LIB）冲突。
+# 命名说明：采用“项目前缀_用途_DIR”的写法（参考NVIDIA的CUDA_PATH / VULKAN_SDK、
+# vcpkg的VCPKG_ROOT、CMake的<Package>_DIR）；加CUBEWRIGHT_前缀可避免与其它工程或
+# 工具链的通用环境变量（如INCLUDE / LIB）冲突。
 set(CUBEWRIGHT_THIRD_PARTY_DIR "" CACHE PATH "第三方依赖根目录（其下应有 include/、lib/、bin/）")
 set(CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR "" CACHE PATH "第三方头文件目录；留空时由 CUBEWRIGHT_THIRD_PARTY_DIR 推导")
 set(CUBEWRIGHT_THIRD_PARTY_LIB_DIR "" CACHE PATH "第三方库目录；留空时由 CUBEWRIGHT_THIRD_PARTY_DIR 推导")
@@ -73,7 +73,7 @@ if(NOT CUBEWRIGHT_THIRD_PARTY_LIB_DIR AND DEFINED ENV{CUBEWRIGHT_THIRD_PARTY_LIB
     file(TO_CMAKE_PATH "$ENV{CUBEWRIGHT_THIRD_PARTY_LIB_DIR}" CUBEWRIGHT_THIRD_PARTY_LIB_DIR)
 endif()
 
-# 统一内部变量；只提供根目录时自动补全 include/lib/bin
+# 统一内部变量；只提供根目录时自动补全include/lib/bin
 set(_CUBEWRIGHT_TP_INCLUDE_DIR "${CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR}")
 set(_CUBEWRIGHT_TP_LIB_DIR "${CUBEWRIGHT_THIRD_PARTY_LIB_DIR}")
 set(_CUBEWRIGHT_TP_BIN_DIR "")
@@ -125,7 +125,7 @@ target_include_directories(cubewright_imgui PUBLIC
     "${_CUBEWRIGHT_TP_INCLUDE_DIR}/imgui/backends"
 )
 if(WIN32)
-    # 仅 Windows 需要 Win32 原生窗口/表面相关声明
+    # 仅Windows需要Win32原生窗口/表面相关声明
     target_compile_definitions(cubewright_imgui PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 endif()
 
@@ -134,7 +134,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(cubewright_vulkan INTERFACE)
 if(WIN32 AND _CUBEWRIGHT_TP_BIN_DIR AND EXISTS "${_CUBEWRIGHT_TP_BIN_DIR}/vulkan-1.dll")
-    # 随依赖目录提供的 Vulkan 运行时导入库（Windows 下可直接链接 DLL）
+    # 随依赖目录提供的Vulkan运行时导入库（Windows下可直接链接DLL）
     target_link_libraries(cubewright_vulkan INTERFACE "${_CUBEWRIGHT_TP_BIN_DIR}/vulkan-1.dll")
 else()
     find_package(Vulkan REQUIRED)
@@ -220,7 +220,7 @@ add_library(cubewright_nrd INTERFACE)
 target_include_directories(cubewright_nrd INTERFACE "${CUBEWRIGHT_NRD_INCLUDE_DIR}")
 target_link_libraries(cubewright_nrd INTERFACE "${CUBEWRIGHT_NRD_LIBRARY}")
 
-# 线程库（Linux 下需要 -pthread，Windows 下为空操作）
+# 线程库（Linux下需要-pthread，Windows下为空操作）
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
@@ -237,11 +237,13 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     "${_CUBEWRIGHT_TP_INCLUDE_DIR}"
     "${_CUBEWRIGHT_TP_INCLUDE_DIR}/assimp"
     "${_CUBEWRIGHT_TP_INCLUDE_DIR}/stb"
+    "${_CUBEWRIGHT_TP_INCLUDE_DIR}/NGX"
 )
 
-# 资源目录兜底路径：可执行文件不在源码树 bin/ 下时仍能定位 resources/（可用环境变量 CUBEWRIGHT_RESOURCE_DIR 覆盖）
+# 资源目录兜底路径：可执行文件不在源码树bin/下时仍能定位resources/（可用环境变量CUBEWRIGHT_RESOURCE_DIR覆盖）
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     CUBEWRIGHT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CUBEWRIGHT_PDT_BIN_DIR="${_CUBEWRIGHT_TP_BIN_DIR}"
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE

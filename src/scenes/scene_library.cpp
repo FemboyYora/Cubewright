@@ -32,7 +32,7 @@ void SceneLibrary::LoadSceneConfigs() {
     }
 }
 
-// 解析 scene_info.json 并创建对应的场景对象
+// 解析scene_info.json并创建对应的场景对象
 void SceneLibrary::ParseScene(const fs::path& sceneDir) {
     const string sceneID = sceneDir.filename().string();
     if (m_scenes.find(sceneID) != m_scenes.end()) return;
@@ -76,7 +76,7 @@ void SceneLibrary::Shutdown() {
     m_sceneDir.clear();
 }
 
-// 卸载旧场景并选中目标场景（分步加载的第 1 步，不触发资源初始化）
+// 卸载旧场景并选中目标场景（分步加载的第1步，不触发资源初始化）
 bool SceneLibrary::PrepareScene(const string& sceneID) {
     auto it = m_scenes.find(sceneID);
     if (it == m_scenes.end()) {
@@ -88,7 +88,7 @@ bool SceneLibrary::PrepareScene(const string& sceneID) {
     return true;
 }
 
-// 切换场景（阻塞版，供 -testload 等无 UI 阶段使用）
+// 切换场景（阻塞版，供-testload等无UI阶段使用）
 void SceneLibrary::SwitchTo(const string& sceneID) {
     if (!PrepareScene(sceneID)) return;
     try {

@@ -1,5 +1,5 @@
 // src/graphics/vulkan/texture.cpp
-// 纹理与图像资源：2D RGBA 纹理（含 mipmap）创建/更新/回读/懒删除，纹理数组与存储/浮点图像的创建、清屏与销毁。
+// 纹理与图像资源：2D RGBA纹理（含mipmap）创建/更新/回读/懒删除，纹理数组与存储/浮点图像的创建、清屏与销毁。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 #include <cstring>
@@ -95,7 +95,7 @@ bool BuildTextureObject(TextureObj& t, const uint8_t* rgba, int width, int heigh
 }
 } // namespace
 
-// 2D 纹理
+// 2D纹理
 TexHandle CreateTextureRGBA(const uint8_t* rgba, int width, int height, bool mipmaps) {
     if (!g || g->device == VK_NULL_HANDLE || !rgba || width <= 0 || height <= 0) return 0;
     TextureObj t;
@@ -381,6 +381,16 @@ void DestroyFloatImage(ImgHandle h) {
 VkImageView GetFloatView(ImgHandle h) {
     FloatObj* f = FindFloat(h);
     return f ? f->view : VK_NULL_HANDLE;
+}
+
+VkImage GetFloatImage(ImgHandle h) {
+    FloatObj* f = FindFloat(h);
+    return f ? f->img : VK_NULL_HANDLE;
+}
+
+VkFormat GetFloatFormat(ImgHandle h) {
+    FloatObj* f = FindFloat(h);
+    return f ? f->format : VK_FORMAT_UNDEFINED;
 }
 
 int GetFloatWidth(ImgHandle h) {

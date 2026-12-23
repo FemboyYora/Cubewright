@@ -1,7 +1,7 @@
 // resources/shaders/common/model_ubo.slang
-// 模型光栅着色器共享的帧级 Uniform 块（Vulkan 标量布局 scalar block layout）。
-// C++ 侧 Shader 通过 Slang 反射生成的成员偏移表按名字写入（见 .tools/compile_shaders.py）。
-// 由使用方在着色器中 #include。
+// 模型光栅着色器共享的帧级Uniform块（Vulkan标量布局scalar block layout）。
+// C++侧Shader通过Slang反射生成的成员偏移表按名字写入（见.tools/compile_shaders.py）。
+// 由使用方在着色器中#include。
 struct DirLight {
     float3 direction;
     float3 ambient;
@@ -77,7 +77,7 @@ struct FrameUBO {
 
 [[vk::binding(0, 0)]] ConstantBuffer<FrameUBO> U;
 
-// 3x3 矩阵求逆（HLSL/Slang 无内置 inverse；用于模型法线矩阵 transpose(inverse(model))）
+// 3x3矩阵求逆（HLSL/Slang无内置inverse；用于模型法线矩阵transpose(inverse(model))）
 float3x3 Inverse3x3(float3x3 m) {
     float3 a = m[0];
     float3 b = m[1];

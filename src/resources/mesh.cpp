@@ -1,8 +1,10 @@
 // src/resources/mesh.cpp
-// 网格资源：保存 CPU 顶点/索引与材质贴图、生成 LOD，并在主线程上传 VBO/EBO 及按 LOD 绘制。
+// 网格资源：保存CPU顶点/索引与材质贴图、生成LOD，并在主线程上传VBO/EBO及按LOD绘制。
 #include "pch.h"
 #include "resources/texture.h"
+#include "resources/material.h"
 #include "resources/place_holder.h"
+#include "prefabs/prefab_factory.h"
 #include "graphics/lod.h"
 #include "graphics/vk.h"
 
@@ -158,6 +160,16 @@ void Mesh::Draw(Shader* shader, int lodLevel) const {
             break;
         }
     }
+    // 无任何贴图的材质（例如只写了Kd底色的树叶材质Leaf_Small）：用材质底色生成1x1纯色贴图，
+    // 否则会绑定白色兜底纹理导致光栅化下树叶显示为白色（路径追踪使用材质底色，故正常为绿色）。
+    if (diffuse == 0 && m_Material) {
+        if (!m_FallbackTexture) {
+            const vec3 color = glm::clamp(m_Material->diffuse, vec3(0.0f), vec3(1.0f));
+            const float alpha = glm::clamp(m_Material->opacity, 0.0f, 1.0f);
+            m_FallbackTexture = Prefabs::CreateSolidTexture(color, alpha);
+        }
+        if (m_FallbackTexture) diffuse = static_cast<VK::TexHandle>(m_FallbackTexture->ID.load());
+    }
 
     VK::RecordModelDraw(shader,
                         static_cast<VK::BufHandle>(vbo),
@@ -176,6 +188,7 @@ Mesh::Mesh(Mesh&& other) noexcept
       m_VBO(other.m_VBO), m_EBO(other.m_EBO),
       m_indexCount(other.m_indexCount),
       m_Material(other.m_Material),
+      m_FallbackTexture(std::move(other.m_FallbackTexture)),
       m_LODs(std::move(other.m_LODs))
 {
     other.m_VBO = other.m_EBO = 0;
@@ -194,6 +207,7 @@ Mesh& Mesh::operator=(Mesh&& other) noexcept {
         m_EBO = other.m_EBO;
         m_indexCount = other.m_indexCount;
         m_Material = other.m_Material;
+        m_FallbackTexture = std::move(other.m_FallbackTexture);
         m_LODs = std::move(other.m_LODs);
 
         other.m_VBO = other.m_EBO = 0;
@@ -210,6 +224,7 @@ Mesh& Mesh::operator<<(const Mesh& other) {
     m_textures = other.m_textures;
     m_indexCount = other.m_indexCount;
     m_Material = other.m_Material;
+    m_FallbackTexture = other.m_FallbackTexture;
 
     // 重新生成Vulkan缓冲资源
     m_VBO = 0;

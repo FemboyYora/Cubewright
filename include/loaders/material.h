@@ -12,7 +12,7 @@ public:
     void ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync);
     MaterialPtr CreateMaterial(aiMaterial* aiMat);
 
-    // 一批异步加载贴图的共享上下文：全部完成后把结果写回 output
+    // 一批异步加载贴图的共享上下文：全部完成后把结果写回output
     struct AsyncTextureBatch {
         TexPtrArray* output = nullptr;
         std::mutex mutex;

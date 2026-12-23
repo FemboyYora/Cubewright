@@ -3,8 +3,8 @@
 # 将resources/shaders下的Slang着色器编译为SPIR-V（.spv），并导出UBO成员反射表（.refl）。
 #
 # 用法（在项目根目录执行）：
-#   python .tools/compile_shaders.py            # 编译全部着色器
-#   python .tools/compile_shaders.py --check    # 只编译校验，不写入产物
+#   python .tools/compile_shaders.py            #编译全部着色器
+#   python .tools/compile_shaders.py --check    #只编译校验，不写入产物
 #
 # 输出：
 # resources/shaders/spv/<相对路径>.<vert|frag|comp>.spv
@@ -13,7 +13,7 @@
 #
 # 说明：
 # -编译器使用PDT-C\slang\bin\slangc.exe（Slang2026.24.2，已加入PATH；
-# 本脚本优先从 PATH 查找，找不到则按 CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR 推导）。
+# 本脚本优先从PATH查找，找不到则按CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR推导）。
 # -统一开启-fvk-use-scalar-layout与列主序矩阵：与C++侧std430/GLM列主序内存布局一致。
 # -反射表直接来自slangc-reflection-json：按字段递归展开结构体数组（dir_lights[i].field等）。
 
@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SHADER_DIR = ROOT / "resources" / "shaders"
 OUT_DIR = SHADER_DIR / "spv"
 
-# Slang编译器可通过 PATH、CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR
-# （依赖根目录/slang/bin）或项目内工具目录提供；不再写死 Windows 盘符或 .exe 后缀。
+# Slang编译器可通过PATH、CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR
+# （依赖根目录/slang/bin）或项目内工具目录提供；不再写死Windows盘符或.exe后缀。
 def _find_slangc() -> Path:
     import shutil
     exe_name = "slangc.exe" if os.name == "nt" else "slangc"
@@ -58,6 +58,13 @@ SLANGC = _find_slangc()
 STAGE_BY_DIR = {"vertex": "vert", "fragment": "frag", "compute": "comp"}
 STAGE_NAME = {"vert": "vertex", "frag": "fragment", "comp": "compute"}
 SKIP_DIRS = {"common", "spv"}
+
+# 同一着色器的额外编译变体（宏开关）：源文件相对路径-> [(输出文件名后缀,额外slangc参数...)]
+# rt_path_trace_hw.comp.spv：启用硬件光线追踪（VK_KHR_ray_query）的路径追踪内核变体，
+# 与软件BVH变体共用同一源文件与UBO布局，由C++侧按“硬件加速”开关选择。
+EXTRA_VARIANTS = {
+    "compute/rt_path_trace.slang": [("_hw", ["-DHW_RT=1"])],
+}
 
 
 def type_code(ty):
@@ -145,11 +152,18 @@ def main():
     if not check_only:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    failures = 0
+    # 展开编译任务：常规产物+额外变体（后缀、额外参数、是否需要反射表）
+    jobs = []
     for path, rel, stage in sources:
+        jobs.append((path, rel, stage, "", [], True))
+        for suffix, extra_args in EXTRA_VARIANTS.get(rel.as_posix(), []):
+            jobs.append((path, rel, stage, suffix, extra_args, False))
+
+    failures = 0
+    for path, rel, stage, suffix, extra_args, want_refl in jobs:
         rel_noext = rel.with_suffix("")
-        out_spv = OUT_DIR / f"{rel_noext}.{stage}.spv"
-        out_refl = OUT_DIR / f"{rel_noext}.{stage}.refl"
+        out_spv = OUT_DIR / f"{rel_noext}{suffix}.{stage}.spv"
+        out_refl = OUT_DIR / f"{rel_noext}{suffix}.{stage}.refl"
         if not check_only:
             out_spv.parent.mkdir(parents=True, exist_ok=True)
 
@@ -160,28 +174,35 @@ def main():
                 str(SLANGC), "-target", "spirv",
                 "-entry", "main", "-stage", STAGE_NAME[stage],
                 "-fvk-use-scalar-layout", "-matrix-layout-column-major",
-                "-reflection-json", str(tmp_json),
-                "-o", str(tmp_spv), str(path),
             ]
+            cmd += extra_args
+            if want_refl:
+                cmd += ["-reflection-json", str(tmp_json)]
+            cmd += ["-o", str(tmp_spv), str(path)]
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
             log = (proc.stdout or "") + (proc.stderr or "")
             ok = proc.returncode == 0 and tmp_spv.is_file() and "error[" not in log
+            tag = f"{rel} ({stage}{', 变体' + suffix if suffix else ''})"
             if not ok:
                 failures += 1
-                print(f"[FAIL] {rel} ({stage})")
+                print(f"[FAIL] {tag}")
                 print(log[:4000])
                 continue
 
             if not check_only:
                 shutil.copyfile(tmp_spv, out_spv)
-                nmem, size = write_reflection(tmp_json, out_refl)
+                if want_refl:
+                    nmem, size = write_reflection(tmp_json, out_refl)
                 warnings = [l for l in log.splitlines() if "warning[" in l]
                 extra = f" (警告 {len(warnings)})" if warnings else ""
-                print(f"[ OK ] {rel} ({stage}) UBO成员 {nmem} 个, 大小 {size}{extra}")
+                if want_refl:
+                    print(f"[ OK ] {tag} UBO成员 {nmem} 个, 大小 {size}{extra}")
+                else:
+                    print(f"[ OK ] {tag}{extra}")
             else:
-                print(f"[ OK ] {rel} ({stage})")
+                print(f"[ OK ] {tag}")
 
-    print(f"完成：{len(sources) - failures}/{len(sources)} 个着色器编译成功")
+    print(f"完成：{len(jobs) - failures}/{len(jobs)} 个着色器编译成功")
     return 1 if failures else 0
 
 

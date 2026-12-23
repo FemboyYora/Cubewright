@@ -1,5 +1,5 @@
 // src/resources/place_holder.cpp
-// 占位贴图生成：为缺失或加载中的资源创建棋盘格临时纹理并上传 GPU。
+// 占位贴图生成：为缺失或加载中的资源创建棋盘格临时纹理并上传GPU。
 #include "pch.h"
 #include "resources/place_holder.h"
 #include "graphics/vk.h"

@@ -1,5 +1,5 @@
 // src/graphics/ray_tracing/geometry_updater.cpp
-// 场景光追几何同步：通过场景签名检测模型/变换/材质变化，在 IO 线程防抖重建几何快照与 TLAS/BLAS，并由主线程上传 GPU 缓冲。
+// 场景光追几何同步：通过场景签名检测模型/变换/材质变化，在IO线程防抖重建几何快照与TLAS/BLAS，并由主线程上传GPU缓冲。
 #include "pch.h"
 #include "graphics/ray_tracing/geometry_updater.h"
 #include "resources/model.h"

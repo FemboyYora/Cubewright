@@ -1,5 +1,5 @@
 // src/loaders/model.cpp
-// 模型加载器：用 Assimp 解析模型文件，生成网格、材质、贴图与节点层级数据。
+// 模型加载器：用Assimp解析模型文件，生成网格、材质、贴图与节点层级数据。
 #include "pch.h"
 #include "loaders/model.h"
 #include "loaders/resource.h"

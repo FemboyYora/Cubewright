@@ -1,6 +1,6 @@
 // resources/shaders/compute/rt_nrd_composite.slang (Vulkan / Slang)
-// NRD 合成：解码 diffuse/specular YCoCg 辐射度 → 按降噪强度与原始 1 spp 输入混合 →
-// 乘回解调 albedo → 叠加自发光/天空 → 输出线性 HDR 辐射度。
+// NRD合成：解码diffuse/specular YCoCg辐射度 → 按降噪强度与原始1 spp输入混合 →
+// 乘回解调albedo → 叠加自发光/天空 → 输出线性HDR辐射度。
 // 绑定（layout "nrdcomp"）：
 //   0 uDiffuse 1 uSpecular 2 uEmission 3 gOutput 4 uAlbedo 5 uRawDiffuse 6 uRawSpecular 7 UBO
 

@@ -1,5 +1,5 @@
 // src/loaders/material.cpp
-// 材质处理：从 Assimp 网格提取材质参数与贴图，管理异步贴图加载批次（回调、日志与等待完成）。
+// 材质处理：从Assimp网格提取材质参数与贴图，管理异步贴图加载批次（回调、日志与等待完成）。
 #include "pch.h"
 #include "loaders/material.h"
 #include "loaders/texture.h"
@@ -11,7 +11,7 @@ using TLS = Cubewright::Texture::LoadState;
 
 namespace Cubewright {
 
-// 异步贴图加载完成回调：汇总本批次结果，最后一个完成后兑现 promise
+// 异步贴图加载完成回调：汇总本批次结果，最后一个完成后兑现promise
 void MaL::OnTextureLoaded(const std::shared_ptr<AsyncTextureBatch>& batch,
                           const string& path, TexturePtr tex) {
     std::lock_guard<std::mutex> lock(batch->mutex);

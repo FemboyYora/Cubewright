@@ -84,7 +84,6 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 | `W` `A` `S` `D` | 前后左右移动 |
 | `Space`/`Shift` | 上升/下降 |
 | 鼠标 | 转动视角 |
-| 鼠标滚轮 | 调整FOV缩放 |
 | 按住`Alt` | 呼出鼠标光标 |
 | `F11` | 切换全屏 |
 | `ESC` | 打开/关闭暂停与设置菜单 |

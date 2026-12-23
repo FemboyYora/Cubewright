@@ -1,13 +1,13 @@
 // resources/shaders/compute/rt_denoise.slang (Vulkan / Slang)
-// À-Trous 边缘保留降噪（5x5 可分离高斯核 + G-buffer 法线/viewZ/albedo 引导边缘停止）。
+// À-Trous边缘保留降噪（5x5可分离高斯核+ G-buffer法线/viewZ/albedo引导边缘停止）。
 // 绑定（layout "denoise"）：
-//   0: uInput            待滤波图像
-//   1: uNormalRoughness  G0 法线/粗糙度/材质ID
-//   2: uViewZ            G1 线性 viewZ
+//   0: uInput待滤波图像
+//   1: uNormalRoughness  G0法线/粗糙度/材质ID
+//   2: uViewZ            G1线性viewZ
 //   3: uAlbedo           G3 albedo+命中掩码
-//   4: gOutput           rgba32f 输出
+//   4: gOutput           rgba32f输出
 //   5: DenoiseUBO
-//   6: uAccum            原始累积图像（末遍按 uBlend 混合）
+//   6: uAccum原始累积图像（末遍按uBlend混合）
 
 struct DenoiseUBO {
     float2 uResolution;

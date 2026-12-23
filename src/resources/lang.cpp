@@ -1,5 +1,5 @@
 // src/resources/lang.cpp
-// 多语言文本管理：扫描并加载 resources/lang 下的 .lang 文件，提供按键查找与当前语言切换。
+// 多语言文本管理：扫描并加载resources/lang下的.lang文件，提供按键查找与当前语言切换。
 #include "pch.h"
 #include "utils/paths.h"
 

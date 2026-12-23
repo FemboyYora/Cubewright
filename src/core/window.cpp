@@ -1,5 +1,5 @@
 // src/core/window.cpp
-// 窗口管理：基于 GLFW 创建主窗口、设置图标与尺寸/全屏模式，并提供窗口属性查询与事件回调。
+// 窗口管理：基于GLFW创建主窗口、设置图标与尺寸/全屏模式，并提供窗口属性查询与事件回调。
 #include "pch.h"
 #include "core/screenshot.h"
 #include "loaders/image.h"
@@ -45,7 +45,7 @@ void WINDOW::Init(int width, int height, const char* title) {
 
     // 设置GLFW回调
     glfwSetCursorPosCallback(m_Window, [](GLFWwindow* w, double x, double y) { INPUTS::MouseCallback(x, y); });
-    glfwSetScrollCallback(m_Window, [](GLFWwindow* w, double x, double y) { INPUTS::ScrollCallback(y); });
+
     // 按键回调：用于设置界面的按键换绑捕获；以及截图快捷键触发（默认F2，可在绑定中修改）
     glfwSetKeyCallback(m_Window, [](GLFWwindow* w, int key, int scancode, int action, int mods) {
         (void)w; (void)scancode; (void)mods;
@@ -110,19 +110,34 @@ void WINDOW::ApplyVideoSettings(int width, int height, bool fullscreen, bool vsy
         m_Height = mode->height;
         m_IsFullscreen = true;
     } else {
-        // 让窗口在主显示器工作区居中，避免贴到屏幕左上角导致标题栏不可见
+        // 应用窗口化分辨率前先真正退出最大化状态：直接对最大化窗口调用
+        // glfwSetWindowMonitor(nullptr,...)/glfwSetWindowSize会把窗口改成目标尺寸，
+        // 但系统/GLFW可能仍保留最大化状态，标题栏按钮继续显示“还原”而不是“最大化”。
+        if (glfwGetWindowAttrib(m_Window, GLFW_MAXIMIZED) == GLFW_TRUE) {
+            glfwRestoreWindow(m_Window);
+        }
+        // 让窗口在主显示器工作区居中，并确保窗口外框（含标题栏/边框）完整落在工作区内：
+        // 例如在2560x1440显示器上选2K分辨率时，按工作区高度扣掉标题栏与边框后收缩客户区，
+        // 否则窗口会比工作区更高、居中后标题栏被顶到屏幕外。
         GLFWmonitor* monitor = glfwGetPrimaryMonitor();
         int workX, workY, workW, workH;
         glfwGetMonitorWorkarea(monitor, &workX, &workY, &workW, &workH);
-        m_WinPosX = workX + (workW - width) / 2;
-        m_WinPosY = workY + (workH - height) / 2;
-        if (m_WinPosX < workX) m_WinPosX = workX;
-        if (m_WinPosY < workY) m_WinPosY = workY;
+        int frameL = 0, frameT = 0, frameR = 0, frameB = 0;
+        glfwGetWindowFrameSize(m_Window, &frameL, &frameT, &frameR, &frameB);
+        const int maxClientW = workW - frameL - frameR;
+        const int maxClientH = workH - frameT - frameB;
+        const int winW = (maxClientW > 0) ? std::min(width, maxClientW) : width;
+        const int winH = (maxClientH > 0) ? std::min(height, maxClientH) : height;
+        // glfwSetWindowPos定位客户区左上角：需先留出边框/标题栏偏移，使外框左上角不越过工作区
+        m_WinPosX = workX + frameL + std::max(0, (workW - frameL - frameR - winW) / 2);
+        m_WinPosY = workY + frameT + std::max(0, (workH - frameT - frameB - winH) / 2);
+        if (m_WinPosX < workX + frameL) m_WinPosX = workX + frameL;
+        if (m_WinPosY < workY + frameT) m_WinPosY = workY + frameT;
 
-        glfwSetWindowMonitor(m_Window, nullptr, m_WinPosX, m_WinPosY, width, height, GLFW_DONT_CARE);
-        glfwSetWindowSize(m_Window, width, height);
-        m_Width = width;
-        m_Height = height;
+        glfwSetWindowMonitor(m_Window, nullptr, m_WinPosX, m_WinPosY, winW, winH, GLFW_DONT_CARE);
+        glfwSetWindowSize(m_Window, winW, winH);
+        m_Width = winW;
+        m_Height = winH;
         m_IsFullscreen = false;
     }
 

@@ -1,5 +1,5 @@
 // src/main/init.cpp
-// 程序启动初始化：解析命令行参数、加载设置与语言、创建窗口与 Vulkan 后端、初始化场景库、相机与 ImGui。
+// 程序启动初始化：解析命令行参数、加载设置与语言、创建窗口与Vulkan后端、初始化场景库、相机与ImGui。
 #include "pch.h"
 #include "main/init.h"
 #include "main/global_variables.h"
@@ -26,12 +26,12 @@ void ShowFatalMessage(const char* detail) {
         message += detail;
         message += "\n\n";
     }
-    message += "请确认显卡驱动已更新并支持 Vulkan 1.3，然后重试。";
+    message += "请确认显卡驱动已更新并支持Vulkan 1.3，然后重试。";
 #ifdef _WIN32
     MessageBoxA(nullptr, message.c_str(), "Cubewright 启动失败",
                 MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
 #else
-    // 非 Windows 平台没有系统消息框：直接输出到标准错误（由桌面环境/日志记录）
+    // 非Windows平台没有系统消息框：直接输出到标准错误（由桌面环境/日志记录）
     std::cerr << "[INITER_ERROR] 启动失败: " << message << std::endl;
 #endif
 }
@@ -56,7 +56,7 @@ GLFWwindow* Init(int argc, char* argv[]) {
         return nullptr;
     }
     if (!VK::Init(WINDOW::GetWindow())) {
-        std::cerr << "[INITER_ERROR] Vulkan 初始化失败" << std::endl;
+        std::cerr << "[INITER_ERROR] Vulkan初始化失败" << std::endl;
         // 先停止并等待IO线程池退出，不能直接exit：静态std::thread析构时仍joinable会调用std::terminate
         Loaders::Resource::Shutdown();
         if (GLFWwindow* w = WINDOW::GetWindow()) glfwDestroyWindow(w);
@@ -76,13 +76,13 @@ GLFWwindow* Init(int argc, char* argv[]) {
     Lang::Load(Settings::Data().language);
 
     Scenes::Library().Load();   // 扫描并加载场景配置
-    UI::Init();                 // GUI（创建 ImGui 上下文、字体与主题）
+    UI::Init();                 // GUI（创建ImGui上下文、字体与主题）
     if (!VK::InitImGuiBackend()) {
-        std::cerr << "[INITER_ERROR] ImGui Vulkan 后端初始化失败" << std::endl;
+        std::cerr << "[INITER_ERROR] ImGui Vulkan后端初始化失败" << std::endl;
     }
-    // 应用主题：UI::Init() 已按 Data().theme 配置初始样式，这里同步响应式缩放基准
+    // 应用主题：UI::Init()已按Data().theme配置初始样式，这里同步响应式缩放基准
     UI::SetTheme(Settings::Data().theme);
-    // 应用设置：必须在 UI::Init() 之后，因为 ApplyVideo 会使用 ImGui::GetIO()
+    // 应用设置：必须在UI::Init()之后，因为ApplyVideo会使用ImGui::GetIO()
     Settings::ApplyAll(Camera::GetCamera());
 
     /* ----------结束------------*/

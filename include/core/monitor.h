@@ -31,7 +31,7 @@ struct CPUInfo {
 
 class MONITOR {
 public:
-    // 获取当前进程内存使用(MB)；获取失败返回 -1
+    // 获取当前进程内存使用(MB)；获取失败返回-1
     static float GetMemoryUsageMB();
     // 获取CPU信息
     static CPUInfo GetCPUInfo();

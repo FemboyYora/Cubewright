@@ -1,8 +1,8 @@
 // resources/shaders/compute/rt_exposure.slang (Vulkan / Slang)
-// 自动曝光亮度采样：把最终呈现用的 HDR 图像均匀下采样到 64x64 个样本，写入 log2 亮度 SSBO。
+// 自动曝光亮度采样：把最终呈现用的HDR图像均匀下采样到64x64个样本，写入log2亮度SSBO。
 // 绑定（layout "exposure"）：
-//   0: 最终呈现图像（RGBA32F）
-//   1: 64x64 个 log2 亮度样本 SSBO（主机可见）
+//   0:最终呈现图像（RGBA32F）
+//   1: 64x64个log2亮度样本SSBO（主机可见）
 //   2: UBO { uScale, uWidth, uHeight, uPad }
 
 struct ExposureParams {

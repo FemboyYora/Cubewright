@@ -1,5 +1,5 @@
 // include/graphics/ray_tracing/lights.h
-// 场景灯光 -> 光追渲染输入：GPU灯光列表（RTLight）与环境辐射（PathTracerEnv）。
+// 场景灯光->光追渲染输入：GPU灯光列表（RTLight）与环境辐射（PathTracerEnv）。
 // 路径追踪与混合渲染共用同一套转换，保证两条分支的灯光语义一致。
 #pragma once
 #include "prefabs/lights_fwd.h"

@@ -1,5 +1,5 @@
 // src/resources/texture.cpp
-// 纹理资源对象的基础实现：生命周期管理、有效性/加载状态维护与延迟释放 GPU 纹理。
+// 纹理资源对象的基础实现：生命周期管理、有效性/加载状态维护与延迟释放GPU纹理。
 #include "pch.h"
 #include "resources/texture.h"
 #include "graphics/vk.h"

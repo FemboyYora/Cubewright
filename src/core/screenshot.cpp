@@ -1,5 +1,5 @@
 // src/core/screenshot.cpp
-// 运行时截图：帧末读取交换链画面并通过 stb_image_write 保存为 PNG 文件。
+// 运行时截图：帧末读取交换链画面并通过stb_image_write保存为PNG文件。
 #include "pch.h"
 #include "core/screenshot.h"
 #include "graphics/vk.h"
@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <ctime>
 
-// PNG 写入实现（仅本文件包含实现宏，避免与其他翻译单元重复符号）
+// PNG写入实现（仅本文件包含实现宏，避免与其他翻译单元重复符号）
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb/stb_image_write.h"
 
@@ -17,7 +17,7 @@ namespace Cubewright {
 namespace {
 bool s_Pending = false;
 
-// 生成不冲突的文件名：screenshot_YYYYMMDD_HHMMSS.png（同秒重复时追加 _1、_2...）
+// 生成不冲突的文件名：screenshot_YYYYMMDD_HHMMSS.png（同秒重复时追加_1、_2...）
 std::filesystem::path MakeUniquePath(const std::filesystem::path& dir) {
     namespace fs = std::filesystem;
     std::time_t now = std::time(nullptr);
@@ -52,7 +52,7 @@ void Screenshot::EndFrame() {
     if (!VK::TakeScreenshot(rgba, w, h)) return;
 
     namespace fs = std::filesystem;
-    // 截图保存到 resources 同级的 screenshots/（源码树布局下即项目根目录的 screenshots/），与工作目录无关
+    // 截图保存到resources同级的screenshots/（源码树布局下即项目根目录的screenshots/），与工作目录无关
     const fs::path resourcesDir(Paths::ResourcesDir());
     const fs::path dir = (resourcesDir.has_parent_path() ? resourcesDir.parent_path() : fs::current_path()) / "screenshots";
     std::error_code ec;

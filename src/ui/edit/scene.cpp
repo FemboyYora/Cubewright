@@ -13,13 +13,17 @@
 namespace Cubewright::UI {
 
 namespace fs = std::filesystem;
-// Toast状态（保存/重置成功提示）
-static float s_ToastTimer = 0.0f;
+// Toast状态（保存/重置成功提示）：用真实时间记录结束时刻，
+// 避免编辑面板/场景页未渲染时无法扣减计时导致提示一直停留
+static double s_ToastEndTime = 0.0;
 static string s_ToastMsg;
+static constexpr float kToastDuration = 2.5f;
+static constexpr float kToastFade = 0.5f;
 
 void ScenePanel::DrawToast() {
-    if (s_ToastTimer <= 0.0f) return;
-    const float alpha = std::min(1.0f, s_ToastTimer / 0.5f); // 末尾淡出
+    const float remaining = static_cast<float>(s_ToastEndTime - ImGui::GetTime());
+    if (remaining <= 0.0f) return;
+    const float alpha = std::min(1.0f, remaining / kToastFade); // 末尾淡出
     ImGui::SetNextWindowPos(ImVec2(ImGui::GetMainViewport()->GetCenter().x,
                                    ImGui::GetMainViewport()->GetCenter().y - US::S(180.0f)),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -34,7 +38,10 @@ void ScenePanel::DrawToast() {
     ImGui::PopStyleVar();
 }
 
-static void ShowToast(const string& msg) { s_ToastMsg = msg; s_ToastTimer = 2.5f; }
+static void ShowToast(const string& msg) {
+    s_ToastMsg = msg;
+    s_ToastEndTime = ImGui::GetTime() + kToastDuration;
+}
 
 void ScenePanel::SaveCurrentScene() {
     auto* scene = Scenes::Library().Current();
@@ -120,9 +127,6 @@ void ScenePanel::Render() {
         ImGui::EndPopup();
     }
 
-    // Toast计时
-    if (s_ToastTimer > 0.0f) s_ToastTimer -= ImGui::GetIO().DeltaTime;
-    
     // 场景切换
     ImGui::Spacing();
     ImGui::Separator();

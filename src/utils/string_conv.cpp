@@ -1,5 +1,5 @@
 // src/utils/string_conv.cpp
-// 字符串编码转换：UTF-8 与平台宽字符/本地编码之间的互转（Windows 使用 Win32 API，其他平台为内置 UTF-8 实现）。
+// 字符串编码转换：UTF-8与平台宽字符/本地编码之间的互转（Windows使用Win32 API，其他平台为内置UTF-8实现）。
 #include "pch.h"
 
 #ifdef _WIN32
@@ -91,8 +91,8 @@ string StringConvertor::Native_to_U8(const string& str) {
 }
 
 #else
-// macOS/Linux 实现：手写 UTF-8 <-> wchar_t 转换。
-// 不使用 std::wstring_convert/std::codecvt（C++17 起弃用、C++26 移除）。
+// macOS/Linux实现：手写UTF-8 <-> wchar_t转换。
+// 不使用std::wstring_convert/std::codecvt（C++17起弃用、C++26移除）。
 namespace {
 
 void AppendUtf8CodePoint(string& out, char32_t cp) {

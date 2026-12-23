@@ -201,7 +201,7 @@ void MIL::StartRayTracingBuild() {
     s_RTJob = job;
     s_RTStage = 1;
 
-    // 只拷贝指针列表（数量很小），避免 IO 线程直接访问模型注册表；
+    // 只拷贝指针列表（数量很小），避免IO线程直接访问模型注册表；
     // 模型对象在整个光追构建期间保持只读且不会被释放（清理路径会先WaitPendingRT）。
     std::vector<::Cubewright::Model*> models = ModelRegistry::All();
 
@@ -449,9 +449,12 @@ void MIL::CollectResults(std::vector<ModelLoadTask>& tasks) {
         // 成功：仅在未被取消且确实完成时才接收模型
         if (guard->done.load() && guard->model && !guard->failed.load()
             && !s_CancelFlag.load()) {
+            if (!task.preloadKey.empty()) {
+                guard->model->SetPrefabInstance(true); // 自定义模型预制体：归预制体列表管理
+                s_PreloadedPrefabs[task.preloadKey] = guard->model;
+            }
             ModelRegistry::Add(guard->model);
             guard->modelTransferred.store(true);
-            if (!task.preloadKey.empty()) s_PreloadedPrefabs[task.preloadKey] = guard->model;
             ValidateModelData(guard->model);
             if (DEBUG_INFO_LV > 0) std::cout << "\n[INITER] 成功加载模型: " << task.path << std::endl;
         } else {
@@ -503,6 +506,7 @@ void MIL::PollPrefabModelLoads() {
                         && !job->discard.load();
         if (ok) {
             job->guard->modelTransferred.store(true);
+            model->SetPrefabInstance(true); // 运行期放置的自定义模型预制体
             ModelRegistry::Add(model);
         }
         auto callback = job->onDone;
@@ -562,7 +566,7 @@ void MIL::LoadSingleModel(const string& model_path, const Utils::ModelConfig& co
         LoadModelData(model_loaded, &model_loader, !DEBUG_SYNC_MODE);
         WaitForModelLoad(model_loaded);
         
-        // 储存创建好的 model 指针
+        // 储存创建好的model指针
         ModelRegistry::Add(model);
         ValidateModelData(model);
         

@@ -7,6 +7,7 @@
 #include "ui/theme.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
+#include "ui/toast.h"
 
 namespace Cubewright::UI {
 
@@ -112,6 +113,7 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
     if (WrappedButton((string(ICON_FA_CHECK " ") + L("pause.apply")).c_str(), US::S(200.0f, 56.0f))) {
         Settings::ApplyAll(Camera::GetCamera());
         Settings::Save();
+        Toast::Show(L("pause.apply_success"));
     }
     ImGui::PopStyleColor(3);
 
@@ -124,6 +126,7 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
         Settings::ResetAndApply(Camera::GetCamera());
         Settings::Save();
         SetTheme(Settings::Data().theme);
+        Toast::Show(L("pause.reset_success"));
     }
     ImGui::PopStyleColor(3);
 

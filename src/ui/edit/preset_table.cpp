@@ -324,10 +324,21 @@ void PresetTable::SelectInstance(size_t index) {
     if (index < Prefabs::GetInstances().size()) s_SelectedIndex = (int)index;
 }
 
+void PresetTable::ResetSelection() {
+    s_SelectedIndex = -1;
+}
+
 void PresetTable::Render(Camera* camera) {
     // 与CMTP::Render一致的外层容器（带边框），保持两个列表外观统一
     ImGui::BeginChild("PresetTableContainer", ImVec2(0, 0), true);
     if (s_SelectedIndex >= (int)Prefabs::GetInstances().size()) s_SelectedIndex = -1;
+    // 防御：若选中细节的实例记录被外部改动/清空，自动退回列表，避免访问无效对象
+    if (s_SelectedIndex >= 0) {
+        const auto& inst = Prefabs::GetInstances()[(size_t)s_SelectedIndex];
+        const bool isModel = inst.type == Prefabs::PresetType::Primitive ||
+                             inst.type == Prefabs::PresetType::CustomModel;
+        if (isModel && !inst.handle.object) s_SelectedIndex = -1;
+    }
     if (s_SelectedIndex < 0) DrawInstancesList();
     else DrawInstanceDetail((size_t)s_SelectedIndex, camera);
     ImGui::EndChild();

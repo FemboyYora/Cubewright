@@ -1,5 +1,5 @@
 // src/utils/json_config.cpp
-// JSON 配置工具：读取配置/字体/模型 JSON 文件，解析字体字形范围与模型属性、变换、材质等配置。
+// JSON配置工具：读取配置/字体/模型JSON文件，解析字体字形范围与模型属性、变换、材质等配置。
 #include "pch.h"
 
 namespace Cubewright::Utils {

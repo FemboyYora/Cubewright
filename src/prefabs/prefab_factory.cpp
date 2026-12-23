@@ -1,5 +1,5 @@
 // src/prefabs/prefab_factory.cpp
-// 运行时预制体工厂：创建程序化几何体/自定义模型的 Model，并生成纯色纹理以支持颜色参数编辑。
+// 运行时预制体工厂：创建程序化几何体/自定义模型的Model，并生成纯色纹理以支持颜色参数编辑。
 #include "pch.h"
 #include "prefabs/prefab_factory.h"
 #include "scenes/scene_library.h"
@@ -69,7 +69,7 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     auto prim = MakePrimitive(kind, emission);
 
     auto* model = new ::Cubewright::Model("");
-    // Model 本身提供服务全部属性访问器，这里直接用 model 指针
+    // Model本身提供服务全部属性访问器，这里直接用model指针
     auto getter = model;
 
     // 纯色纹理+材质
@@ -95,6 +95,7 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     getter->SetID("prim_" + std::to_string(reinterpret_cast<uintptr_t>(model)));
     getter->SetName("primitive");
     getter->SetType("model.primitive");
+    model->SetPrefabInstance(true); // 归预制体系统管理，不进入编辑面板模型列表
     // 继承当前场景模型的着色器（白天generic/夜晚night），保证光照风格一致。
     // GetVshPath返回的是完整路径，用Raw版本直接赋值避免重复加前缀。
     if (shaderSource != nullptr &&

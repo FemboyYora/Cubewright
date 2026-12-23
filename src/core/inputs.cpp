@@ -137,11 +137,4 @@ void INPUTS::MouseCallback(double xpos, double ypos) {
         camera->ProcMouseMovement(xoffset, yoffset, true);
     }
 }
-
-void INPUTS::ScrollCallback(double yoffset) {
-    Camera* camera = Camera::GetCamera();
-    if (camera == nullptr || isOpeningPanel()) return;
-
-    camera->ProcMouseScroll(static_cast<float>(yoffset));
-}
 } // namespace Cubewright

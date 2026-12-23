@@ -1,5 +1,5 @@
 // src/graphics/ray_tracing/lights.cpp
-// 光追灯光转换：把场景预制体灯光整理成 GPU 灯光列表（RTLight），并合成路径追踪的环境辐射（PathTracerEnv）。
+// 光追灯光转换：把场景预制体灯光整理成GPU灯光列表（RTLight），并合成路径追踪的环境辐射（PathTracerEnv）。
 #include "pch.h"
 #include "graphics/ray_tracing/lights.h"
 
@@ -127,7 +127,7 @@ PathTracerEnv BuildEnvironment(
     const std::vector<Prefabs::DirLight*>& dirLights,
     const std::vector<Prefabs::SkyLight*>& skyLights,
     const string& sceneResourcePath) {
-    // 环境辐射取场景全局环境光：方向光ambient + 天空光（漫射环境，经逃逸射线进入积分）
+    // 环境辐射取场景全局环境光：方向光ambient +天空光（漫射环境，经逃逸射线进入积分）
     vec3 ambient(0.0f);
     for (auto* light : dirLights) {
         if (light) ambient += light->ambient;

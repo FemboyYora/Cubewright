@@ -1,7 +1,7 @@
 // resources/shaders/compute/rt_path_trace.slang (Vulkan / Slang)
-// 渐进式路径追踪：迭代路径循环 + 次级射线 + 蒙特卡洛积分 + HDR 累积 +
-// 漫反射贴图采样（纹理数组 + alpha 裁剪）+ 显式直接光采样 + Russian Roulette + NRD 输入。
-// 绑定约定与 include/graphics/rt_gbuffer.h / rt_path_tracer.cpp 保持一致。
+// 渐进式路径追踪：迭代路径循环+次级射线+蒙特卡洛积分+ HDR累积+
+// 漫反射贴图采样（纹理数组+ alpha裁剪）+显式直接光采样+ Russian Roulette + NRD输入。
+// 绑定约定与include/graphics/rt_gbuffer.h / rt_path_tracer.cpp保持一致。
 
 struct GpuMaterial {
     float3 diffuse;
@@ -69,9 +69,28 @@ struct PtParamsUBO {
 [[vk::binding(15, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gNrdDiffuse;
 [[vk::binding(16, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gNrdSpecular;
 [[vk::binding(17, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gNrdEmission;
-// 动态实例运动矩阵（StructuredBuffer<float4>，每实例 4 个 vec4 = 列主序 mat4，prevFromCur = M_prev * inverse(M_cur)）：
-// 同一快照内为单位阵；快照切换帧由主机按相邻 TLAS 快照的实例矩阵计算并上传（TLASBuffer::GetTransitionMotion）。
+// DLSS Ray Reconstruction引导缓冲（每帧主命中写入；格式/语义对齐NGX DLSSD约定；非AI模式照常写入，开销很小）：
+//   color          RGBA16F当前帧线性HDR辐射度（spp平均）
+//   diffuseAlbedo  RGBA16F漫反射反照率（线性；天空/未命中写入0.5合法占位，避免零值引导伪影）
+//   specularAlbedo RGBA16F镜面反照率（线性；天空写0.5占位）
+//   normalRough  RGBA16F世界空间归一化法线rgb +粗糙度a（Roughness_Mode_Packed；天空用-rayDir/0.5）
+//   depth          R32F正view-space线性深度（天空65504）
+//   motion         RG16F像素空间运动向量（prevUV-curUV，含当前抖动-jitter，y向下）
+//   specHitDist    R32F镜面首段命中距离
+[[vk::binding(20, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gDlssColor;
+[[vk::binding(21, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gDlssDiffuseAlbedo;
+[[vk::binding(22, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gDlssSpecularAlbedo;
+[[vk::binding(23, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> gDlssNormalRoughness;
+[[vk::binding(24, 0), vk::image_format("r32f")]] RWTexture2D<float> gDlssDepth;
+[[vk::binding(25, 0), vk::image_format("rg16f")]] RWTexture2D<float2> gDlssMotion;
+[[vk::binding(26, 0), vk::image_format("r32f")]] RWTexture2D<float> gDlssSpecHitDist;
+// 动态实例运动矩阵（StructuredBuffer<float4>，每实例4个vec4 =列主序mat4，prevFromCur = M_prev * inverse(M_cur)）：
+// 同一快照内为单位阵；快照切换帧由主机按相邻TLAS快照的实例矩阵计算并上传（TLASBuffer::GetTransitionMotion）。
 [[vk::binding(18, 0)]] StructuredBuffer<float4> gInstanceMotion;
+#if HW_RT
+// 硬件光追变体：场景TLAS（VK_KHR_ray_query）。软件变体不声明该绑定（布局中按设备能力可选）。
+[[vk::binding(19, 0)]] RaytracingAccelerationStructure gSceneAS;
+#endif
 
 [[vk::binding(13, 0)]] ConstantBuffer<PtParamsUBO> U;
 
@@ -154,7 +173,7 @@ struct HitInfo {
     float3 geoNormal;  // 三角形几何面法线（按原始绕序）
     uint material;
     float2 uv;
-    uint instance; // TLAS 实例下标（gInstances / gInstanceMotion 的下标），动态物体运动向量用
+    uint instance; // TLAS实例下标（gInstances / gInstanceMotion的下标），动态物体运动向量用
 };
 
 float MaterialAlpha(uint material, float2 uv) {
@@ -164,6 +183,7 @@ float MaterialAlpha(uint material, float2 uv) {
     return uTextures.SampleLevel(float3(uv, float(m.diffuseTexture)), 0).a;
 }
 
+#if !HW_RT
 bool TraceScene(float3 ro, float3 rd, float tMax, bool anyHit, bool alphaTest, out HitInfo hit) {
     hit.t = tMax;
     hit.normal = float3(0.0, 0.0, 0.0);
@@ -333,13 +353,89 @@ bool OccludedScene(float3 ro, float3 rd, float tMax) {
     HitInfo ignored;
     return TraceScene(ro, rd, tMax, true, true, ignored);
 }
+#else
+// ----------------硬件光线追踪（VK_KHR_ray_query）：由RT Core遍历GPU构建的TLAS/BLAS ----------------
+// 加速结构几何标记为不透明：硬件直接返回最近命中；随后按材质贴图alpha裁切，
+// 透明命中时从t+eps继续重发同一射线（最多32层），保证alpha裁切下仍取最近可见表面。
+// 实例CustomIndex = TLAS实例号（与gInstances / gInstanceMotion下标一致）；
+// PrimitiveIndex为实例BLAS内三角形号，全局三角形槽位= gInstances[inst].y + prim。
+bool QueryScene(float3 ro, float3 rd, float tMax, bool anyHit, out HitInfo hit) {
+    hit.t = tMax;
+    hit.normal = float3(0.0, 0.0, 0.0);
+    hit.geoNormal = float3(0.0, 0.0, 0.0);
+    hit.material = 0u;
+    hit.uv = float2(0.0, 0.0);
+    hit.instance = 0u;
+
+    RayDesc ray;
+    ray.Origin = ro;
+    ray.Direction = rd;
+    ray.TMin = T_MIN;
+    ray.TMax = tMax;
+
+    float tMin = T_MIN;
+    for (int iter = 0; iter < 32; ++iter) {
+        ray.TMin = tMin;
+        RayQuery<RAY_FLAG_NONE> q;
+        q.TraceRayInline(gSceneAS, RAY_FLAG_NONE, 0xFFu, ray);
+        while (q.Proceed()) {
+            // 不透明几何不应产生候选；若驱动返回候选则直接提交以结束本次查询
+            q.CommitNonOpaqueTriangleHit();
+        }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+
+        const float tHit = q.CommittedRayT();
+        const uint inst = q.CommittedInstanceID();
+        const uint prim = q.CommittedPrimitiveIndex();
+        const uint triOff = gInstances[inst].y;
+        const uint base = (triOff + prim) * 3u;
+        const float2 bary = q.CommittedTriangleBarycentrics();
+        const float baryW = 1.0 - bary.x - bary.y;
+        const float2 uv = gUVs[base].xy * baryW
+                          + gUVs[base + 1u].xy * bary.x
+                          + gUVs[base + 2u].xy * bary.y;
+        const uint mi = asuint(gTris[base + 1u].w);
+        if (MaterialAlpha(mi, uv) < ALPHA_CUTOFF) {
+            tMin = tHit + max(1e-4f, tHit * 1e-5f); // 透明：跳过该层继续
+            if (tMin >= tMax) return false;
+            continue;
+        }
+
+        hit.t = tHit;
+        hit.uv = uv;
+        hit.material = mi;
+        hit.instance = inst;
+        if (anyHit) return true;
+
+        const float3 e1 = gTris[base + 1u].xyz;
+        const float3 e2 = gTris[base + 2u].xyz;
+        const float3 geoN = normalize(cross(e1, e2));
+        const float3 interpN = gNormals[base].xyz * baryW
+                             + gNormals[base + 1u].xyz * bary.x
+                             + gNormals[base + 2u].xyz * bary.y;
+        hit.normal = dot(interpN, interpN) > 1e-12 ? normalize(interpN) : geoN;
+        hit.geoNormal = geoN;
+        return true;
+    }
+    return false;
+}
+
+bool IntersectScene(float3 ro, float3 rd, float tMax, out HitInfo hit) {
+    return QueryScene(ro, rd, tMax, false, hit);
+}
+
+bool OccludedScene(float3 ro, float3 rd, float tMax) {
+    HitInfo ignored;
+    return QueryScene(ro, rd, tMax, true, ignored);
+}
+#endif
 
 // 命中点法线定向：
-// - 正反面与几何偏移一律依据三角形几何法线 Ng（垂直于真实平面），不再用平滑/自定义法线判断；
+// -正反面与几何偏移一律依据三角形几何法线Ng（垂直于真实平面），不再用平滑/自定义法线判断；
 //   二次元模型常有被刻意弯折的自定义法线，轮廓处平滑法线会越过与视线垂直的方向，
-//   若按 dot(N,rd) 翻转会把整片法线翻到模型内侧：N·L 归零且二次射线全部射入体内，形成
+//   若按dot(N,rd)翻转会把整片法线翻到模型内侧：N·L归零且二次射线全部射入体内，形成
 //   贴边的纯黑楔形块。
-// - 平滑法线只保留在几何表面的同一半球内（自定义弯折得以保留），用于 NEE/BRDF 方向。
+// -平滑法线只保留在几何表面的同一半球内（自定义弯折得以保留），用于NEE/BRDF方向。
 void OrientHitNormals(float3 interpN, float3 geoN, float3 rd, out float3 N, out float3 Ng) {
     Ng = normalize(geoN);
     if (dot(Ng, rd) > 0.0) Ng = -Ng;
@@ -400,15 +496,16 @@ struct PrimaryHit {
     float3 albedo;
     float roughness;
     uint  materialID;
-    uint  instance; // 主命中所在 TLAS 实例（动态物体运动向量用）
+    uint  instance; // 主命中所在TLAS实例（动态物体运动向量用）
+    float3 specular; // 主材质镜面反照率引导（DLSS RR）
 };
 
-void WriteGBuffer(int2 pixel, PrimaryHit p) {
+void WriteGBuffer(int2 pixel, PrimaryHit p, float3 rd) {
     const float3 worldPos = p.position;
     const float viewZ = mul(uWorldToView, float4(worldPos, 1.0)).z;
 
-    // 动态物体：把当前命中点经 prevFromCur = M_prev * inverse(M_cur) 还原为上一帧世界坐标，
-    // 再由上一帧相机投影得到上一帧像素位置与 viewZ；静态物体/天空的矩阵为单位阵，退化为原逻辑。
+    // 动态物体：把当前命中点经prevFromCur = M_prev * inverse(M_cur)还原为上一帧世界坐标，
+    // 再由上一帧相机投影得到上一帧像素位置与viewZ；静态物体/天空的矩阵为单位阵，退化为原逻辑。
     float3 prevWorldPos = worldPos;
     if (p.hit) {
         const uint base = p.instance * 4u;
@@ -438,6 +535,25 @@ void WriteGBuffer(int2 pixel, PrimaryHit p) {
     gGbufViewZ[pixel] = storedViewZ;
     gGbufMotion[pixel] = float4(mvPix, mvZ, 0.0);
     gGbufAlbedo[pixel] = float4(p.albedo, p.hit ? 1.0 : 0.0);
+
+    // DLSS RR引导：深度（正值view-space）、法线+粗糙度、运动向量（天空按无穷远点随相机旋转）
+    gDlssDepth[pixel] = p.hit ? max(-viewZ, 0.0001) : 65504.0;
+    gDlssNormalRoughness[pixel] = p.hit
+        ? float4(normalize(p.normal), clamp(p.roughness, 0.0, 1.0))
+        : float4(normalize(-rd), 0.5);
+    float2 mvGuide = mvPix;
+    if (!p.hit) {
+        const float4 clipInf = mul(uWorldToClipPrev, float4(rd, 0.0));
+        const float2 uvInf = (clipInf.w > 1e-6)
+                                 ? (clipInf.xy / clipInf.w) * float2(0.5, -0.5) + 0.5
+                                 : float2(2.0, 2.0);
+        const float2 uvCenter = (float2(pixel) + 0.5) / uResolution;
+        mvGuide = (uvInf - uvCenter) * uResolution;
+    }
+    // 运动向量：uvCur来自抖动后的主射线命中点，未抖动投影下已对应(pixel + 0.5 + jitter)，
+    // 因此表面命中的mvPix已含-jitter（与官方路径追踪样例calculateMotionVector一致），
+    // 不可再减一次uJitter；天空w=0的投影不含当前抖动，才需要显式减uJitter。
+    gDlssMotion[pixel] = p.hit ? mvPix : (mvGuide - uJitter);
 }
 
 static const float3  NRD_HITDIST_PARAMS = float3(3.0, 0.1, 20.0);
@@ -585,7 +701,7 @@ float3 SampleDirectLight(float3 hitPos, float3 N, float3 Ng, float3 V, float3 R,
     const float ndl = dot(N, wi);
     if (ndl <= 0.0) return float3(0.0, 0.0, 0.0);
 
-    // 阴影射线起点沿几何法线偏移：自定义平滑法线弯折时沿 N 偏移可能钻进相邻面/体内
+    // 阴影射线起点沿几何法线偏移：自定义平滑法线弯折时沿N偏移可能钻进相邻面/体内
     const float3 shadowOrigin = hitPos + Ng * (SURFACE_BIAS * 2.0);
     const float shadowMax = lightDist - max(SURFACE_BIAS * 4.0, lightDist * 1e-4);
     if (shadowMax <= 1e-4 || OccludedScene(shadowOrigin, wi, shadowMax)) return float3(0.0, 0.0, 0.0);
@@ -603,6 +719,7 @@ struct SplitPathResult {
     bool  lobeSelected;
     bool  isDiffuse;
     float normHitDist;
+    float rawSpecHitDist; // 镜面瓣首段命中距离（世界空间；未追踪/天空=65504，漫反射瓣=0）
     float3 diffuse;
     float3 specular;
     float3 emission;
@@ -615,6 +732,7 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
     res.lobeSelected = false;
     res.isDiffuse = true;
     res.normHitDist = 0.0;
+    res.rawSpecHitDist = 0.0;
     res.diffuse = float3(0.0, 0.0, 0.0);
     res.specular = float3(0.0, 0.0, 0.0);
     res.emission = float3(0.0, 0.0, 0.0);
@@ -627,6 +745,7 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
     primary.roughness = 1.0;
     primary.materialID = 0u;
     primary.instance = 0u;
+    primary.specular = float3(0.0, 0.0, 0.0);
 
     HitInfo hit0;
     if (!IntersectScene(ro, rd, uTMax, hit0)) {
@@ -655,6 +774,7 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
         primary.roughness = MaterialRoughness(mat);
         primary.materialID = MaterialID(mat);
         primary.instance = hit0.instance;
+        primary.specular = clamp(specular, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
     }
 
     const float lumD = dot(albedo, GBUF_LUM);
@@ -814,6 +934,8 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
     const float3 channelRadiance = radiance / selectProb;
     const float roughnessForHit = isDiffuse ? 1.0 : MaterialRoughness(mat);
     res.normHitDist = NormHitDist(rawHitDist, primaryViewZ, roughnessForHit);
+    res.rawSpecHitDist = isDiffuse ? 0.0
+                                   : (rawHitDist >= NRD_BOUNCE_HITDIST_MISS * 0.5 ? 65504.0 : rawHitDist);
     if (isDiffuse) res.diffuse = channelRadiance; else res.specular = channelRadiance;
     return res;
 }
@@ -829,7 +951,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float3 sampleSum = float3(0.0, 0.0, 0.0);
     for (int s = 0; s < sampleCount; ++s) {
-        const uint sampleIdx = uint(uSampleIndex + s);
+        // 随机种子加入帧号：相机运动时uSampleIndex每帧被重置为0，若无帧号则所有运动帧
+        // 每像素随机序列完全相同（噪声“冻结”在屏幕上），DLSS RR / NRD都无法在时域上消除，
+        // 表现为跟随屏幕的固定噪点/残影；加入uFrameIndex后每帧噪声独立（静态渐进累积时两者同时递增仍唯一）。
+        const uint sampleIdx = uint(uSampleIndex + s) + uFrameIndex * 7919u;
         uint rng = MakeSeed(gid, sampleIdx);
         float2 jitter = uJitter;
         if (s > 0) jitter = float2(Rand(rng), Rand(rng)) - 0.5;
@@ -844,7 +969,19 @@ void main(uint3 tid : SV_DispatchThreadID) {
         PrimaryHit primary;
         const SplitPathResult sp = TracePath(uCamPos, rd, rng, s == 0, pixel, primary);
         if (s == 0) {
-            WriteGBuffer(pixel, primary);
+            WriteGBuffer(pixel, primary, rd);
+            // DLSS RR：漫反射/镜面反照率与镜面命中距离引导
+            float3 albedoGuide;
+            if (primary.hit) {
+                albedoGuide = primary.albedo;
+            } else {
+                // 天空/未命中像素：DLSS RR引导使用合法占位（与官方样例一致），
+                // 避免零法线/零反照率在平坦天空上产生网络伪影
+                albedoGuide = float3(0.5, 0.5, 0.5);
+            }
+            gDlssDiffuseAlbedo[pixel] = float4(clamp(albedoGuide, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), 1.0);
+            gDlssSpecularAlbedo[pixel] = float4(primary.hit ? primary.specular : float3(0.5, 0.5, 0.5), 1.0);
+            gDlssSpecHitDist[pixel] = max(sp.rawSpecHitDist, 0.0);
 
             float4 diffOut = float4(0.0, 0.0, 0.0, 0.0);
             float4 specOut = float4(0.0, 0.0, 0.0, 0.0);
@@ -872,6 +1009,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
         color = clamp(color, float3(0.0, 0.0, 0.0), float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
         sampleSum += color;
     }
+
+    // DLSS RR颜色输入：仅当前帧的spp平均线性HDR辐射度（时域累积由DLSS RR自己完成）
+    float3 frameAvg = sampleSum / float(sampleCount);
+    if (AnyBad(frameAvg)) frameAvg = float3(0.0, 0.0, 0.0);
+    gDlssColor[pixel] = float4(clamp(frameAvg, float3(0.0, 0.0, 0.0), float3(65504.0, 65504.0, 65504.0)), 1.0);
 
     float4 prev = gAccum[pixel];
     if (uSampleIndex == 0) {

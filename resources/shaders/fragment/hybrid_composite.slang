@@ -1,5 +1,5 @@
 // resources/shaders/fragment/hybrid_composite.slang (Vulkan / Slang)
-// 单次光线追踪 + 混合渲染的合成 pass：光栅化颜色 × 光追阴影可见度 × AO。
+// 单次光线追踪+混合渲染的合成pass：光栅化颜色 × 光追阴影可见度 × AO。
 struct HybridParams {
     float uShadowStrength;
     float uAOStrength;

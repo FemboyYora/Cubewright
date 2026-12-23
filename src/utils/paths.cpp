@@ -28,7 +28,7 @@ fs::path QueryExecutablePath() {
         const DWORD len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
         if (len == 0) return {};
         if (len < buffer.size() - 1) return fs::path(std::wstring(buffer.data(), len));
-        // 缓冲区不足：扩容重试；Windows 路径上限约 32767，超过则放弃
+        // 缓冲区不足：扩容重试；Windows路径上限约32767，超过则放弃
         if (buffer.size() >= 32768) return {};
         buffer.resize(buffer.size() * 2);
     }
@@ -62,7 +62,7 @@ std::string ExecutableDir() {
     std::error_code ec;
     fs::path exe = QueryExecutablePath();
     if (exe.empty()) return {};
-    // 解析符号链接与 ".."（例如 /usr/bin/cubewright -> /opt/...），失败则保留原路径
+    // 解析符号链接与".."（例如/usr/bin/cubewright -> /opt/...），失败则保留原路径
     fs::path canonical = fs::weakly_canonical(exe, ec);
     if (!ec && !canonical.empty()) exe = canonical;
     return NormalizePath(exe.parent_path());
@@ -82,30 +82,30 @@ const std::string& ResourcesDir() {
             return NormalizePath(normalized);
         };
 
-        // 1. 显式环境变量覆盖（便于安装/测试时指定资源目录）
+        // 1.显式环境变量覆盖（便于安装/测试时指定资源目录）
         if (const char* env = std::getenv("CUBEWRIGHT_RESOURCE_DIR"); env && *env) {
             const fs::path overridePath(env);
             if (isDir(overridePath)) return accept(overridePath);
         }
 
-        // 2. 基于可执行文件位置查找
+        // 2.基于可执行文件位置查找
         std::vector<fs::path> candidates;
         const std::string exeDir = ExecutableDir();
         if (!exeDir.empty()) {
             const fs::path exe(exeDir);
             candidates.push_back(exe / ".." / "resources");   // 源码树布局：bin/Cubewright -> ../resources
-            candidates.push_back(exe / "resources");          // 便携/安装布局：可执行文件旁放 resources/
+            candidates.push_back(exe / "resources");          // 便携/安装布局：可执行文件旁放resources/
             candidates.push_back(exe / ".." / "Resources");   // macOS .app：Contents/MacOS -> Contents/Resources
         }
 
-        // 3. 兼容旧启动方式（工作目录为 bin/ 或工程根）
+        // 3.兼容旧启动方式（工作目录为bin/或工程根）
         const fs::path cwd = fs::current_path(ec);
         if (!ec && !cwd.empty()) {
             candidates.push_back(cwd / ".." / "resources");
             candidates.push_back(cwd / "resources");
         }
 
-        // 4. 编译期源码目录兜底（非标准输出目录直接运行时仍可找到资源）
+        // 4.编译期源码目录兜底（非标准输出目录直接运行时仍可找到资源）
 #ifdef CUBEWRIGHT_SOURCE_DIR
         candidates.push_back(fs::path(CUBEWRIGHT_SOURCE_DIR) / "resources");
 #endif

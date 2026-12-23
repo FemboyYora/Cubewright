@@ -1,5 +1,5 @@
 // src/core/settings.cpp
-// 应用设置：默认值、settings.json 读写、按键绑定持久化，以及视频/加载/渲染管线/控制等设置的即时应用。
+// 应用设置：默认值、settings.json读写、按键绑定持久化，以及视频/加载/渲染管线/控制等设置的即时应用。
 #include "pch.h"
 #include "graphics/ray_tracing/path_tracer.h"
 #include "utils/paths.h"
@@ -36,15 +36,18 @@ AppSettings MakeDefaultSettings() {
     d.hudSize = 2;
     d.asyncLoading = true;     // 默认异步加载
     d.mouseSensitivity = 0.1f; // 与Camera构造默认值一致
+    d.fov = 70.0f;             // 默认垂直视场角
     d.invertMouseY = false;
     d.theme = 0;               // 默认深色
     d.renderPipeline = 0;      // 默认光栅化
+    d.hardwareAcceleration = false; // 默认关闭硬件加速
+    d.denoiseMode = 0;              // 默认NRD REBLUR降噪
     d.language = "zh_cn";      // 默认简体中文
     for (int i = 0; i < ACTION_COUNT; ++i) d.keys[i] = DEFAULT_KEYS[i];
     return d;
 }
 
-// 配置文件路径（基于可执行文件位置解析 resources/，与工作目录无关）
+// 配置文件路径（基于可执行文件位置解析resources/，与工作目录无关）
 const string& SettingsPath() {
     static const string path = Paths::ResourcePath("config/settings.json");
     return path;
@@ -80,16 +83,21 @@ bool Settings::Load() {
         if (j.contains("hudSize"))        d.hudSize        = j["hudSize"].get<int>();
         if (j.contains("asyncLoading"))   d.asyncLoading   = j["asyncLoading"].get<bool>();
         if (j.contains("mouseSensitivity")) d.mouseSensitivity = j["mouseSensitivity"].get<float>();
+        if (j.contains("fov"))            d.fov            = j["fov"].get<float>();
         if (j.contains("invertMouseY"))   d.invertMouseY   = j["invertMouseY"].get<bool>();
         if (j.contains("theme"))          d.theme          = j["theme"].get<int>();
         if (j.contains("renderPipeline")) d.renderPipeline = j["renderPipeline"].get<int>();
+        if (j.contains("hardwareAcceleration")) d.hardwareAcceleration = j["hardwareAcceleration"].get<bool>();
+        if (j.contains("denoiseMode"))    d.denoiseMode    = j["denoiseMode"].get<int>();
         if (j.contains("language"))       d.language       = j["language"].get<string>();
 
         // 范围收敛，防止损坏配置导致异常行为
         d.resolution = std::clamp(d.resolution, 0, RESOLUTION_COUNT - 1);
         d.hudSize = std::clamp(d.hudSize, 1, 4);
+        d.fov = std::clamp(d.fov, 20.0f, 120.0f);
         d.theme = std::clamp(d.theme, 0, 2);
         d.renderPipeline = std::clamp(d.renderPipeline, 0, 2);
+        d.denoiseMode = std::clamp(d.denoiseMode, 0, 3);
 
         if (j.contains("keys") && j["keys"].is_array()) {
             const auto& ka = j["keys"];
@@ -115,9 +123,12 @@ bool Settings::Save() {
     j["hudSize"]          = d.hudSize;
     j["asyncLoading"]     = d.asyncLoading;
     j["mouseSensitivity"] = d.mouseSensitivity;
+    j["fov"]              = d.fov;
     j["invertMouseY"]     = d.invertMouseY;
     j["theme"]            = d.theme;
     j["renderPipeline"]   = d.renderPipeline;
+    j["hardwareAcceleration"] = d.hardwareAcceleration;
+    j["denoiseMode"]      = d.denoiseMode;
     j["language"]         = d.language;
     json keys = json::array();
     for (int i = 0; i < ACTION_COUNT; ++i) keys.push_back(d.keys[i]);
@@ -152,6 +163,13 @@ void Settings::ApplyVideo() {
     );
 }
 
+void Settings::ApplyPathTracing() {
+    RT::PathTracerSettings& pt = RT::PathTracer::Settings();
+    pt.hardwareAcceleration = Data().hardwareAcceleration;
+    pt.denoiseMode = std::clamp(Data().denoiseMode, 0, 3);
+    RT::PathTracer::RequestReset(); // 切换硬件光追通路/降噪模式后清空历史重新积累
+}
+
 void Settings::ApplyLoading() {
     // 加载模式在下次加载场景时生效。DEBUG_SYNC_MODE由全局变量的地址直接更新，
     // 避免引入额外的extern声明头文件。
@@ -183,13 +201,18 @@ int Settings::ApplyRenderPipeline() {
 
 void Settings::ApplyControl(Camera* camera) {
     if (!camera) camera = Camera::GetCamera();
-    if (camera) camera->attribute.mouseSensvty = Data().mouseSensitivity;
+    if (camera) {
+        camera->attribute.mouseSensvty = Data().mouseSensitivity;
+        // FOV由设置统一控制（垂直视场角，度）；限制在合理范围防止损坏配置导致异常投影
+        camera->attribute.zoom = std::clamp(Data().fov, 20.0f, 120.0f);
+    }
 }
 
 void Settings::ApplyAll(Camera* camera) {
     ApplyVideo();
     ApplyControl(camera);
     ApplyLoading();
+    ApplyPathTracing();
     ApplyRenderPipeline();
 }
 

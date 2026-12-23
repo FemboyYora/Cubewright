@@ -173,4 +173,8 @@ bool SubmitImmediate(const std::function<void(VkCommandBuffer)>& fn) {
     return true;
 }
 
+bool RunImmediate(const std::function<void(VkCommandBuffer)>& fn) {
+    return SubmitImmediate(fn);
+}
+
 } // namespace Cubewright::VK

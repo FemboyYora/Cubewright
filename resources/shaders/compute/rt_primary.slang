@@ -1,7 +1,7 @@
 // resources/shaders/compute/rt_primary.slang (Vulkan / Slang)
-// 主射线求交（调试版）：每像素从相机发一条主射线，遍历 TLAS/BLAS 两级加速结构，
-// 使用 Möller-Trumbore 求最近交点，写入两张 rgba32f 图像 + 统计计数 SSBO。
-// 绑定：0 TLAS节点 1 实例 2 BLAS节点 3 三角形 4 统计SSBO 5 主结果图像 6 统计图像 7 UBO
+// 主射线求交（调试版）：每像素从相机发一条主射线，遍历TLAS/BLAS两级加速结构，
+// 使用Möller-Trumbore求最近交点，写入两张rgba32f图像+统计计数SSBO。
+// 绑定：0 TLAS节点1实例2 BLAS节点3三角形4统计SSBO 5主结果图像6统计图像7 UBO
 
 struct PrimaryUBO {
     float3 uCamPos;

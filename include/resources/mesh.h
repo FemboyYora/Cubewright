@@ -84,6 +84,8 @@ private:
     size_t m_indexCount;
     mutable std::mutex m_TextureMutex;
     MaterialPtr m_Material; // 网格材质
+    // 无漫反射贴图的材质（如仅用Kd底色的树叶卡片）用于光栅绘制的1x1纯色回退贴图
+    mutable TexturePtr m_FallbackTexture;
     UnsignedArray m_Indices;
     std::vector<LODGeometry> m_LODs; // 简化层级：m_LODs[0]对应LOD1
 };

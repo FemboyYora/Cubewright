@@ -11,13 +11,15 @@
 //   -计算着色器（路径追踪/降噪/主射线调试）使用显式绑定的描述符集合。
 #pragma once
 
-// 仅在 Windows 下启用 Win32 平台声明；Linux/macOS 由 GLFW 选择各自的表面扩展
+// 仅在Windows下启用Win32平台声明；Linux/macOS由GLFW选择各自的表面扩展
 #if defined(_WIN32) && !defined(VK_USE_PLATFORM_WIN32_KHR)
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <cstddef>
+#include <functional>
+#include <string>
 
 struct GLFWwindow;
 
@@ -41,6 +43,11 @@ const char* DeviceName();
 const char* VersionString();
 void OnFramebufferResize();          // 交换链失效时下次BeginFrame重建
 void SetVSync(bool vsync);
+// 原生Vulkan句柄（NGX/DLSS RR等外部Vulkan中间件初始化用）
+VkInstance Instance();
+VkPhysicalDevice PhysicalDevice();
+VkQueue Queue();
+uint32_t QueueFamily();
 bool InitImGuiBackend();             // ImGui::CreateContext之后调用（初始化imgui_impl_vulkan）
 void ShutdownImGuiBackend();
 
@@ -90,6 +97,8 @@ ImgHandle CreateFloatImage(int width, int height); // 等价于CreateStorageImag
 void ClearFloatImage(ImgHandle h, float r, float g, float b, float a = 0.0f); // 清为指定颜色（全图，GENERAL布局）
 void DestroyFloatImage(ImgHandle h);
 VkImageView GetFloatView(ImgHandle h);
+VkImage GetFloatImage(ImgHandle h);
+VkFormat GetFloatFormat(ImgHandle h);
 int GetFloatWidth(ImgHandle h);
 int GetFloatHeight(ImgHandle h);
 
@@ -115,8 +124,8 @@ void PresentHybrid(ImgHandle occlusion, float shadowStrength, float aoStrength);
 void PresentDebug(ImgHandle primary, ImgHandle stats, int mode, float depthRange, float heatGain);
 
 // ----------------截图回读----------------
-// 请求下一帧在呈现前把交换链最终画面（含 Present* 与 ImGui）拷贝并回读到 CPU。
-// 回读结果为 RGBA8（首行对应图像顶部），通过 TakeScreenshot 取走（取走后清空）。
+// 请求下一帧在呈现前把交换链最终画面（含Present*与ImGui）拷贝并回读到CPU。
+// 回读结果为RGBA8（首行对应图像顶部），通过TakeScreenshot取走（取走后清空）。
 void RequestScreenshot();
 bool TakeScreenshot(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
 
@@ -140,6 +149,25 @@ void BindCompute(const ComputePipeline& pipe, VkDescriptorSet set);
 void DispatchCompute(const ComputePipeline& pipe, VkDescriptorSet set, uint32_t gx, uint32_t gy, uint32_t gz);
 void ComputeBarrier();               // 当前帧命令缓冲插入全局计算内存屏障（NRD逐调度使用）
 void PushConstants(VkPipelineLayout layout, VkShaderStageFlags stages, const void* data, uint32_t size);
+// 在主线程立即录制并同步提交一段短命令（如NGX功能创建/权重上传），返回是否成功
+bool RunImmediate(const std::function<void(VkCommandBuffer)>& fn);
+
+// ----------------硬件光线追踪（VK_KHR_acceleration_structure + VK_KHR_ray_query）----------------
+// 设备可用性：初始化时检测扩展与特性，支持则启用并可在路径追踪中选用“硬件加速”。
+bool SupportsRayTracing();
+
+using AccelHandle = uint32_t;
+// 用世界空间三角形数据（每三角形9个float：v0,v1,v2，三角形顺序与gTris/路径追踪槽位一致）
+// 在GPU上构建两级加速结构：
+//   -每个实例一个BLAS（实例区间由instanceTriOffset/instanceTriCount给出，顺序与TLAS实例号一致）
+//   -一个TLAS（实例自定义索引=实例号，几何标记为非不透明以支持着色器alpha裁切）
+// 内部同步提交并等待构建完成（即时命令缓冲），成功返回非0句柄。顶点/临时缓冲构建后即释放。
+AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triangleCount,
+                                    const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
+                                    uint32_t instanceCount);
+void DestroyAcceleration(AccelHandle h);
+bool IsAccelerationValid(AccelHandle h);
+void UpdateAccelerationStructure(VkDescriptorSet set, uint32_t binding, AccelHandle h);
 
 // ----------------GPU计时----------------
 void TimerBegin();

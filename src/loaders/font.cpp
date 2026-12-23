@@ -1,5 +1,5 @@
 // src/loaders/font.cpp
-// 界面字体加载：通过 ImGui 字体系统加载英文/中文字体（含合并与字形范围）以及 Font Awesome 图标字体。
+// 界面字体加载：通过ImGui字体系统加载英文/中文字体（含合并与字形范围）以及Font Awesome图标字体。
 #include "pch.h"
 #include "loaders/font.h"
 #include "loaders/progress_tracker.h"
@@ -25,7 +25,7 @@ std::string FirstExistingFont(const std::vector<std::string>& candidates) {
     return {};
 }
 
-// 基础（拉丁）字体：Windows 保持原来的 Consolas；其他平台按常见发行版路径查找。
+// 基础（拉丁）字体：Windows保持原来的Consolas；其他平台按常见发行版路径查找。
 std::string ResolveLatinFont() {
     std::vector<std::string> candidates;
     if (const char* env = std::getenv("CUBEWRIGHT_FONT_LATIN"); env && *env) {
@@ -51,7 +51,7 @@ std::string ResolveLatinFont() {
     return FirstExistingFont(candidates);
 }
 
-// 中文字体：Windows 保持原来的等线（Deng.ttf）；其他平台查找常见 CJK 字体。
+// 中文字体：Windows保持原来的等线（Deng.ttf）；其他平台查找常见CJK字体。
 std::string ResolveCjkFont() {
     std::vector<std::string> candidates;
     if (const char* env = std::getenv("CUBEWRIGHT_FONT_CJK"); env && *env) {
@@ -93,7 +93,7 @@ ImFont* FL::AddFontWithMergedCN(
 ) {
     ImGuiIO& io = ImGui::GetIO();
 
-    // 基础字体路径为空或文件不存在时直接返回，避免 ImGui 内部断言
+    // 基础字体路径为空或文件不存在时直接返回，避免ImGui内部断言
     if (!en_font_path || !*en_font_path || !fs::exists(en_font_path)) {
         std::cerr << "无法加载英文字体: " << (en_font_path ? en_font_path : "") << std::endl;
         return nullptr;
@@ -112,7 +112,7 @@ ImFont* FL::AddFontWithMergedCN(
         return nullptr;
     }
     
-    // 合并中文字体（找不到 CJK 字体时仅使用基础字体，不阻塞启动）
+    // 合并中文字体（找不到CJK字体时仅使用基础字体，不阻塞启动）
     if (cn_font_path && *cn_font_path) {
         if (fs::exists(cn_font_path)) {
             ImFontConfig cn_config;
@@ -170,8 +170,8 @@ void FL::LoadFonts() {
     ImVector<ImWchar> cn_ranges;
     builder.BuildRanges(&cn_ranges);
 
-    // 定义字体路径：Windows 沿用系统字体，Linux/macOS 按候选列表查找常见系统字体；
-    // 也可用环境变量 CUBEWRIGHT_FONT_LATIN / CUBEWRIGHT_FONT_CJK 显式指定字体文件。
+    // 定义字体路径：Windows沿用系统字体，Linux/macOS按候选列表查找常见系统字体；
+    // 也可用环境变量CUBEWRIGHT_FONT_LATIN / CUBEWRIGHT_FONT_CJK显式指定字体文件。
     const string en_font_path_str = ResolveLatinFont();
     const string cn_font_path_str = ResolveCjkFont();
     if (en_font_path_str.empty()) {

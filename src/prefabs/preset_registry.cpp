@@ -1,5 +1,5 @@
 // src/prefabs/preset_registry.cpp
-// 预设库与放置实例管理：扫描预设元数据、创建/编辑/删除场景中的预制体实例，以及场景状态（预设与相机）的 JSON 存取。
+// 预设库与放置实例管理：扫描预设元数据、创建/编辑/删除场景中的预制体实例，以及场景状态（预设与相机）的JSON存取。
 #include "pch.h"
 #include "prefabs/preset_registry.h"
 #include "prefabs/prefab_factory.h"
@@ -353,6 +353,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             Loaders::ModelIniter::LoadPrefabModel(entry.modelPath, cfg);
             if (ModelRegistry::All().size() <= before) return false;
             auto* model = ModelRegistry::All().back();
+            model->SetPrefabInstance(true); // 归预制体列表管理，不进入模型列表/存档models段
             s_LastPlaced = PlacedHandle{entry.type, model, nullptr, basePos};
             break;
         }
@@ -452,6 +453,24 @@ bool DeleteInstance(size_t index) {
     return true;
 }
 
+bool ForgetModelInstance(::Cubewright::Model* model) {
+    if (!model) return false;
+    bool removed = false;
+    for (auto it = s_Instances.begin(); it != s_Instances.end();) {
+        const bool modelInstance = it->handle.type == PresetType::Primitive ||
+                                   it->handle.type == PresetType::CustomModel;
+        if (modelInstance && it->handle.object == model) {
+            if (s_LastPlaced.object == model) s_LastPlaced = PlacedHandle{};
+            it = s_Instances.erase(it);
+            removed = true;
+            s_Dirty = true;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
+
 bool CloneInstance(size_t index) {
     if (index >= s_Instances.size()) return false;
     const auto& inst = s_Instances[index];
@@ -536,7 +555,8 @@ bool SaveSceneState(const string& sceneDir) {
     json out;
     out["models"] = json::array();
     for (auto* m : ModelRegistry::All()) {
-        if (!m) continue;
+        // 预制体实例（几何/自定义模型）由prefabs段单独保存，不能再写入基础models段造成重复/错位
+        if (!m || m->IsPrefabInstance()) continue;
         vec3 pos = m->GetPosition(), rot = m->GetRotation(), scl = m->GetScale();
         out["models"].push_back(json{
             {"id", m->GetID()},
@@ -552,17 +572,6 @@ bool SaveSceneState(const string& sceneDir) {
             {"presetIndex", inst.presetIndex},
             {"params", ParamsToJson(inst.params)},
         });
-    }
-    // 相机属性（位置/朝向/移动速度/灵敏度/FOV）
-    if (auto* cam = Camera::GetCamera()) {
-        vec3 cp = cam->Position;
-        out["camera"] = json{
-            {"position", {cp.x, cp.y, cp.z}},
-            {"rotation", {cam->rotation.yaw, cam->rotation.pitch}},
-            {"movement_speed", cam->attribute.movementSpeed},
-            {"mouse_senstivity", cam->attribute.mouseSensvty},
-            {"fov", cam->attribute.zoom},
-        };
     }
     const fs::path dataDir = fs::path(sceneDir) / "data";
     std::error_code ec;
@@ -654,31 +663,17 @@ bool LoadSceneState(const string& sceneDir) {
     json j;
     try { ifs >> j; } catch (...) { return false; }
 
-    // 恢复相机（存档优先于场景data/camera.json的默认视角）
-    if (j.contains("camera") && j["camera"].is_object()) {
-        const auto& cj = j["camera"];
-        if (auto* cam = Camera::GetCamera()) {
-            vec3 cp = cam->Position;
-            if (cj.contains("position") && cj["position"].is_array() && cj["position"].size() >= 3)
-                cp = vec3(cj["position"][0].get<float>(), cj["position"][1].get<float>(), cj["position"][2].get<float>());
-            float yaw = cam->rotation.yaw, pitch = cam->rotation.pitch;
-            if (cj.contains("rotation") && cj["rotation"].is_array() && cj["rotation"].size() >= 2) {
-                yaw = cj["rotation"][0].get<float>();
-                pitch = cj["rotation"][1].get<float>();
-            }
-            cam->ResetTo(cp, yaw, pitch);
-            if (cj.contains("movement_speed")) cam->attribute.movementSpeed = cj["movement_speed"].get<float>();
-            if (cj.contains("mouse_senstivity")) cam->attribute.mouseSensvty = cj["mouse_senstivity"].get<float>();
-            if (cj.contains("fov")) cam->attribute.zoom = cj["fov"].get<float>();
-        }
-    }
+    // 相机视角始终由场景data/camera.json决定（加载阶段已由ResetCameraForScene应用）；
+    // 场景编辑存档只恢复模型/预制体摆放，不再从存档覆盖相机。
+    // 历史版本的editor_state.json可能仍包含camera字段，这里直接忽略以保持兼容。
 
     // 恢复模型变换（按id匹配）
     if (j.contains("models") && j["models"].is_array()) {
         for (const auto& mj : j["models"]) {
             const string id = mj.value("id", "");
             for (auto* m : ModelRegistry::All()) {
-                if (!m || m->GetID() != id) continue;
+                // 跳过预制体实例：旧存档的models段可能混入其记录，应由prefabs段恢复
+                if (!m || m->IsPrefabInstance() || m->GetID() != id) continue;
                 auto getV3 = [&mj](const char* key, vec3 def) -> vec3 {
                     if (!mj.contains(key) || !mj[key].is_array() || mj[key].size() < 3) return def;
                     return vec3(mj[key][0].get<float>(), mj[key][1].get<float>(), mj[key][2].get<float>());
@@ -769,7 +764,7 @@ bool ResetCameraForScene(const string& sceneDir, Camera* camera) {
         const auto& a = j["attributes"];
         if (a.contains("movement_speed")) camera->attribute.movementSpeed = a["movement_speed"].get<float>();
         if (a.contains("mouse_senstivity")) camera->attribute.mouseSensvty = a["mouse_senstivity"].get<float>();
-        if (a.contains("fov")) camera->attribute.zoom = a["fov"].get<float>();
+        // FOV统一由“设置-图像”中的视野滑块控制，场景默认视角配置中的fov不再覆盖
     }
     return true;
 }

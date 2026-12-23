@@ -1,5 +1,5 @@
 // include/scenes/scene_info.h
-// 场景元数据：对应 resources/scenes/<id>/scene_info.json。
+// 场景元数据：对应resources/scenes/<id>/scene_info.json。
 #pragma once
 
 namespace Cubewright::Scenes {

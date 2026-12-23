@@ -1,10 +1,13 @@
 {
   "asyncLoading": true,
+  "denoiseMode": 0,
+  "fov": 70.0,
   "fullscreen": false,
+  "hardwareAcceleration": true,
   "hudSize": 2,
   "invertMouseY": false,
   "keys": [
-    68,
+    87,
     83,
     65,
     68,
@@ -18,7 +21,7 @@
   "language": "zh_cn",
   "mouseSensitivity": 0.10000000149011612,
   "renderPipeline": 2,
-  "resolution": 1,
+  "resolution": 2,
   "theme": 0,
   "vsync": true
 }

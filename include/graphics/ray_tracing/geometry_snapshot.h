@@ -1,7 +1,7 @@
 // include/graphics/ray_tracing/geometry_snapshot.h
 // 光追几何快照：把当前所有模型的网格（LOD0）烘焙成一份只读的、世界空间三角形数据
-// （顶点/法线/UV/材质索引 + 材质表 + 漫反射纹理表 + 实例区间 + 包围盒）。
-// 纯 CPU 数据，不持有任何 GPU 资源；不感知场景何时变化，由调用方按需重新 Build。
+// （顶点/法线/UV/材质索引+材质表+漫反射纹理表+实例区间+包围盒）。
+// 纯CPU数据，不持有任何GPU资源；不感知场景何时变化，由调用方按需重新Build。
 #pragma once
 #include <cstddef>
 #include <cstdint>

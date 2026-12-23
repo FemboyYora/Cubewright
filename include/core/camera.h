@@ -40,7 +40,6 @@ public:
 /* ----Proceesors and Actions----- */
 
     void ProcMouseMovement(float xoffset, float yoffset, bool constrainPitch);
-    void ProcMouseScroll(float yoffset);
     void Jump(float velocity);
     
     static void SaveCamera(Camera* c);  // 保存摄像机对象的指针

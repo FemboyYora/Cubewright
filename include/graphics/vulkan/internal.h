@@ -1,6 +1,6 @@
 // include/graphics/vulkan/internal.h
-// Vulkan 后端内部共享定义：资源包装结构、全局后端状态 Backend、跨文件内部辅助函数声明。
-// 仅由 src/graphics/vulkan/*.cpp 包含；对外接口仍为 include/graphics/vk.h。
+// Vulkan后端内部共享定义：资源包装结构、全局后端状态Backend、跨文件内部辅助函数声明。
+// 仅由src/graphics/vulkan/*.cpp包含；对外接口仍为include/graphics/vk.h。
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -100,6 +100,8 @@ struct Backend {
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queueFamily = 0;
     std::string versionStr;
+    bool supportsRayTracing = false; // VK_KHR_acceleration_structure + VK_KHR_ray_query已启用
+    bool hasNgxExtBufferDeviceAddress = false; // NGX需要的VK_EXT_buffer_device_address已启用
 
     // 交换链
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
@@ -112,11 +114,11 @@ struct Backend {
     bool swapDirty = false;
     bool vsync = true;
     uint32_t curImage = 0;
-    bool swapCanCapture = false; // 交换链图像是否支持 TRANSFER_SRC（截图回读）
+    bool swapCanCapture = false; // 交换链图像是否支持TRANSFER_SRC（截图回读）
 
     // 截图回读
-    bool captureRequested = false;      // 外部请求：下一帧 EndFrame 记录拷贝
-    bool captureReady = false;          // 回读完成，等待 TakeScreenshot 取走
+    bool captureRequested = false;      // 外部请求：下一帧EndFrame记录拷贝
+    bool captureReady = false;          // 回读完成，等待TakeScreenshot取走
     Staging captureStaging;             // 交换链拷贝目标（host-visible，常驻映射）
     std::vector<uint8_t> capturePixels; // RGBA8（首行在上）
     uint32_t captureW = 0, captureH = 0;
@@ -221,13 +223,13 @@ struct Backend {
     PresentInfo present;
 };
 
-// 全局后端状态（定义于 context.cpp）
+// 全局后端状态（定义于context.cpp）
 extern std::unique_ptr<Backend> g;
 
-// 交换链（由 context.cpp 的 Init 调用）
+// 交换链（由context.cpp的Init调用）
 bool RecreateSwapchain();
 
-// ---------------- 内存/资源辅助 ----------------
+// ----------------内存/资源辅助----------------
 bool AllocMem(const VkMemoryRequirements& req, VkMemoryPropertyFlags props, VkDeviceMemory* out);
 bool CreateImage(uint32_t w, uint32_t h, uint32_t mips, uint32_t layers, VkFormat fmt,
                  VkImageUsageFlags usage, VkImage* outImg, VkDeviceMemory* outMem);
@@ -244,7 +246,7 @@ void DestroyBufferObj(BufferObj& b);
 void DestroyTextureObj(TextureObj& t);
 void DestroyTarget(RenderTarget& t);
 
-// ---------------- 命令录制/同步辅助 ----------------
+// ----------------命令录制/同步辅助----------------
 void BarrierImage(VkCommandBuffer cmd, VkImage img, VkImageAspectFlags aspect,
                   uint32_t mips, uint32_t layers, VkImageLayout oldL, VkImageLayout newL);
 void FullBarrier(VkCommandBuffer cmd);
@@ -256,7 +258,7 @@ void BeginRendering(VkCommandBuffer cmd, VkImageView colorView, VkImageView dept
                     uint32_t w, uint32_t h, const VkClearValue& colorClear, bool clearDepth, bool flipY);
 bool SubmitImmediate(const std::function<void(VkCommandBuffer)>& fn);
 
-// ---------------- 描述符辅助 ----------------
+// ----------------描述符辅助----------------
 void WriteSampledImage(VkDescriptorSet set, uint32_t binding, VkImageView view, VkSampler sampler);
 void WriteStorageImage(VkDescriptorSet set, uint32_t binding, VkImageView view);
 void WriteBufferDesc(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, BufHandle buf);
@@ -264,7 +266,10 @@ VkDescriptorSet AllocSetInternal(VkDescriptorSetLayout layout);
 VkDescriptorSet GetOrCreateTextureSet(TexHandle h);
 VkDescriptorSetLayout LayoutByName(const char* name);
 
-// ---------------- 管线 ----------------
+// ----------------管线----------------
 bool CreateInternalPipelines();
+
+// ----------------硬件光追加速结构（raytracing.cpp） ----------------
+void DestroyAllAccelerations();
 
 } // namespace Cubewright::VK

@@ -5,6 +5,7 @@
 #include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/ray_tracing/render.h"
 #include "graphics/hybrid_renderer.h"
+#include "graphics/vk.h"
 
 namespace Cubewright {
     extern bool RT_DEBUG;
@@ -17,6 +18,11 @@ namespace {
     // 渲染管线值：0=光栅化(Raster)1=光线追踪(空壳)2=路径追踪(Path)
     // 唯一数据源是Settings::Data().renderPipeline（持久化到settings.json）。
     constexpr int PIPE_RASTER = 0, PIPE_RAY = 1, PIPE_PATH = 2;
+
+    // 路径追踪参数区的滑块/下拉统一缩短：给右侧英文长标签留出足够宽度，避免被内容面板裁切
+    constexpr float kParamSliderWidth = 360.0f;
+    constexpr float kParamComboWidth = 280.0f;
+    inline void NextParamSliderWidth() { ImGui::SetNextItemWidth(US::S(kParamSliderWidth)); }
 
     // 渲染管线下拉：全部基于Vulkan后端（光栅化/混合/路径追踪），无额外硬件门槛
     static void RenderPipelineCombo() {
@@ -40,8 +46,6 @@ namespace {
         }
     }
 
-    // ----------------以下为原F3光追参数区（迁移而来）----------------
-
     static void RenderRayDebugParams(); // 前向声明（调试视图在路径追踪参数区顶部调用）
 
     static void RenderPathTracingParams() {
@@ -57,15 +61,45 @@ namespace {
         }
 
         RT::PathTracerSettings& pt = RT::PathTracer::Settings();
+        // 硬件加速：以设备是否支持Vulkan光线追踪（VK_KHR_acceleration_structure + VK_KHR_ray_query）决定可选性。
+        // 勾选项只保留简短名称，详细机制说明统一放在紧随其后的(?)悬停提示框中。
+        {
+            const bool hwSupported = VK::SupportsRayTracing();
+            bool hw = pt.hardwareAcceleration && hwSupported;
+            ImGui::BeginDisabled(!hwSupported);
+            if (ImGui::Checkbox(L("panel.pt_hw_accel").c_str(), &hw)) {
+                pt.hardwareAcceleration = hw;
+                Settings::Data().hardwareAcceleration = hw; // 同步到持久化设置（应用设置时写入settings.json）
+                RT::PathTracer::RequestReset();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextDisabled("(?)");
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.0f);
+                ImGui::TextUnformatted(L("panel.pt_hw_accel_hint").c_str());
+                if (!hwSupported) {
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("%s", L("panel.pt_hw_accel_na").c_str());
+                }
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+        }
+        NextParamSliderWidth();
         ImGui::SliderInt(L("panel.pt_depth").c_str(), &pt.maxDepth, 1, 12);
         // 呈现：手动曝光或自动曝光（对数平均亮度适应+EV补偿），以及色调映射算子
         ImGui::Checkbox(L("panel.pt_auto_exposure").c_str(), &pt.autoExposure);
         if (pt.autoExposure) {
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_exposure_comp").c_str(), &pt.exposureCompensation,
                                -4.0f, 4.0f, "%+.2f EV");
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_exposure_target").c_str(), &pt.exposureTarget,
                                0.02f, 0.8f, "%.2f", ImGuiSliderFlags_Logarithmic);
         } else {
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_exposure").c_str(), &pt.exposure,
                                0.05f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
         }
@@ -74,77 +108,127 @@ namespace {
             const std::string t1 = L("panel.pt_tonemap_reinhard");
             const std::string t2 = L("panel.pt_tonemap_linear");
             const char* toneItems[3] = {t0.c_str(), t1.c_str(), t2.c_str()};
+            ImGui::SetNextItemWidth(US::S(kParamComboWidth));
             ImGui::Combo(L("panel.pt_tonemap").c_str(), &pt.toneMapMode, toneItems, 3);
         }
         // 外观调校：镜面强度（压油亮高光）/饱和度/对比度（去惨白）
         if (ImGui::CollapsingHeader(L("panel.pt_look").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_specular_scale").c_str(), &pt.specularScale, 0.0f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.0f);
+                ImGui::TextUnformatted(L("panel.pt_look_hint").c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_saturation").c_str(), &pt.saturation, 0.5f, 2.0f, "%.2f");
+            NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_contrast").c_str(), &pt.contrast, 0.7f, 1.4f, "%.2f");
-            ImGui::TextColored(ImVec4(0.65f, 0.75f, 0.85f, 1.0f), "%s",
-                               L("panel.pt_look_hint").c_str());
         }
+        NextParamSliderWidth();
         ImGui::SliderInt(L("panel.pt_spp").c_str(), &pt.samplesPerFrame, 1, 16);
         ImGui::Checkbox(L("panel.pt_nee").c_str(), &pt.directLighting);
         ImGui::Checkbox(L("panel.pt_rr").c_str(), &pt.russianRoulette);
+        NextParamSliderWidth();
         ImGui::SliderInt(L("panel.pt_rr_depth").c_str(), &pt.rrStartDepth, 0, 8);
 
-        // 降噪：下拉选择降噪器（NRD REBLUR/引导图À-Trous/无降噪）+通用强度与详细参数
+        // 降噪：下拉选择降噪器（NRD REBLUR / AI降噪/引导图À-Trous /无降噪）+通用强度与详细参数
+        // AI降噪依赖厂商运行库（DLSS RR / FSR RR）：不可用时该项置灰并给出提示，不可选择
         {
             const std::string m0 = L("panel.pt_denoise_nrd");
-            const std::string m1 = L("panel.pt_denoise_atrous");
-            const std::string m2 = L("panel.pt_denoise_off");
-            const char* modes[3] = {m0.c_str(), m1.c_str(), m2.c_str()};
-            ImGui::Combo(L("panel.pt_denoise").c_str(), &pt.denoiseMode, modes, 3);
-            if (pt.denoiseMode != 2) {
+            const std::string m1 = L("panel.pt_denoise_ai");
+            const std::string m2 = L("panel.pt_denoise_atrous");
+            const std::string m3 = L("panel.pt_denoise_off");
+            const char* labels[4] = {m0.c_str(), m1.c_str(), m2.c_str(), m3.c_str()};
+            const int values[4] = {0, 3, 1, 2}; // 下拉顺序-> denoiseMode值
+            const bool aiAvailable = RT::PathTracer::AiDenoiseAvailable();
+            int cur = 0;
+            for (int i = 0; i < 4; ++i) if (values[i] == pt.denoiseMode) { cur = i; break; }
+            ImGui::Text("%s", L("panel.pt_denoise").c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("(?)");
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.0f);
+                ImGui::TextUnformatted(L("panel.pt_denoise_ai_hint").c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            ImGui::SetNextItemWidth(US::S(kParamComboWidth));
+            if (ImGui::BeginCombo("##DenoiseMode", labels[cur])) {
+                for (int i = 0; i < 4; ++i) {
+                    const bool isAi = values[i] == 3;
+                    if (isAi && !aiAvailable) {
+                        ImGui::BeginDisabled();
+                        ImGui::Selectable(labels[i], false);
+                        const bool hov = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+                        ImGui::EndDisabled();
+                        if (hov) {
+                            const char* detail = RT::PathTracer::AiDenoiseStatus();
+                            const std::string tip = std::string(L("panel.pt_denoise_ai_na")) +
+                                                    ((detail && detail[0]) ? (std::string("\n") + detail) : std::string());
+                            ImGui::SetTooltip("%s", tip.c_str());
+                        }
+                    } else if (ImGui::Selectable(labels[i], i == cur)) {
+                        pt.denoiseMode = values[i];
+                        Settings::Data().denoiseMode = values[i]; // 同步到持久化设置（应用设置时写入settings.json）
+                        RT::PathTracer::RequestReset();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            if (pt.denoiseMode == 0 || pt.denoiseMode == 1) {
+                // 通用降噪强度：仅NRD REBLUR与引导图 À-Trous生效（AI/DLSS RR自行降噪，不使用此参数）
+                NextParamSliderWidth();
                 ImGui::SliderFloat(L("panel.pt_denoise_mix").c_str(), &pt.denoiseStrength, 0.0f, 1.0f, "%.2f");
-                ImGui::TextColored(ImVec4(0.65f, 0.75f, 0.85f, 1.0f), "%s",
-                                   L("panel.pt_denoise_mix_hint").c_str());
+                if (ImGui::IsItemHovered()) {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.0f);
+                    ImGui::TextUnformatted(L("panel.pt_denoise_mix_hint").c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
                 if (pt.denoiseMode == 0) {
                     if (ImGui::CollapsingHeader(L("panel.pt_nrd_params").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
                         ImGui::Checkbox(L("panel.pt_nrd_antifirefly").c_str(), &pt.nrdAntiFirefly);
+                        NextParamSliderWidth();
                         ImGui::SliderInt(L("panel.pt_nrd_max_accum").c_str(), &pt.nrdMaxAccumFrames, 1, 63);
                         if (pt.nrdMaxFastAccumFrames > pt.nrdMaxAccumFrames)
                             pt.nrdMaxFastAccumFrames = pt.nrdMaxAccumFrames;
+                        NextParamSliderWidth();
                         ImGui::SliderInt(L("panel.pt_nrd_max_fast_accum").c_str(), &pt.nrdMaxFastAccumFrames,
                                          0, pt.nrdMaxAccumFrames);
+                        NextParamSliderWidth();
                         ImGui::SliderFloat(L("panel.pt_nrd_diffuse_blur").c_str(), &pt.nrdDiffusePrepassBlur,
                                            0.0f, 60.0f, "%.0f");
+                        NextParamSliderWidth();
                         ImGui::SliderFloat(L("panel.pt_nrd_specular_blur").c_str(), &pt.nrdSpecularPrepassBlur,
                                            0.0f, 60.0f, "%.0f");
                     }
                 } else {
+                    NextParamSliderWidth();
                     ImGui::SliderInt(L("panel.pt_denoise_passes").c_str(), &pt.denoisePasses, 1, 5);
+                    NextParamSliderWidth();
                     ImGui::SliderFloat(L("panel.pt_denoise_strength").c_str(), &pt.atrousEdgeTolerance,
                                        0.1f, 3.0f, "%.2f");
+                }
+            } else if (pt.denoiseMode == 3) {
+                // AI模式生效时不显示任何说明；仅在DLSS RR未生效/回退时给出提示
+                const RT::PathTracerStats& aiStats = RT::PathTracer::Stats();
+                if (aiStats.valid && !aiStats.aiActive) {
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 36.0f);
+                    ImGui::TextColored(ImVec4(1.00f, 0.72f, 0.35f, 1.0f), "%s",
+                                       L("panel.pt_ai_status_fallback").c_str());
+                    ImGui::PopTextWrapPos();
                 }
             }
         }
         if (ImGui::Button(L("panel.pt_reset").c_str())) {
             RT::PathTracer::RequestReset();
         }
-
-        ImGui::SeparatorText(L("panel.pt_stats").c_str());
-        const RT::PathTracerStats& ps = RT::PathTracer::Stats();
-        if (!ps.valid) {
-            ImGui::TextUnformatted(L("panel.pt_not_ready").c_str());
-        } else {
-            ImGui::Text(L("panel.pt_stats_fmt").c_str(),
-                        static_cast<unsigned>(ps.sampleCount), ps.width, ps.height, ps.lastMs);
-            const char* dnMode = !ps.denoiseEnabled ? L("panel.pt_off").c_str()
-                               : ps.nrdActive ? L("panel.pt_nrd_mode").c_str()
-                                              : L("panel.pt_atrous_mode").c_str();
-            if (ps.denoiseEnabled && !ps.nrdActive) {
-                ImGui::Text(L("panel.pt_stats_dn_atrous_fmt").c_str(),
-                            ps.denoiseEnabled ? L("panel.pt_on").c_str() : L("panel.pt_off").c_str(),
-                            ps.denoisePasses, ps.lightCount, ps.textureLayers);
-            } else {
-                ImGui::Text(L("panel.pt_stats_dn_fmt").c_str(),
-                            dnMode, ps.lightCount, ps.textureLayers);
-            }
-            ImGui::Text(L("panel.pt_stats_exposure_fmt").c_str(),
-                        ps.effectiveExposure, ps.avgLuminance);
-        }
+        // 路径追踪状态已移至F3调试面板（DebugPanel）
     }
 
     static void RenderRayDebugParams() {
@@ -157,11 +241,14 @@ namespace {
         const char* modeItems[kModeCount];
         for (int i = 0; i < kModeCount; ++i) modeItems[i] = L(kModeKeys[i]).c_str();
         int mode = rtSettings.mode;
+        ImGui::SetNextItemWidth(US::S(kParamComboWidth));
         if (ImGui::Combo(L("panel.rt_mode").c_str(), &mode, modeItems, kModeCount)) {
             rtSettings.mode = mode;
         }
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderFloat(L("panel.rt_depth_range").c_str(), &rtSettings.depthRange,
                            1.0f, 500.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderFloat(L("panel.rt_heat_gain").c_str(), &rtSettings.heatGain,
                            0.05f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
 
@@ -214,7 +301,16 @@ void VideoSettings::Render() {
     ImGui::RadioButton("x4", &cfg.hudSize, 4);
     if (cfg.hudSize != hudBefore) changed = true;
 
-    // ----------------渲染管线（原F3光追内容迁入）----------------
+    // 视野（FOV）：原鼠标滚轮缩放改为设置项，拖动即时应用到相机并随设置持久化
+    ImGui::Text(L("settings.video.fov").c_str());
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(US::S(240.0f));
+    if (ImGui::SliderFloat("##Fov", &cfg.fov, 20.0f, 120.0f, "%.0f°")) {
+        cfg.fov = std::clamp(cfg.fov, 20.0f, 120.0f);
+        Settings::ApplyControl(); // 即时生效（相机attribute.zoom）
+    }
+
+    // ----------------渲染管线----------------
     ImGui::Spacing();
     ImGui::Separator();
     RenderPipelineCombo();
@@ -225,9 +321,13 @@ void VideoSettings::Render() {
         ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("settings.video.hybrid.title").c_str());
         ImGui::Separator();
         auto& hp = RT::HybridRenderer::Params();
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderInt(L("settings.video.hybrid.ao_samples").c_str(), &hp.aoSamples, 1, 16);
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderFloat(L("settings.video.hybrid.ao_radius").c_str(), &hp.aoRadius, 0.1f, 20.0f, "%.1f");
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderFloat(L("settings.video.hybrid.ao_strength").c_str(), &hp.aoStrength, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
         ImGui::SliderFloat(L("settings.video.hybrid.shadow_strength").c_str(), &hp.shadowStrength, 0.0f, 1.0f, "%.2f");
         ImGui::TextColored(ImVec4(0.65f, 0.75f, 0.85f, 1.0f), "%s",
                            L("settings.video.hybrid.hint").c_str());

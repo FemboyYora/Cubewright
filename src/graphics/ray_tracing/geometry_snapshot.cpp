@@ -1,5 +1,5 @@
 // src/graphics/ray_tracing/geometry_snapshot.cpp
-// 光追几何快照构建：把模型网格（LOD0）烘焙成世界空间三角形、法线、UV、材质/纹理表与实例包围盒（纯 CPU）。
+// 光追几何快照构建：把模型网格（LOD0）烘焙成世界空间三角形、法线、UV、材质/纹理表与实例包围盒（纯CPU）。
 #include "pch.h"
 #include "graphics/ray_tracing/geometry_snapshot.h"
 #include "resources/model.h"

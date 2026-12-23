@@ -27,9 +27,15 @@ void EditPanel::Init() {
     Prefabs::ClearInstances();
 
     // 初始化模型列表（切换场景会重新调用，先清空避免旧场景卡片残留与重复）
+    // 只展示场景基础模型：几何/自定义模型预制体由“预制体列表”单独管理，不能重复出现在模型列表
     CMTP::s_AvailableModels.clear();
-    for(const auto& model : ModelRegistry::All()) {
-        CMTP::s_AvailableModels.push_back(model->GetName());
+    for (const auto& model : ModelRegistry::All()) {
+        if (!model || model->IsPrefabInstance()) continue;
+        const string name = model->GetName();
+        if (std::find(CMTP::s_AvailableModels.begin(), CMTP::s_AvailableModels.end(), name) ==
+            CMTP::s_AvailableModels.end()) {
+            CMTP::s_AvailableModels.push_back(name);
+        }
     }
     // 模型列表卡片的预览图（模型目录下的preview.png）
     CMTP::LoadPreviews();

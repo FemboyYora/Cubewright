@@ -1,5 +1,5 @@
 // src/graphics/vulkan/swapchain.cpp
-// 交换链与帧呈现：交换链创建/重建，BeginFrame/EndFrame 帧命令录制与提交，呈现通道（光栅/路径追踪/混合/调试）绘制，窗口截图回读。
+// 交换链与帧呈现：交换链创建/重建，BeginFrame/EndFrame帧命令录制与提交，呈现通道（光栅/路径追踪/混合/调试）绘制，窗口截图回读。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 #include <cstring>
@@ -73,7 +73,7 @@ bool CreateSwapchainInternal(VkSwapchainKHR old, VkSwapchainKHR* outSC) {
         for (auto c : cands) if (caps.supportedCompositeAlpha & c) { alpha = c; break; }
     }
 
-    // 交换链图像作为截图回读源（若不支持 TRANSFER_SRC 则关闭截图拷贝）
+    // 交换链图像作为截图回读源（若不支持TRANSFER_SRC则关闭截图拷贝）
     g->swapCanCapture = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
 
     VkSwapchainCreateInfoKHR ci{};
@@ -435,7 +435,7 @@ void EndFrame() {
     VkResult pr = vkQueuePresentKHR(g->queue, &pi);
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g->swapDirty = true;
 
-    // 截图回读：等待本帧提交完成（仅有截图请求时同步，正常帧不等），把交换链像素转成 RGBA8 暂存。
+    // 截图回读：等待本帧提交完成（仅有截图请求时同步，正常帧不等），把交换链像素转成RGBA8暂存。
     if (captureRecorded) {
         const VkResult wr = vkWaitForFences(g->device, 1, &g->frameFence, VK_TRUE,
                                             5ull * 1000ull * 1000ull * 1000ull);

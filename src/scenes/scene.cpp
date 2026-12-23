@@ -112,7 +112,7 @@ void Scene::Cleanup() {
     Loaders::ModelIniter::CancelPendingPrefabLoads();
     // 等待并丢弃在途重建任务，释放GPU光追缓冲与CPU几何快照
     m_geometryUpdater.Reset();
-    // 释放此前在编辑面板删除并登记延迟销毁的模型（已不在模型注册表中，不会被 DeleteAll 覆盖）
+    // 释放此前在编辑面板删除并登记延迟销毁的模型（已不在模型注册表中，不会被DeleteAll覆盖）
     ProcessDeferredModelDeletes();
     // 清理模型-确保正确释放模型资源
     ModelRegistry::DeleteAll();

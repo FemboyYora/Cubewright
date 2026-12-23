@@ -39,7 +39,7 @@ void CMTP::LoadPreviews() {
     s_PreviewTextures.clear();
 
     for (auto* model : ModelRegistry::All()) {
-        if (model == nullptr) continue;
+        if (model == nullptr || model->IsPrefabInstance()) continue;
 
         const fs::path modelDir = fs::path(model->m_Path).parent_path();
         const string modelFolder = modelDir.filename().string();
@@ -488,6 +488,9 @@ void CMTP::ModelActions(Model* model, Camera* camera) {
     ImGui::PushID(("##Remove_"+ model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_TRASH " ") + L("edit.delete_model")).c_str(), buttonSize)) {
         m_SelectedModel.clear(); // 先清空选中，删除后本函数立刻返回，避免继续访问已删除的model
+        // 若该模型意外属于某个预制体实例（正常不会出现在模型列表），同步移除实例记录，防止预制体列表悬空指针
+        Prefabs::ForgetModelInstance(model);
+        PresetTable::ResetSelection();
         model->Delete();
         ImGui::PopID();
         return;

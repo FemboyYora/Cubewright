@@ -1,5 +1,5 @@
 // src/ui/uiscale.cpp
-// UI 响应式缩放：以 1920×1080 为基准换算控件尺寸、坐标与字号。
+// UI响应式缩放：以1920×1080为基准换算控件尺寸、坐标与字号。
 #include "pch.h"
 
 namespace Cubewright::UI {

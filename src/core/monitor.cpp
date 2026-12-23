@@ -1,9 +1,20 @@
 // src/core/MONITOR.cpp
-// 系统监控实现：跨平台采集内存占用以及 CPU 型号、核心数与频率信息。
+// 系统监控实现：跨平台采集内存占用以及CPU型号、核心数与频率信息。
 #include "pch.h"
 #include "core/monitor.h"
 
 namespace Cubewright::System {
+namespace {
+// CPUID /系统接口返回的CPU型号字符串常以空格补齐到固定长度（如48字节），
+// 显示前去掉末尾空白，避免"CPU: xxx        , 3.79 GHz"中间出现大段留白。
+void TrimTrailingSpaces(string& s) {
+    while (!s.empty()) {
+        const char c = s.back();
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0') s.pop_back();
+        else break;
+    }
+}
+} // anonymous namespace
 // 获取内存用量
 float MONITOR::GetMemoryUsageMB() {
 #ifdef _WIN32
@@ -22,7 +33,7 @@ float MONITOR::GetMemoryUsageMB() {
     fclose(fp);
     return (rss * sysconf(_SC_PAGESIZE)) / (1024.0f * 1024.0f);
 #elif defined(__APPLE__)
-    // macOS：使用 Mach task_info 读取进程常驻内存（resident_size，单位字节）
+    // macOS：使用Mach task_info读取进程常驻内存（resident_size，单位字节）
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
@@ -30,7 +41,7 @@ float MONITOR::GetMemoryUsageMB() {
         return static_cast<float>(info.resident_size) / (1024.0f * 1024.0f);
     }
 #elif defined(__unix__)
-    // 其他类 Unix：getrusage 的 ru_maxrss（Linux 为 KB，BSD/macOS 为字节）
+    // 其他类Unix：getrusage的ru_maxrss（Linux为KB，BSD/macOS为字节）
     struct rusage ru{};
     if (getrusage(RUSAGE_SELF, &ru) == 0) {
         return static_cast<float>(ru.ru_maxrss) / 1024.0f;
@@ -139,7 +150,7 @@ CPUInfo MONITOR::GetCPUInfo() {
                 float speedMHz = std::stof(speedStr);
                 info.clockSpeed = speedMHz / 1000.0f;
             } catch (...) {
-                // 忽略格式异常的 cpu MHz 行
+                // 忽略格式异常的cpu MHz行
             }
         }
     }
@@ -159,7 +170,7 @@ CPUInfo MONITOR::GetCPUInfo() {
     }
 
 #elif defined(__APPLE__)
-    // macOS实现（Intel 与 Apple Silicon 通用；部分 sysctl 键在 Apple Silicon 上不存在，需容错）
+    // macOS实现（Intel与Apple Silicon通用；部分sysctl键在Apple Silicon上不存在，需容错）
     char buffer[256];
     size_t size = sizeof(buffer);
 
@@ -202,7 +213,7 @@ CPUInfo MONITOR::GetCPUInfo() {
         info.physicalCores = info.logicalCores;
     }
 
-    // 获取时钟速度（Apple Silicon 不提供 hw.cpufrequency，失败时使用默认值）
+    // 获取时钟速度（Apple Silicon不提供hw.cpufrequency，失败时使用默认值）
     uint64_t freq = 0;
     size = sizeof(freq);
     if (sysctlbyname("hw.cpufrequency", &freq, &size, NULL, 0) == 0 && freq > 0) {
@@ -213,6 +224,7 @@ CPUInfo MONITOR::GetCPUInfo() {
 
 #endif
 
+    TrimTrailingSpaces(info.brand);
     return info;
 }
 

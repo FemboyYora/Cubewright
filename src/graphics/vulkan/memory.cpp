@@ -1,5 +1,5 @@
 // src/graphics/vulkan/memory.cpp
-// Vulkan 低层资源辅助：内存类型分配、图像/视图创建、暂存缓冲与主机可见映射，以及资源表查找/销毁和延迟纹理释放。
+// Vulkan低层资源辅助：内存类型分配、图像/视图创建、暂存缓冲与主机可见映射，以及资源表查找/销毁和延迟纹理释放。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 

@@ -1,5 +1,5 @@
 // src/main/loop.cpp
-// 程序主循环：每帧更新计时与输入、推进加载状态、渲染场景与 UI、处理主线程任务队列。
+// 程序主循环：每帧更新计时与输入、推进加载状态、渲染场景与UI、处理主线程任务队列。
 #include "pch.h"
 #include "main/loop.h"
 #include "ui/ui_system.h"
@@ -7,6 +7,7 @@
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
 #include "ui/settings/window.h"
+#include "ui/about_window.h"
 #include "graphics/lod.h"
 #include "graphics/vk.h"
 #include "prefabs/preset_registry.h"
@@ -109,8 +110,9 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
         UI::UnsavedDialog::Render();
         UI::MainMenuPanel::Render();
         UI::LoadingScreen::RenderMainMenuBar();
-        // 设置界面是独立Modal，主菜单阶段也需渲染（帮助菜单可打开它）
+        // 设置界面与“关于Cubewright”窗口是独立Modal，主菜单阶段也需渲染（帮助菜单可打开它们）
         UI::SettingsWindow::Render();
+        UI::AboutWindow::Render();
         return;
     }
 
@@ -136,12 +138,12 @@ void handle_input(GLFWwindow* window, Camera* camera) {
     INPUTS::ProcPanelKeys(window);
     INPUTS::ProcCameraKeys(window, camera, TIME::GetDeltaTime());
 }
-// 开始帧：等待/获取交换链图像并开启 ImGui 新帧
+// 开始帧：等待/获取交换链图像并开启ImGui新帧
 bool begin_frame(Camera* camera) {
     TIME::Update();
     if (!VK::BeginFrame()) return false;
 
-    // ImGui 新帧（Vulkan 后端）；响应式缩放需在 NewFrame 前同步字体与全局样式
+    // ImGui新帧（Vulkan后端）；响应式缩放需在NewFrame前同步字体与全局样式
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     UI::UIScale::BeginFrame();
@@ -149,7 +151,7 @@ bool begin_frame(Camera* camera) {
     return true;
 }
 
-// 结束帧：提交 ImGui 绘制数据并呈现交换链
+// 结束帧：提交ImGui绘制数据并呈现交换链
 void end_frame_handling(GLFWwindow* window) {
     (void)window;
     ImGui::Render();

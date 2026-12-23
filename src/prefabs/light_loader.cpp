@@ -1,5 +1,5 @@
 // src/prefabs/light_loader.cpp
-// 光源配置加载：解析场景 JSON 中的各类光源字段并生成方向光/点光/聚光/天空光/面光对象。
+// 光源配置加载：解析场景JSON中的各类光源字段并生成方向光/点光/聚光/天空光/面光对象。
 #include "pch.h"
 #include "prefabs/light_loader.h"
 
@@ -9,7 +9,7 @@ namespace Cubewright::Prefabs {
 
 namespace {
 
-// 把 JSON 字段映射到具体光源结构体（按类型只解析该类型拥有的属性）
+// 把JSON字段映射到具体光源结构体（按类型只解析该类型拥有的属性）
 template<typename T>
 void MapLightData(const json& j, T& data) {
     if (j.contains("name")) data.name = j["name"].get<string>();

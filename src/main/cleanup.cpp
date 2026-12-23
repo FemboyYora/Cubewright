@@ -1,5 +1,5 @@
 // src/main/cleanup.cpp
-// 程序退出清理：依次释放场景、加载线程、光追/渲染管线、UI 与 Vulkan 后端等资源。
+// 程序退出清理：依次释放场景、加载线程、光追/渲染管线、UI与Vulkan后端等资源。
 #include "pch.h"
 #include "main/cleanup.h"
 #include "resources/model.h"

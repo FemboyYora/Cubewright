@@ -3,7 +3,7 @@
 
 #include "utils/paths.h"
 
-// 资源路径宏：运行时基于可执行文件位置解析 resources 根目录（不再依赖“工作目录必须是 bin/”）
+// 资源路径宏：运行时基于可执行文件位置解析resources根目录（不再依赖“工作目录必须是bin/”）
 
 // 预设库路径（预留，当前仅存放原始模型资源，暂未实装预设库功能）
 #define PREFAB_PATH (Cubewright::Paths::ResourcePath("prefabs/"))

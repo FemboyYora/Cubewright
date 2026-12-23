@@ -156,6 +156,8 @@ public:
     bool IsLastTransitionRigid() const { return m_lastTransitionRigid; }
     const std::vector<mat4>& GetTransitionMotion() const { return m_transitionMotion; }
     void ClearSnapshotTracking();
+    // 本次上传快照的实例身份（与GetInstanceSSBO中实例顺序对齐），硬件光追构建BLAS时取各实例三角形数
+    const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_prevSnapshots; }
 
 private:
     VK::BufHandle m_tlasNodeSSBO = 0;

@@ -1,7 +1,7 @@
 // include/scenes/scene.h
 // 运行时场景：持有场景元数据与光源列表，负责场景生命周期（Init/Cleanup）和每帧渲染调度。
-// 光追几何快照/TLAS的构建与后台同步委托给 RT::GeometryUpdater；
-// 场景灯光到GPU灯光列表/环境辐射的转换委托给 ray_tracing/lights。
+// 光追几何快照/TLAS的构建与后台同步委托给RT::GeometryUpdater；
+// 场景灯光到GPU灯光列表/环境辐射的转换委托给ray_tracing/lights。
 #pragma once
 #include "scenes/scene_info.h"
 #include "prefabs/lights_fwd.h"

@@ -1,12 +1,12 @@
 // src/graphics/vulkan/pipeline.cpp
-// 管线与着色器模块：SPIR-V 读取与 VkShaderModule 创建、内部全屏呈现管线、计算管线与模型图形管线的创建/销毁及管线布局查询。
+// 管线与着色器模块：SPIR-V读取与VkShaderModule创建、内部全屏呈现管线、计算管线与模型图形管线的创建/销毁及管线布局查询。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 #include "utils/paths.h"
 
 namespace Cubewright::VK {
 
-// SPIR-V 与全屏管线
+// SPIR-V与全屏管线
 namespace {
 bool ReadFileWords(const std::string& path, std::vector<uint32_t>& out) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);

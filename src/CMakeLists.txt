@@ -1,6 +1,6 @@
 # src/CMakeLists.txt
 
-# 收集所有源文件（新增/删除源文件时由 CMake 自动重新配置）
+# 收集所有源文件（新增/删除源文件时由CMake自动重新配置）
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
     "*.cpp"
     "*.c"
@@ -17,7 +17,7 @@ if(WIN32)
     message(STATUS "[Cubewright] Windows 目标：Debug 保留控制台，其余配置隐藏控制台（GUI 子系统）")
 endif()
 
-# 判断当前目标架构是否支持x86 AVX2/FMA（ARM 等平台跳过）
+# 判断当前目标架构是否支持x86 AVX2/FMA（ARM等平台跳过）
 set(_CUBEWRIGHT_X86 FALSE)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$")
     set(_CUBEWRIGHT_X86 TRUE)
