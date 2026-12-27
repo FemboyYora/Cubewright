@@ -61,18 +61,13 @@ void ScenePanel::ClearCurrentScene() {
     ImGui::OpenPopup(ResetPopupTitle().c_str());
 }
 
-// 执行真正重置：删除存档后重新加载当前场景（回到初始状态）
+// 执行真正重置：从已保存的.cwscene重新加载当前场景（丢弃未保存的运行时修改）
 static void DoResetScene() {
     auto* scene = Scenes::Library().Current();
     if (!scene) return;
-    // 场景管理器以“目录名”为key，而不是scene_info.json里的id
+    // 场景管理器以“目录名”为key
     const string id = fs::path(scene->GetSceneInfo().resourcePath).filename().string();
-    const fs::path dir = scene->GetSceneInfo().resourcePath;
-    // 删除data下与旧位置的存档
-    std::error_code ec;
-    fs::remove(dir / "data" / "editor_state.json", ec);
-    fs::remove(dir / "editor_state.json", ec);
-    // 标记已保存（避免退出弹窗拦截），然后重载场景
+    // 标记为已保存（避免退出弹窗拦截），然后按内存中已同步的存档重载场景
     Prefabs::MarkSceneDirty(false);
     LoadingScreen::RequestSwitch(id, false);
     ShowToast(L("edit.reset_success"));
@@ -89,7 +84,7 @@ void ScenePanel::Render() {
     ImGui::Separator();
     ImGui::Spacing();
     
-    // 两个按钮平分一行（原来误写成/0.4相当于乘2.5，导致按钮超宽、清除场景看不见）
+    // 两个按钮平分一行
     const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
     
     // 保存场景按钮
@@ -137,38 +132,59 @@ void ScenePanel::Render() {
     // 获取所有可用场景
     const auto& allScenes = Scenes::Library().All();
     auto* currentScene = Scenes::Library().Current();
-    string currentSceneID = currentScene ? currentScene->GetID() : "";
-    
-    // 为每个场景创建切换按钮
+
+    // 按当前面板可用宽度自动换行排布，保证所有场景按钮都能显示。
+    const float availWidth = std::max(ImGui::GetContentRegionAvail().x, US::S(60.0f));
+    const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float buttonHeight = US::S(50.0f);
+    const float horizontalPadding = ImGui::GetStyle().FramePadding.x * 2.0f;
+    bool rowHasButton = false;
+    float rowWidth = 0.0f;
+
     for (const auto& [sceneID, scene] : allScenes) {
-        bool isCurrent = (sceneID == currentSceneID);
-        
+        if (!scene) continue;
+        const bool isCurrent = (scene == currentScene);
+
+        // 按钮宽度按标题文字计算，但不超过面板可用宽度；文字过长时至少占满一行
+        const string& label = scene->GetName();
+        const float desired = ImGui::CalcTextSize(label.c_str()).x + horizontalPadding + US::S(18.0f);
+        const float buttonWidth = std::clamp(desired, US::S(64.0f), availWidth);
+
+        // 剩余宽度放不下时换行（第一行不需要SameLine）
+        if (rowHasButton && rowWidth + itemSpacing + buttonWidth > availWidth + 0.5f) {
+            rowHasButton = false;
+            rowWidth = 0.0f;
+        }
+        if (rowHasButton) {
+            ImGui::SameLine();
+            rowWidth += itemSpacing + buttonWidth;
+        } else {
+            rowWidth = buttonWidth;
+            rowHasButton = true;
+        }
+
+        ImGui::PushID(sceneID.c_str());
         if (isCurrent) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.26f, 0.59f, 0.98f, 0.8f));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         }
-        
-        // 使用场景名称作为按钮标签
-         if (ImGui::Button(scene->GetName().c_str(), ImVec2(0, US::S(50.0f)))) {
-            // 非主菜单发起：主循环会显示全屏深色加载画面
-            UnsavedDialog::RequestSwitch(sceneID);
+        if (ImGui::Button(label.c_str(), ImVec2(buttonWidth, buttonHeight))) {
+            if (!isCurrent) {
+                // 非主菜单发起：主循环会显示全屏深色加载画面
+                UnsavedDialog::RequestSwitch(sceneID);
+            }
         }
-        
         if (isCurrent) ImGui::PopStyleColor(2);
-        
-        // 添加工具提示显示场景ID
+
+        // 添加工具提示显示场景ID（当前场景按钮额外标明）
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
-            ImGui::Text("ID: %s", sceneID.c_str());
+            ImGui::Text("ID: %s%s", sceneID.c_str(), isCurrent ? " (当前场景)" : "");
             ImGui::EndTooltip();
         }
-        
-        // 在同一行显示，但每行最多显示2个按钮
-        if (&scene != &allScenes.begin()->second) {
-            ImGui::SameLine();
-        }
+        ImGui::PopID();
     }
-    
+
     ImGui::EndChild();
 }
 

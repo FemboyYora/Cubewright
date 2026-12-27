@@ -58,8 +58,10 @@ public:
     void UpdateTextures(const TexPtrArray& newTextures);
     // 更新所有顶点的自发光颜色并刷新顶点缓冲（主线程调用）
     void UpdateEmitColor(const vec3& color);
-    // 在主线程创建顶点/索引缓冲并上传数据（异步加载时由主线程回调调用）
+    // 在主线程创建顶点/索引缓冲并上传数据（异步加载时由主线程调用，可分帧推进）
     void UploadGL();
+    // 本地几何（含全部LOD）上传到GPU需要复制的总字节数，供分帧上传估算进度/时间预算
+    size_t UploadByteSize() const;
 
     // LOD：CPU阶段（IO线程）按ratios生成简化几何，不触碰GPU
     void BuildLODs(const std::vector<float>& ratios);
@@ -83,9 +85,7 @@ private:
     unsigned m_VBO = 0, m_EBO = 0;   // Vulkan缓冲句柄（VK::BufHandle）
     size_t m_indexCount;
     mutable std::mutex m_TextureMutex;
-    MaterialPtr m_Material; // 网格材质
-    // 无漫反射贴图的材质（如仅用Kd底色的树叶卡片）用于光栅绘制的1x1纯色回退贴图
-    mutable TexturePtr m_FallbackTexture;
+    MaterialPtr m_Material; // 网格材质（统一Material，光栅/路径追踪共享）
     UnsignedArray m_Indices;
     std::vector<LODGeometry> m_LODs; // 简化层级：m_LODs[0]对应LOD1
 };

@@ -28,15 +28,34 @@ struct alignas(8) RTVec2 {
     constexpr RTVec2(float px, float py) : x(px), y(py) {}
 };
 
-// 光追材质表条目：16字节对齐，字段按16字节分组，直接打包进SSBO（48字节）。
+// 光追材质表条目：与统一Material字段一一对应（16字节对齐，128字节打包进SSBO）。
+// 贴图层索引约定：0=无贴图（采样层0白色兜底）；normalTexture最高位为1表示灰度高程/凹凸图。
+constexpr uint32_t kRTNormalHeightFlag = 0x80000000u;
 struct alignas(16) RTMaterial {
-    vec3 diffuse{0.8f};
+    vec3 baseColor{0.8f};
     float opacity = 1.0f;
-    vec3 specular{0.0f};
-    float shininess = 1.0f;
+    vec3 specular{0.5f};
+    float roughness = 0.5f;
     vec3 emission{0.0f};
-    // 漫反射贴图在纹理数组中的层索引（1基，0表示无贴图，保留层0为白色兜底）
-    uint32_t diffuseTexture = 0;
+    float metallic = 0.0f;
+    vec3 transmission{0.0f};
+    float ior = 1.5f;
+    float sheen = 0.0f;
+    float sheenRoughness = 0.5f;
+    float clearcoat = 0.0f;
+    float clearcoatRoughness = 0.04f;
+    float anisotropy = 0.0f;
+    float anisotropyRotation = 0.0f;
+    float fur = 0.0f;
+    // MTL贴图映射在纹理数组中的层索引（1基，0表示无贴图，保留层0为白色兜底）
+    uint32_t diffuseTexture = 0;   // map_Kd
+    uint32_t specularTexture = 0;  // map_Ks
+    uint32_t normalTexture = 0;    // map_Bump（最高位kRTNormalHeightFlag=灰度高程图）
+    uint32_t opacityTexture = 0;   // map_d
+    uint32_t ambientTexture = 0;   // map_Ka
+    uint32_t reflectionTexture = 0;// map_refl
+    uint32_t roughnessTexture = 0; // map_Pr
+    uint32_t emissiveTexture = 0;  // map_Ke
 };
 
 struct RTBounds {
@@ -93,6 +112,8 @@ public:
     // 每个三角形3个角点的世界空间平滑法线（xyz=法线，w=0；顺序与三角形列表一致）。
     // 供光追后端在命中点插值顶点法线，消除平面着色的多边形网格感。
     const std::vector<RTVec4>& GetTriangleNormals() const { return m_triangleNormals; }
+    // 每个三角形3个角点的世界空间切线（xyz=切线，对应法线贴图TBN）
+    const std::vector<RTVec4>& GetTriangleTangents() const { return m_triangleTangents; }
     // 去重后的漫反射纹理表（仅保持shared_ptr存活，GL上传由主线程完成）。
     const std::vector<TexturePtr>& GetTextures() const { return m_textures; }
     const std::vector<RTMaterial>& GetMaterials() const { return m_materials; }
@@ -104,6 +125,7 @@ public:
 private:
     std::vector<RTVec4> m_triangleVertices;
     std::vector<RTVec4> m_triangleNormals;
+    std::vector<RTVec4> m_triangleTangents;
     std::vector<uint32_t> m_triangleMaterialIndices;
     std::vector<RTVec2> m_triangleUVs;
     std::vector<GeometryInstance> m_instances;

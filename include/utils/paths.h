@@ -20,4 +20,12 @@ const std::string& ResourcesDir();
 // 拼接resources下的相对路径（relativePath使用'/'或'\\'分隔；保留末尾斜杠）
 std::string ResourcePath(const std::string& relativePath);
 
+// 在系统文件管理器中打开指定目录（Windows: ShellExecuteW；macOS: open；Linux: xdg-open）。
+// 目录不存在或启动失败返回false。
+bool OpenDirectory(const std::string& dir);
+
+// 把文件或文件夹移至系统回收站（Windows: SHFileOperationW + FOF_ALLOWUNDO）。
+// 成功后原路径不再存在；失败返回false。
+bool MoveToRecycleBin(const std::string& path);
+
 } // namespace Cubewright::Paths

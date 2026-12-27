@@ -4,6 +4,9 @@
 #include "ui/ui_system.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
+#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/model_import_dialog.h"
+#include "ui/dialogs/model_delete_dialog.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/edit/panel.h"
 #include "ui/edit/scene.h"
@@ -158,8 +161,16 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
     // 设置界面与“关于Cubewright”独立窗口均为Modal，主菜单与场景中都可打开，故先于主菜单阶段的提前返回渲染
     SettingsWindow::Render();
     AboutWindow::Render();
+    NewSceneDialog::Render();
+    ModelImportDialog::Render();
+    ModelDeleteDialog::Render();
 
     if (MainMenuPanel::s_isMainMenuPhase) return;
+
+    // F3“显示光源”：在场景画面之上绘制各光源位置的高亮立方体线框（背景DrawList）
+    DebugPanel::RenderLightGizmos(camera);
+    // 鼠标选中的模型/预制体：绘制高亮包围盒线框
+    DebugPanel::RenderSelectionGizmo(camera);
 
     if (INPUTS::s_isScenePaused) PausePanel::Render(window);
 

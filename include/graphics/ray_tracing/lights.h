@@ -23,6 +23,15 @@ struct alignas(16) RTLight {
     vec4 areaUp{0.0f};          // xyz归一化上切向；w半高（已乘原始切向长度）
 };
 
+// 参与介质体积（GPU布局，48字节=3个vec4，与rt_path_trace.slang的GpuVolume一致）：
+// 均匀轴对齐盒，用于丁达尔效应/光柱的体积散射（单次散射近似）。
+struct alignas(16) RTVolume {
+    vec4 boundsMin{0.0f};   // xyz世界空间AABB最小角；w消光系数sigma_t（1/m）
+    vec4 boundsMax{0.0f};   // xyz世界空间AABB最大角；w保留
+    vec4 albedo{0.0f};      // rgb散射反照率（0..1），w各向异性g（保留，当前等向散射）
+};
+static_assert(sizeof(RTVolume) == 48, "RTVolume 大小必须与着色器 GpuVolume (48 字节) 一致");
+
 // 把场景里的四类直接光（方向/点/聚光/面光）转换为显式采样的GPU灯光列表。
 // 零强度、颜色无效的灯会被跳过；聚光锥角统一换算为余弦（两个光追着色器都按余弦比较）。
 std::vector<RTLight> BuildLightList(
@@ -31,8 +40,8 @@ std::vector<RTLight> BuildLightList(
     const std::vector<Prefabs::SpotLight*>& spotLights,
     const std::vector<Prefabs::AreaLight*>& areaLights);
 
-// 由方向光环境项与天空光合成路径追踪的环境辐射；sceneResourcePath用于读取场景着色器配置
-// （night场景按0.08缩放环境项，与光栅着色器保持一致）。
+// 由方向光环境项与天空光合成路径追踪的环境辐射；sceneResourcePath用于读取场景存档中的
+// 模型着色器配置（night场景按0.08缩放环境项，与光栅着色器保持一致）。
 PathTracerEnv BuildEnvironment(
     const std::vector<Prefabs::DirLight*>& dirLights,
     const std::vector<Prefabs::SkyLight*>& skyLights,

@@ -111,10 +111,12 @@ void UpdateTextureRGBA(TexHandle h, const uint8_t* rgba, int width, int height) 
     if (t->w != width || t->h != height) {
         const bool mipmaps = t->mipmaps;
         DestroyTextureObj(*t);
-        auto it = g->texSetCache.find(h);
-        if (it != g->texSetCache.end()) {
-            FreePersistentSet(it->second);
-            g->texSetCache.erase(it);
+        // 多贴图集缓存：凡包含该纹理句柄的描述符集都需失效（描述符绑定的是旧VkImageView）
+        for (auto it = g->texSetCache.begin(); it != g->texSetCache.end();) {
+            if (std::find(it->first.begin(), it->first.end(), h) != it->first.end()) {
+                FreePersistentSet(it->second);
+                it = g->texSetCache.erase(it);
+            } else ++it;
         }
         TextureObj fresh;
         if (!BuildTextureObject(fresh, rgba, width, height, mipmaps)) {
@@ -138,10 +140,11 @@ void DestroyTexture(TexHandle h) {
     if (!g) return;
     auto it = g->textures.find(h);
     if (it == g->textures.end()) return;
-    auto ct = g->texSetCache.find(h);
-    if (ct != g->texSetCache.end()) {
-        FreePersistentSet(ct->second);
-        g->texSetCache.erase(ct);
+    for (auto ct = g->texSetCache.begin(); ct != g->texSetCache.end();) {
+        if (std::find(ct->first.begin(), ct->first.end(), h) != ct->first.end()) {
+            FreePersistentSet(ct->second);
+            ct = g->texSetCache.erase(ct);
+        } else ++ct;
     }
     DestroyTextureObj(it->second);
     g->textures.erase(it);
@@ -228,6 +231,55 @@ ArrHandle CreateTextureArrayRGBA(const uint8_t* rgba, int width, int height, uin
     });
     DestroyStaging(st);
 
+    ArrayObj a;
+    a.img = img;
+    a.mem = mem;
+    a.view = view;
+    a.w = width;
+    a.h = height;
+    a.layers = layers;
+    g->viewLayouts[view] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const ArrHandle h = g->nextArr++;
+    g->arrays.emplace(h, a);
+    return h;
+}
+
+ArrHandle CreateTextureArrayBlank(int width, int height, uint32_t layers) {
+    if (!g || g->device == VK_NULL_HANDLE || width <= 0 || height <= 0 || layers == 0) return 0;
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (!CreateImage(static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1, layers,
+                     VK_FORMAT_R8G8B8A8_UNORM,
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &img, &mem))
+        return 0;
+    VkImageView view = CreateImageView(img, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+                                       VK_IMAGE_ASPECT_COLOR_BIT, 1, layers);
+    if (view == VK_NULL_HANDLE) {
+        vkDestroyImage(g->device, img, nullptr);
+        vkFreeMemory(g->device, mem, nullptr);
+        return 0;
+    }
+    const bool ok = SubmitImmediate([&](VkCommandBuffer cmd) {
+        BarrierImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, 1, layers,
+                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearColorValue cv{};
+        cv.float32[0] = 1.0f; cv.float32[1] = 1.0f; cv.float32[2] = 1.0f; cv.float32[3] = 1.0f;
+        VkImageSubresourceRange range{};
+        range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        range.baseMipLevel = 0;
+        range.levelCount = 1;
+        range.baseArrayLayer = 0;
+        range.layerCount = layers;
+        vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range);
+        BarrierImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, 1, layers,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    });
+    if (!ok) {
+        vkDestroyImageView(g->device, view, nullptr);
+        vkDestroyImage(g->device, img, nullptr);
+        vkFreeMemory(g->device, mem, nullptr);
+        return 0;
+    }
     ArrayObj a;
     a.img = img;
     a.mem = mem;

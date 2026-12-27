@@ -6,6 +6,7 @@
 #include "scenes/scene_info.h"
 #include "prefabs/lights_fwd.h"
 #include "graphics/ray_tracing/geometry_updater.h"
+#include "graphics/ray_tracing/lights.h"
 
 struct GLFWwindow;
 
@@ -32,6 +33,8 @@ public:
     const SceneInfo& GetSceneInfo() const { return m_info; }
     const string& GetID() const { return m_info.id; }
     const string& GetName() const { return m_info.name; }
+    // 从存档meta同步元数据到内存SceneInfo（主菜单编辑场景后调用）
+    void SyncInfoFromArchive();
 
     // 模型
     void AddModel(::Cubewright::Model* model);
@@ -44,6 +47,12 @@ public:
     void AddAreaLight(Prefabs::AreaLight* light);
     // 按指针移除任意类型光源（预制体删除用）
     void RemoveLight(void* light);
+    // 只读访问各类光源（调试显示光源位置/线框用）
+    const std::vector<Prefabs::DirLight*>& GetDirLights() const { return m_dirLights; }
+    const std::vector<Prefabs::PointLight*>& GetPointLights() const { return m_pointLights; }
+    const std::vector<Prefabs::SpotLight*>& GetSpotLights() const { return m_spotLights; }
+    const std::vector<Prefabs::SkyLight*>& GetSkyLights() const { return m_skyLights; }
+    const std::vector<Prefabs::AreaLight*>& GetAreaLights() const { return m_areaLights; }
 
     // 光追几何快照/TLAS同步器（加载流程、预热、删除模型时访问）
     RT::GeometryUpdater& GetGeometryUpdater() { return m_geometryUpdater; }
@@ -57,6 +66,7 @@ private:
     std::vector<Prefabs::SkyLight*> m_skyLights;
     std::vector<Prefabs::AreaLight*> m_areaLights;
     unsigned int m_lightCount = 0;
+    std::vector<RT::RTVolume> m_volumes; // 场景参与介质体积（场景文件volumes[]，丁达尔效应）
     RT::GeometryUpdater m_geometryUpdater;
 };
 

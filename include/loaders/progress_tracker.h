@@ -25,6 +25,9 @@ public:
     
     // 获取总进度(0.0-1.0)
     float GetOverallProgress() const;
+
+    // 查询单个资源当前进度(0.0-1.0)；未登记返回-1
+    float GetResourceProgress(ResourceType type, const string& path) const;
     
     // 注册进度回调
     void SetProgressCallback(std::function<void(float)> callback);

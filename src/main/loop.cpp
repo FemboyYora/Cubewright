@@ -8,6 +8,10 @@
 #include "ui/main_menu/panel.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
+#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/scene_delete_dialog.h"
+#include "ui/overlays/task_overlay.h"
+#include "ui/operations/model_operations.h"
 #include "graphics/lod.h"
 #include "graphics/vk.h"
 #include "prefabs/preset_registry.h"
@@ -30,7 +34,20 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
 
     // 开始主循环
     extern unsigned int DEBUG_INFO_LV;
+    extern string CLI_SCENE_ID, CLI_SHOT_PATH;
+    extern bool CLI_HAS_CAM;
+    extern vec3 CLI_CAM_POS;
+    extern float CLI_CAM_YAW, CLI_CAM_PITCH;
+    extern int CLI_SHOT_FRAMES;
     unsigned int lodReportFrame = 0;
+    // 自动化流程：-scene自动进入场景；加载完成后应用-cam；等待-frames帧后-shot并退出
+    const bool cliAuto = !CLI_SCENE_ID.empty() || !CLI_SHOT_PATH.empty();
+    if (!CLI_SCENE_ID.empty()) UI::LoadingScreen::RequestSwitch(CLI_SCENE_ID, true);
+    bool cliWasLoading = true;
+    bool cliReady = false;
+    bool cliShotRequested = false;
+    int cliFrames = 0;
+    int cliGuardFrames = 0;
     while (true) {
         // 退出请求：若有未保存改动则撤销关闭并弹窗询问
         if (WINDOW::ShouldClose()) {
@@ -44,9 +61,35 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
         TaskQueue::ProcTasks(processed);
         // 异步放置自定义预制体：主线程收尾（把加载完成的模型登记进场景/实例列表）
         MIL::PollPrefabModelLoads();
+        // 模型导入/加载/卸载操作：分帧推进并更新全屏进度遮罩
+        UI::ModelOps::Tick();
 
         /* 场景加载：逐帧推进状态机（主线程执行GL操作，UI保持响应）*/
         UI::LoadingScreen::Tick();
+
+        // 命令行自动化（-scene/-cam/-frames/-shot）：加载完成→覆盖相机→等待稳定→截图→退出
+        if (cliAuto) {
+            const bool loadingNow = UI::LoadingScreen::s_isLoading;
+            if (cliWasLoading && !loadingNow) {
+                cliReady = true;
+                cliFrames = 0;
+                if (CLI_HAS_CAM && camera) camera->ResetTo(CLI_CAM_POS, CLI_CAM_YAW, CLI_CAM_PITCH);
+            }
+            cliWasLoading = loadingNow;
+            if (cliReady && !loadingNow && !CLI_SHOT_PATH.empty()) {
+                ++cliFrames;
+                if (!cliShotRequested && cliFrames >= CLI_SHOT_FRAMES) {
+                    Screenshot::RequestPath(CLI_SHOT_PATH);
+                    cliShotRequested = true;
+                    std::cout << "[CLI] 截图请求已提交: " << CLI_SHOT_PATH << std::endl;
+                }
+            }
+            // 安全超时保护：约120秒（7200帧）后仍未完成则退出，避免挂起
+            if (++cliGuardFrames > 7200 && UI::LoadingScreen::s_isLoading) {
+                std::cerr << "[CLI] 自动化流程超时退出" << std::endl;
+                break;
+            }
+        }
 
         LODStats::Reset();
 
@@ -56,8 +99,8 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
             continue;
         }
 
-        // 上一帧围栏已等待：安全释放本帧之前登记的延迟删除模型（如编辑面板删除的模型/预制体）
-        ProcessDeferredModelDeletes();
+        // 上一帧围栏已等待：安全释放本帧之前登记的延迟删除模型（如编辑面板卸载的模型/删除的预制体）
+        ProcessDeferredModelUnloads();
 
         // 把待处理的截图请求提交给本帧后端（本帧EndFrame呈现时拷贝交换链画面）
         Screenshot::BeginFrame();
@@ -82,6 +125,7 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
 
         // 若本帧完成了截图回读，写入PNG并弹出提示
         Screenshot::EndFrame();
+        if (cliAuto && !CLI_SHOT_PATH.empty() && Screenshot::ConsumePathSaved()) break;
 
         // 每120帧输出一次LOD分层统计（仅在-debug2下）
         if (DEBUG_INFO_LV > 1 && ++lodReportFrame % 120 == 0)
@@ -113,6 +157,9 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
         // 设置界面与“关于Cubewright”窗口是独立Modal，主菜单阶段也需渲染（帮助菜单可打开它们）
         UI::SettingsWindow::Render();
         UI::AboutWindow::Render();
+        UI::NewSceneDialog::Render();
+        UI::SceneDeleteDialog::Render();
+        UI::TaskOverlay::Render();
         return;
     }
 
@@ -120,6 +167,8 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 
     /* 渲染UI面板*/
     UI::RenderLoop(window, camera);
+    /* 全屏任务进度遮罩（模型导入/加载/卸载）：叠在所有界面之上 */
+    UI::TaskOverlay::Render();
 
     /* 模型状态更新*/
 

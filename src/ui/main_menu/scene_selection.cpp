@@ -9,10 +9,28 @@
 #include "scenes/scene_library.h"
 #include "utils/graphic_drawing.inl"
 #include "ui/theme.h"
+#include "ui/widgets.h"
 
 
 namespace Cubewright::UI::MainMenu {
 
+// 将卡片标题按最大宽度截断并追加省略号（按UTF-8码点倒退，避免截断多字节汉字）
+static string EllipsizeToWidth(const string& text, float maxWidth) {
+    const string ellipsis = "...";
+    if (ImGui::CalcTextSize(text.c_str()).x <= maxWidth) return text;
+    const float ellipsisWidth = ImGui::CalcTextSize(ellipsis.c_str()).x;
+    if (maxWidth <= ellipsisWidth) return ellipsis;
+    string out = text;
+    while (!out.empty()) {
+        size_t pos = out.size();
+        // 回退到上一个UTF-8码点起始字节
+        while (pos > 0 && (static_cast<unsigned char>(out[pos - 1]) & 0xC0) == 0x80) --pos;
+        if (pos > 0) --pos;
+        out.resize(pos);
+        if (ImGui::CalcTextSize((out + ellipsis).c_str()).x <= maxWidth) break;
+    }
+    return out + ellipsis;
+}
 
 void SceneSelection::Render() {
     // 左侧场景选择区域-调整为25%宽度。
@@ -63,12 +81,11 @@ void SceneSelection::Render() {
         return;
     }
 
-    // =====卡片尺寸自适应=====
-    // 面板宽=窗口宽*25%，但卡片宽原先固定US::S(CARD_WIDTH)（按屏幕缩放）。
-    // 当程序窗口明显小于屏幕时，面板变窄而卡片不变→第二列被面板边界裁掉。
-    // 因此卡片宽、高都必须依据面板实际可用空间收敛，保证两列完整可见。
+    // =====卡片尺寸=====
+    // 卡片始终使用设计尺寸（CARD_WIDTH×CARD_HEIGHT，按屏幕缩放），不随场景数量压缩：
+    //   - 宽度仅在面板确实放不下两列时才收敛（极窄窗口），且不低于最小可读宽度；
+    //   - 高度保持设计值，场景较多时由本子窗口纵向滚动兜底，避免新增场景把全部卡片/图标一起压扁。
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const int rows = (static_cast<int>(matched.size()) + 1) / 2;
 
     const float designW = US::S(CARD_WIDTH);
     const float designH = US::S(CARD_HEIGHT);
@@ -77,13 +94,7 @@ void SceneSelection::Render() {
     // 两列：2*cardW+两侧cell padding+列间距<=可用宽
     const float fitW = (avail.x - cellPadX * 2.0f - colGap) * 0.5f;
     const float cardW = std::clamp(std::min(designW, fitW), US::S(70.0f), designW);
-
-    const float rowGap = US::S(CARD_SPACING_Y);
-    float cardH = designH;
-    if (rows > 0) {
-        const float fitH = (avail.y - rowGap * rows) / static_cast<float>(rows);
-        cardH = std::clamp(std::min(designH, fitH), US::S(70.0f), designH);
-    }
+    const float cardH = designH;
 
     // 增加表格间距（响应式）
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, US::S(CARD_SPACING_X, CARD_SPACING_Y));
@@ -151,42 +162,53 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
         Utils::AddRectFilledRounded(draw_list, p, ImVec2(p.x + card_size.x, p.y + card_size.y), Theme::CardHover(), rounding);
     }
     
-    // 预览图
-    const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
-    ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
-    
+    // 预览图：存在时绘制图片，缺失时绘制纯色背景与居中的图片占位图标
+    const bool hasPreview = scene.preview && scene.preview->State.load() == Texture::LoadState::Ready;
+
     // 计算预览图位置（居中）
     float imageSize = std::min(width * 0.8f, height * 0.6f);
     float imageX = p.x + (width - imageSize) * 0.5f;
     float imageY = p.y + US::S(15.0f);
     const float imgPad = US::S(5.0f);
+
+    if (hasPreview) {
+        const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
+        ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
+
+        // 绘制预览图背景
+        Utils::AddRectFilledRounded(draw_list,
+            ImVec2(imageX - imgPad, imageY - imgPad),
+            ImVec2(imageX + imageSize + imgPad, imageY + imageSize + imgPad),
+            Theme::PreviewBg(),
+            US::S(6.0f)
+        );
+
+        // 绘制预览图
+        draw_list->AddImageRounded(
+            imguiTexID,
+            ImVec2(imageX, imageY),
+            ImVec2(imageX + imageSize, imageY + imageSize),
+            ImVec2(0, 0), ImVec2(1, 1),
+            IM_COL32_WHITE,
+            US::S(6.0f)
+        );
+    } else {
+        UI::DrawImagePlaceholder(draw_list,
+            ImVec2(imageX - imgPad, imageY - imgPad),
+            ImVec2(imageX + imageSize + imgPad, imageY + imageSize + imgPad),
+            US::S(6.0f));
+    }
     
-    // 绘制预览图背景
-    Utils::AddRectFilledRounded(draw_list,
-        ImVec2(imageX - imgPad, imageY - imgPad),
-        ImVec2(imageX + imageSize + imgPad, imageY + imageSize + imgPad),
-        Theme::PreviewBg(),
-        US::S(6.0f)
-    );
-    
-    // 绘制预览图
-    draw_list->AddImageRounded(
-        imguiTexID, 
-        ImVec2(imageX, imageY), 
-        ImVec2(imageX + imageSize, imageY + imageSize),
-        ImVec2(0, 0), ImVec2(1, 1),
-        IM_COL32_WHITE,
-        US::S(6.0f)
-    );
-    
-    // 场景名称（居中）
+    // 场景名称（居中；过长时截断并追加省略号，避免文字与底衬超出卡片）
     ImGui::PushFont(FL::GetDefaultFont(), 0.0f);
-    ImVec2 text_size = ImGui::CalcTextSize(scene.name.c_str());
+    const float nameMaxWidth = std::max(width - US::S(30.0f), US::S(24.0f));
+    const string displayName = EllipsizeToWidth(DisplayText(scene.name), nameMaxWidth);
+    ImVec2 text_size = ImGui::CalcTextSize(displayName.c_str());
     float text_pos_x = p.x + (width - text_size.x) * 0.5f;
     float text_pos_y = p.y + height - text_size.y - US::S(15.0f);
     const float txPad = US::S(10.0f), tyPad = US::S(5.0f);
-    
-    // 绘制场景名称背景
+
+    // 绘制场景名称背景（宽度随截断后的文字收敛，始终留在卡片内）
     Utils::AddRectFilledRounded(draw_list,
         ImVec2(text_pos_x - txPad, text_pos_y - tyPad),
         ImVec2(text_pos_x + text_size.x + txPad, text_pos_y + text_size.y + tyPad),
@@ -198,7 +220,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     draw_list->AddText(
         ImVec2(text_pos_x, text_pos_y),
         isSelected ? ImColor(0.9f, 0.9f, 1.0f, 1.0f) : ImColor(1.0f, 1.0f, 1.0f, 1.0f),
-        scene.name.c_str()
+        displayName.c_str()
     );
     ImGui::PopFont();
     

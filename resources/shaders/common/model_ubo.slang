@@ -63,6 +63,31 @@ struct FrameUBO {
     column_major float4x4 lightSpaceMatrix;
     float3 viewPos;
     float _pad0;
+    // 统一材质参数（每个网格绘制前由Mesh::Draw写入，RecordModelDraw按次复制到动态UBO）
+    float3 matBaseColor;
+    float matOpacity;
+    float3 matSpecular;
+    float matRoughness;
+    float3 matEmission;
+    float matMetallic;
+    // 高级材质参数（与统一Material/路径追踪GpuMaterial语义一致）
+    float3 matTransmission;
+    float matIor;
+    float matSheen;
+    float matSheenRoughness;
+    float matClearcoat;
+    float matClearcoatRoughness;
+    float matAnisotropy;
+    float matFur;
+    // MTL贴图映射开关（map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr）
+    float matHasSpecularMap;
+    float matHasNormalMap;
+    float matHasOpacityMap;
+    float matHasAmbientMap;
+    float matHasReflectionMap;
+    float matHasRoughnessMap;
+    float matNormalIsHeight;
+    float matHasEmissiveMap;
     int dir_count;
     int point_count;
     int spot_count;

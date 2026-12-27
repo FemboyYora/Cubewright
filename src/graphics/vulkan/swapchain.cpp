@@ -144,6 +144,81 @@ bool RecreateSwapchain() {
     return true;
 }
 
+// 统一后处理预处理：混合模式先合成到RGBA16F中间目标，随后按需计算Bloom并绑定显示描述符。
+// 必须在交换链BeginRendering之前调用（内部可能切换渲染目标/调度计算）。
+void PreparePostPass(int width, int height) {
+    if (!g) return;
+    PresentInfo& p = g->present;
+    p.displayReady = false;
+    if (p.kind == PresentKind::None || p.kind == PresentKind::Debug) return;
+
+    VkImageView sourceView = VK_NULL_HANDLE;
+    if (p.kind == PresentKind::Raster) {
+        if (g->scene.colorView != VK_NULL_HANDLE) sourceView = g->scene.colorView;
+    } else if (p.kind == PresentKind::Hybrid) {
+        FloatObj* occ = FindFloat(p.img0);
+        if (g->scene.colorView != VK_NULL_HANDLE && occ &&
+            PrepareHybridComposite(g->scene.colorView, occ->view, width, height, p.p0, p.p1)) {
+            sourceView = g->postTarget.colorView;
+        } else if (g->scene.colorView != VK_NULL_HANDLE) {
+            // 回退：混合合成失败时直接显示线性HDR场景（无阴影/AO叠加）
+            sourceView = g->scene.colorView;
+        }
+    } else if (p.kind == PresentKind::Accum) {
+        FloatObj* f = FindFloat(p.img0);
+        if (f) sourceView = f->view;
+    }
+    if (sourceView == VK_NULL_HANDLE) return;
+
+    const bool resourcesOk = EnsurePostResources(width, height);
+
+    // 后处理栈（景深/运动模糊/体积雾与光束）：在Bloom和色调映射之前对线性HDR场景处理
+    VkImageView depthView = VK_NULL_HANDLE;
+    if (p.post.depth != 0) {
+        if (FloatObj* d = FindFloat(p.post.depth)) depthView = d->view;
+    } else if ((p.kind == PresentKind::Raster || p.kind == PresentKind::Hybrid) &&
+               g->scene.depthView != VK_NULL_HANDLE) {
+        depthView = g->scene.depthView;
+    }
+    VkImageView motionView = VK_NULL_HANDLE;
+    int motionSource = 0;
+    if (p.post.motion != 0) {
+        if (FloatObj* m = FindFloat(p.post.motion)) {
+            motionView = m->view;
+            motionSource = 1;
+        }
+    } else if (p.post.cameraMotion) {
+        motionSource = 2; // 光栅/混合：用viewProj+深度重建相机运动
+    }
+    if (depthView != VK_NULL_HANDLE && resourcesOk) {
+        if (motionView == VK_NULL_HANDLE) {
+            if (TextureObj* wt = FindTex(g->whiteTex)) motionView = wt->view;
+        }
+        if (motionView != VK_NULL_HANDLE) {
+            VkImageView postView = VK_NULL_HANDLE;
+            if (ComputePostFx(sourceView, depthView, motionView, motionSource, width, height,
+                              p.display, p.post, p.kind == PresentKind::Accum && p.useAccum,
+                              &postView) && postView != VK_NULL_HANDLE) {
+                sourceView = postView;
+            }
+        }
+    }
+
+    bool bloomOk = false;
+    if (resourcesOk && p.display.bloomEnabled)
+        bloomOk = ComputeBloom(sourceView, width, height, p.display);
+    p.display.bloomEnabled = bloomOk;
+
+    WriteSampledImage(g->setDisplay, 0, sourceView, g->samplerLinearClamp);
+    VkImageView bloomView = (g->bloomImg != 0) ? GetFloatView(g->bloomImg) : VK_NULL_HANDLE;
+    if (bloomView == VK_NULL_HANDLE) {
+        if (TextureObj* wt = FindTex(g->whiteTex)) bloomView = wt->view;
+    }
+    if (bloomView == VK_NULL_HANDLE) return;
+    WriteSampledImage(g->setDisplay, 1, bloomView, g->samplerLinearClamp);
+    p.displayReady = true;
+}
+
 void DrawPresent(VkCommandBuffer cmd) {
     PresentInfo& p = g->present;
     if (p.kind == PresentKind::None) return;
@@ -173,35 +248,59 @@ void DrawPresent(VkCommandBuffer cmd) {
     };
 
     switch (p.kind) {
-        case PresentKind::Raster: {
-            if (g->scene.colorView == VK_NULL_HANDLE) break;
-            WriteSampledImage(g->setCopy, 0, g->scene.colorView, g->samplerLinearClamp);
-            drawQuad(g->pipeCopy, g->layoutCopy, g->setCopy, nullptr, 0);
-            break;
-        }
-        case PresentKind::Accum: {
-            FloatObj* f = FindFloat(p.img0);
-            if (!f) break;
-            WriteSampledImage(g->setDisplay, 0, f->view, g->samplerLinearClamp);
-            // 32字节：曝光/累积模式/色调映射/饱和度/对比度+对齐留空（与rt_display.slang DisplayParams一致）
+        case PresentKind::Raster:
+        case PresentKind::Accum:
+        case PresentKind::Hybrid: {
+            if (!p.displayReady) break;
+            // 统一显示：曝光/色调映射/sRGB/饱和度对比度/Bloom/镜头效果/体积光束（96字节，与rt_display.slang一致）
             struct DisplayPc {
                 float exposure;
                 int useAccum;
                 int toneMap;
                 float saturation;
                 float contrast;
-                float pad0, pad1, pad2;
-            } pc{p.exposure, p.useAccum ? 1 : 0, p.toneMap, p.saturation, p.contrast, 0.0f, 0.0f, 0.0f};
+                float bloomIntensity;
+                int bloomEnabled;
+                int lensEnabled;
+                float vignette;
+                float chromaticAberration;
+                float filmGrain;
+                float flareIntensity;
+                float time;
+                float aspect;
+                float sunX;
+                float sunY;
+                float sunVisibility;
+                float shaftIntensity;
+                float shaftDecay;
+                float lensPad0;
+                float lensPad1;
+                float lensPad2;
+            } pc{p.display.exposure,
+                 (p.kind == PresentKind::Accum && p.useAccum) ? 1 : 0,
+                 p.display.toneMap,
+                 p.display.saturation,
+                 p.display.contrast,
+                 p.display.bloomIntensity,
+                 p.display.bloomEnabled ? 1 : 0,
+                 p.display.lensEffectsEnabled ? 1 : 0,
+                 p.display.vignette,
+                 p.display.chromaticAberration,
+                 p.display.filmGrain,
+                 p.display.lensFlareIntensity,
+                 static_cast<float>(ImGui::GetTime()),
+                 g->swapExtent.height > 0 ? static_cast<float>(g->swapExtent.width) /
+                                                static_cast<float>(g->swapExtent.height)
+                                          : 1.0f,
+                 p.display.sunScreenX,
+                 p.display.sunScreenY,
+                 p.display.fogEnabled ? p.display.sunVisibility : 0.0f,
+                 p.display.lightShaftIntensity,
+                 p.display.lightShaftDecay,
+                 0.0f,
+                 0.0f,
+                 0.0f};
             drawQuad(g->pipeDisplay, g->layoutDisplay, g->setDisplay, &pc, sizeof(pc));
-            break;
-        }
-        case PresentKind::Hybrid: {
-            FloatObj* f = FindFloat(p.img0);
-            if (!f || g->scene.colorView == VK_NULL_HANDLE) break;
-            WriteSampledImage(g->setHybrid, 0, g->scene.colorView, g->samplerLinearClamp);
-            WriteSampledImage(g->setHybrid, 1, f->view, g->samplerLinearClamp);
-            struct { float shadow; float ao; } pc{p.p0, p.p1};
-            drawQuad(g->pipeHybrid, g->layoutHybrid, g->setHybrid, &pc, sizeof(pc));
             break;
         }
         case PresentKind::Debug: {
@@ -312,9 +411,17 @@ void EndFrame() {
                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 t.colorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             }
+            if (t.depth != VK_NULL_HANDLE && t.depthLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                BarrierImage(cmd, t.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1,
+                             t.depthLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                t.depthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
         }
         g->passPreview = false;
     }
+
+    // 统一后处理：Bloom计算/混合HDR合成必须在交换链渲染通道之前完成
+    PreparePostPass(static_cast<int>(g->swapExtent.width), static_cast<int>(g->swapExtent.height));
 
     const uint32_t idx = g->curImage;
     VkImage swapImg = g->swapImages[idx];
@@ -483,32 +590,35 @@ VkFormat SwapchainFormat() { return g ? g->swapFormat : VK_FORMAT_UNDEFINED; }
 VkExtent2D SwapchainExtent() { return g ? g->swapExtent : VkExtent2D{0, 0}; }
 
 // 呈现选择
-void PresentRaster() {
+void PresentRaster(const DisplaySetup& display, const PostProcessContext& post) {
     if (!g) return;
     g->present = PresentInfo{};
     g->present.kind = PresentKind::Raster;
+    g->present.display = display;
+    g->present.post = post;
 }
 
-void PresentAccumulation(ImgHandle img, float exposure, bool useAccum, int toneMap,
-                         float saturation, float contrast) {
+void PresentAccumulation(ImgHandle img, const DisplaySetup& display, bool useAccum,
+                         const PostProcessContext& post) {
     if (!g) return;
     g->present = PresentInfo{};
     g->present.kind = PresentKind::Accum;
     g->present.img0 = img;
-    g->present.exposure = exposure;
     g->present.useAccum = useAccum;
-    g->present.toneMap = toneMap;
-    g->present.saturation = saturation;
-    g->present.contrast = contrast;
+    g->present.display = display;
+    g->present.post = post;
 }
 
-void PresentHybrid(ImgHandle occlusion, float shadowStrength, float aoStrength) {
+void PresentHybrid(ImgHandle occlusion, float shadowStrength, float aoStrength,
+                   const DisplaySetup& display, const PostProcessContext& post) {
     if (!g) return;
     g->present = PresentInfo{};
     g->present.kind = PresentKind::Hybrid;
     g->present.img0 = occlusion;
     g->present.p0 = shadowStrength;
     g->present.p1 = aoStrength;
+    g->present.display = display;
+    g->present.post = post;
 }
 
 void PresentDebug(ImgHandle primary, ImgHandle stats, int mode, float depthRange, float heatGain) {

@@ -38,7 +38,7 @@ VkShaderModule MakeShaderModule(const std::string& path) {
 
 // 全屏呈现管线（顶点：2D位置+UV；片元：采样+push constant）
 bool CreateFullscreenPipeline(const std::string& vertPath, const std::string& fragPath,
-                              VkDescriptorSetLayout setLayout, uint32_t pushSize,
+                              VkDescriptorSetLayout setLayout, VkFormat colorFormat, uint32_t pushSize,
                               VkPipeline* outPipe, VkPipelineLayout* outLayout) {
     VkPipelineLayoutCreateInfo lci{};
     lci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -138,7 +138,7 @@ bool CreateFullscreenPipeline(const std::string& vertPath, const std::string& fr
     VkPipelineRenderingCreateInfo rend{};
     rend.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rend.colorAttachmentCount = 1;
-    rend.pColorAttachmentFormats = &g->swapFormat;
+    rend.pColorAttachmentFormats = &colorFormat;
 
     VkGraphicsPipelineCreateInfo gci{};
     gci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -177,10 +177,11 @@ bool CreateInternalPipelines() {
     const std::string base = Paths::ResourcePath("shaders/spv/");
     const std::string vs = base + "vertex/screen_quad.vert.spv";
     bool ok = true;
-    ok &= CreateFullscreenPipeline(vs, base + "fragment/screen_quad.frag.spv", g->copyLayout, 0, &g->pipeCopy, &g->layoutCopy);
-    ok &= CreateFullscreenPipeline(vs, base + "fragment/rt_display.frag.spv", g->displayLayout, 32, &g->pipeDisplay, &g->layoutDisplay);
-    ok &= CreateFullscreenPipeline(vs, base + "fragment/rt_debug.frag.spv", g->debugLayout, 12, &g->pipeDebug, &g->layoutDebug);
-    ok &= CreateFullscreenPipeline(vs, base + "fragment/hybrid_composite.frag.spv", g->hybridLayout, 8, &g->pipeHybrid, &g->layoutHybrid);
+    ok &= CreateFullscreenPipeline(vs, base + "fragment/screen_quad.frag.spv", g->copyLayout, g->swapFormat, 0, &g->pipeCopy, &g->layoutCopy);
+    ok &= CreateFullscreenPipeline(vs, base + "fragment/rt_display.frag.spv", g->displayLayout, g->swapFormat, 88, &g->pipeDisplay, &g->layoutDisplay);
+    ok &= CreateFullscreenPipeline(vs, base + "fragment/rt_debug.frag.spv", g->debugLayout, g->swapFormat, 12, &g->pipeDebug, &g->layoutDebug);
+    // 混合渲染先合成到RGBA16F线性HDR目标，再与路径追踪/光栅共用统一后处理呈现
+    ok &= CreateFullscreenPipeline(vs, base + "fragment/hybrid_composite.frag.spv", g->hybridLayout, kHdrColorFormat, 8, &g->pipeHybrid, &g->layoutHybrid);
     return ok;
 }
 
@@ -332,7 +333,7 @@ bool CreateModelPipeline(const std::string& vertSpv, const std::string& fragSpv,
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dyn;
 
-    VkFormat colorFmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat colorFmt = kHdrColorFormat;
     VkFormat depthFmt = VK_FORMAT_D32_SFLOAT;
     VkPipelineRenderingCreateInfo rend{};
     rend.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;

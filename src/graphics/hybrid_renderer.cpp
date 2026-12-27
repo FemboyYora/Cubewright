@@ -6,6 +6,7 @@
 #include "graphics/hybrid_renderer.h"
 #include "graphics/ray_tracing/bvh.h"
 #include "graphics/vk.h"
+#include "graphics/ray_tracing/path_tracer.h"
 #include "utils/paths.h"
 
 #include <cstring>
@@ -119,7 +120,8 @@ bool HybridRenderer::BeginScene(int width, int height) {
 
 void HybridRenderer::Composite(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                                const Camera* camera, const PathTracerEnv& env,
-                               const std::vector<RTLight>& lights, int width, int height) {
+                               const std::vector<RTLight>& lights, int width, int height,
+                               const VK::PostProcessContext& post) {
     (void)env;
     if (!VK::IsReady()) return;
     // 结束光栅化通道：场景颜色转入可采样布局
@@ -128,7 +130,7 @@ void HybridRenderer::Composite(const TLASBuffer& tlas, const GeometrySnapshot& g
 
     if (!camera || !tlas.IsValid() || !EnsureCompute(width, height)) {
         EnsureFallback(width, height);
-        if (g.occlusionImg) VK::PresentHybrid(g.occlusionImg, 0.0f, 0.0f);
+        if (g.occlusionImg) VK::PresentHybrid(g.occlusionImg, 0.0f, 0.0f, RT::PathTracer::MakeDisplaySetup(), post);
         return;
     }
 
@@ -176,7 +178,7 @@ void HybridRenderer::Composite(const TLASBuffer& tlas, const GeometrySnapshot& g
     VK::DispatchCompute(g.pipe, g.set, gx, gy, 1);
 
     // 提交混合呈现：EndFrame通道中光栅颜色×阴影×AO
-    VK::PresentHybrid(g.occlusionImg, gParams.shadowStrength, gParams.aoStrength);
+    VK::PresentHybrid(g.occlusionImg, gParams.shadowStrength, gParams.aoStrength, RT::PathTracer::MakeDisplaySetup(), post);
 }
 
 bool HybridRenderer::IsReady() { return VK::IsReady(); }

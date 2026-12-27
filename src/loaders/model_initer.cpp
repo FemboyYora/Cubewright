@@ -9,6 +9,7 @@
 #include "resources/model_registry.h"
 #include "utils/defines.h"
 #include "scenes/scene_library.h"
+#include "scenes/scene_archive.h"
 #include "prefabs/light_loader.h"
 #include "prefabs/preset_registry.h"
 #include "ui/ui_system.h"
@@ -27,6 +28,27 @@ extern unsigned int DEBUG_INFO_LV;
 
 // 并行加载起始时间（供各模型完成耗时统计）
 static timepoint_steady s_ParallelStart;
+
+// 把场景存档models[]条目转换为运行时模型加载配置（baseDir为场景目录 + "/"）
+static Utils::ModelConfig MakeConfigFromArchive(const Scenes::ArchiveModel& m, const string& baseDir) {
+    Utils::ModelConfig config;
+    config.id = m.id;
+    config.name = m.name;
+    config.type = m.type;
+    config.baseDir = baseDir;
+    config.path = m.path;
+    config.vsh_path = m.vertexShader;
+    config.fsh_path = m.fragmentShader;
+    config.icon_path = m.iconPath;
+    config.description = m.description;
+    config.position = m.position;
+    config.rotation = m.rotation;
+    config.scale = m.scale;
+    config.lod_enabled = m.lodEnabled;
+    config.lod_ratios = m.lodRatios;
+    config.lod_thresholds = m.lodThresholds;
+    return config;
+}
 
 // 光追几何+BVH后台构建任务：IO线程写入CPU结果，主线程在done==true后接管
 struct Loaders::ModelRTBuildJob {
@@ -95,14 +117,13 @@ bool MIL::BeginLoad() {
     s_RTDoneTime = {};
 
     const auto& info = scene->GetSceneInfo();
-    for (const auto& prefab : info.prefabs) {
-        if (prefab.type != "model") continue;
-
-        string fullPath = info.resourcePath + "/" + prefab.path;
-        auto modelConfigs = Utils::JsonConfig::LoadModelConfig(fullPath);
-
-        for (const auto& config : modelConfigs) {
-            // 模型文件从场景自带的models目录加载（由models.json所在目录推导）
+    // 场景模型来自场景文件（.cwscene）的models[]
+    if (const Scenes::SceneArchive* archive = info.archive.get()) {
+        for (const auto& m : archive->models) {
+            // 上次保存时处于“已卸载”状态的模型不参与加载：条目仍保留在模型列表，可手动重新加载
+            if (!m.loaded) continue;
+            // Archive路径相对场景根目录；ModelConfig约定fullPath = baseDir + path
+            const Utils::ModelConfig config = MakeConfigFromArchive(m, info.resourcePath + "/");
             const string full_path = config.baseDir + config.path;
             ModelLoadTask task;
             task.path = full_path;
@@ -327,16 +348,17 @@ void MIL::EndLoad() {
 
     if (scene) {
         const auto& info = scene->GetSceneInfo();
-        for (const auto& prefab : info.prefabs) {
-            if (prefab.type != "light") continue;
-
-            string fullPath = info.resourcePath + "/" + prefab.path;
-            auto lightResult = Prefabs::LoadLightsFromConfig(fullPath);
+        // 场景灯光来自场景文件（.cwscene）的lights[]（解析时已转换为运行时加载器可读的扁平条目）
+        if (const Scenes::SceneArchive* archive = info.archive.get()) {
+            json lightsArr = json::array();
+            for (const auto& l : archive->lights) lightsArr.push_back(l.loaderEntry);
+            auto lightResult = Prefabs::LoadLightsFromJson(lightsArr);
 
             for (auto* light : lightResult.dirLights) scene->AddDirLight(light);
             for (auto* light : lightResult.pointLights) scene->AddPointLight(light);
             for (auto* light : lightResult.spotLights) scene->AddSpotLight(light);
             for (auto* light : lightResult.skyLights) scene->AddSkyLight(light);
+            for (auto* light : lightResult.areaLights) scene->AddAreaLight(light);
         }
     }
     const auto lightsDone = steady_clock::now();
@@ -473,6 +495,24 @@ void MIL::CollectResults(std::vector<ModelLoadTask>& tasks) {
 
 void MIL::LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& config,
                                std::function<void(::Cubewright::Model*)> onDone) {
+    StartAsyncModelLoad(objPath, config, std::move(onDone), true);
+}
+
+uint64_t MIL::LoadArchiveModelAsync(const string& sceneDir, const Scenes::ArchiveModel& entry,
+                                    std::function<void(::Cubewright::Model*)> onDone) {
+    const Utils::ModelConfig config = MakeConfigFromArchive(entry, sceneDir + "/");
+    const string fullPath = config.baseDir + config.path;
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::path(fullPath), ec) || ec) {
+        std::cerr << "[INITER_ERROR] 模型文件不存在，无法加载: " << fullPath << std::endl;
+        if (onDone) onDone(nullptr);
+        return 0;
+    }
+    return StartAsyncModelLoad(fullPath, config, std::move(onDone), false);
+}
+
+uint64_t MIL::StartAsyncModelLoad(const string& objPath, const Utils::ModelConfig& config,
+                                  std::function<void(::Cubewright::Model*)> onDone, bool prefabInstance) {
     auto guard = std::make_shared<LoadGuard>();
     auto* model = new ::Cubewright::Model(objPath);
     model->InitModelAttri(config);
@@ -485,34 +525,128 @@ void MIL::LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& 
     guard->loader = loader;
 
     auto job = std::make_shared<PrefabAsyncJob>();
+    job->id = s_NextAsyncJobId.fetch_add(1, std::memory_order_relaxed);
     job->guard = guard;
     job->path = objPath;
     job->onDone = std::move(onDone);
+    job->prefabInstance = prefabInstance;
     s_PrefabAsyncJobs.push_back(job);
 
-    guard->loader->LoadAsync([guard]() {
-        guard->done.store(true, std::memory_order_release);
+    // 登记进度追踪（让进度条能反映模型文件解析与几何/LOD处理进度）
+    ProgressTracker::Get().AddResource(ProgressTracker::MODEL_FILE, objPath);
+    ProgressTracker::Get().AddResource(ProgressTracker::MODEL_GEOMETRY, objPath);
+
+    // 只在IO线程做解析/几何构建；网格GPU上传改由主线程PollPrefabModelLoads分帧推进，
+    // 避免大模型一次性上传全部VBO/EBO造成界面长时间未响应。
+    const uint64_t jobId = job->id;
+    loader->LoadAsyncIO([job]() {
+        job->ioDone.store(true, std::memory_order_release);
     });
+    return jobId;
 }
 
-// 主循环每帧调用：完成主线程回调、把成功加载的模型加入模型注册表，并通知放置回调
+bool MIL::QueryAsyncLoadProgress(uint64_t jobId, AsyncLoadProgress& out) {
+    out = AsyncLoadProgress{};
+    if (jobId == 0) return false;
+    for (const auto& job : s_PrefabAsyncJobs) {
+        if (!job || job->id != jobId) continue;
+        out.found = true;
+        out.ioDone = job->ioDone.load(std::memory_order_acquire);
+        out.io = job->ioProgress;
+        if (out.ioDone && job->uploadStarted) {
+            out.upload = job->uploadTotalBytes > 0
+                ? std::clamp(static_cast<float>(job->uploadDoneBytes) / static_cast<float>(job->uploadTotalBytes), 0.0f, 1.0f)
+                : 1.0f;
+            out.uploading = job->uploadDoneBytes < job->uploadTotalBytes;
+            out.total = 0.55f + 0.45f * out.upload;
+        } else if (out.ioDone) {
+            out.total = 0.55f;
+        } else {
+            out.total = 0.55f * out.io;
+        }
+        return true;
+    }
+    return false;
+}
+
+// 主循环每帧调用：分帧上传网格GPU资源、完成主线程回调并把成功加载的模型加入模型注册表
 void MIL::PollPrefabModelLoads() {
     if (s_PrefabAsyncJobs.empty()) return;
+    const auto frameStart = steady_clock::now();
+    constexpr auto kUploadBudget = std::chrono::milliseconds(6); // 每帧网格上传时间预算
+    bool frameBudgetUsed = false;
     for (auto it = s_PrefabAsyncJobs.begin(); it != s_PrefabAsyncJobs.end(); ) {
         auto job = *it;
-        if (!job->guard || !job->guard->done.load(std::memory_order_acquire)) { ++it; continue; }
-        ::Cubewright::Model* model = job->guard->model;
-        const bool ok = model && !job->guard->failed.load() && !s_PrefabCancel.load()
-                        && !job->discard.load();
-        if (ok) {
-            job->guard->modelTransferred.store(true);
-            model->SetPrefabInstance(true); // 运行期放置的自定义模型预制体
-            ModelRegistry::Add(model);
+        if (!job || !job->guard) { it = s_PrefabAsyncJobs.erase(it); continue; }
+
+        // 阶段1：IO线程解析模型（Assimp + 材质贴图 + LOD），完成后才开始上传GPU资源
+        if (!job->ioDone.load(std::memory_order_acquire)) {
+            const float fileP = ProgressTracker::Get().GetResourceProgress(ProgressTracker::MODEL_FILE, job->path);
+            const float geoP = ProgressTracker::Get().GetResourceProgress(ProgressTracker::MODEL_GEOMETRY, job->path);
+            job->ioProgress = std::clamp(0.35f * std::max(fileP, 0.0f) + 0.65f * std::max(geoP, 0.0f), 0.0f, 1.0f);
+            ++it;
+            continue;
         }
-        auto callback = job->onDone;
-        it = s_PrefabAsyncJobs.erase(it);
-        // 先移除任务（未转移的model与loader由guard析构释放），再通知放置逻辑
-        if (callback) callback(ok ? model : nullptr);
+
+        // 阶段2：主线程分帧上传所有网格的VBO/EBO（每帧限时，大模型分多帧完成，界面保持响应）
+        if (!job->guard->done.load(std::memory_order_acquire)) {
+            const bool cancelled = s_PrefabCancel.load() || job->discard.load();
+            ::Cubewright::Model* model = job->guard->model;
+            if (model && !cancelled) {
+                auto& meshes = model->GetMeshes();
+                if (!job->uploadStarted) {
+                    job->uploadStarted = true;
+                    job->uploadMeshIndex = 0;
+                    job->uploadDoneBytes = 0;
+                    job->uploadTotalBytes = 0;
+                    for (const auto& mesh : meshes) job->uploadTotalBytes += mesh.UploadByteSize();
+                }
+                bool didAny = false;
+                while (job->uploadMeshIndex < meshes.size()) {
+                    if (didAny && frameBudgetUsed) break; // 已有其他任务耗尽本帧预算：本任务至少推进一个网格
+                    auto& mesh = meshes[job->uploadMeshIndex];
+                    const size_t bytes = mesh.UploadByteSize();
+                    mesh.UploadGL();
+                    job->uploadDoneBytes += bytes;
+                    ++job->uploadMeshIndex;
+                    didAny = true;
+                    if (steady_clock::now() - frameStart >= kUploadBudget) {
+                        frameBudgetUsed = true;
+                        break;
+                    }
+                }
+                if (job->uploadMeshIndex >= meshes.size()) {
+                    for (auto& mesh : meshes) mesh.UpdateTextures(mesh.m_textures);
+                    model->SetMeshMarker().store(true, std::memory_order_release);
+                    model->SetLoadingMarker() = false;
+                    job->guard->done.store(true, std::memory_order_release);
+                }
+            } else {
+                if (model) {
+                    model->SetMeshMarker().store(true, std::memory_order_release);
+                    model->SetLoadingMarker() = false;
+                }
+                job->guard->done.store(true, std::memory_order_release);
+            }
+        }
+
+        // 阶段3：完成（加入注册表并回调）
+        if (job->guard->done.load(std::memory_order_acquire)) {
+            ::Cubewright::Model* model = job->guard->model;
+            const bool ok = model && !job->guard->failed.load() && !s_PrefabCancel.load()
+                            && !job->discard.load();
+            if (ok) {
+                job->guard->modelTransferred.store(true);
+                if (job->prefabInstance) model->SetPrefabInstance(true); // 运行期放置的自定义模型预制体
+                ModelRegistry::Add(model);
+            }
+            auto callback = job->onDone;
+            it = s_PrefabAsyncJobs.erase(it);
+            // 先移除任务（未转移的model与loader由guard析构释放），再通知放置逻辑
+            if (callback) callback(ok ? model : nullptr);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -528,7 +662,12 @@ void MIL::CancelPendingPrefabLoads() {
         bool removed = false;
         for (auto it = s_PrefabAsyncJobs.begin(); it != s_PrefabAsyncJobs.end(); ) {
             auto job = *it;
-            if (!job->guard || !job->guard->done.load(std::memory_order_acquire)) { ++it; continue; }
+            // IO阶段结束后（或整体已完成）即可丢弃：此后主线程尚未上传的网格由guard析构统一释放
+            if (!job || !job->guard ||
+                !(job->ioDone.load(std::memory_order_acquire) || job->guard->done.load(std::memory_order_acquire))) {
+                ++it;
+                continue;
+            }
             // 丢弃结果：不转移model，guard析构时统一delete loader与model
             it = s_PrefabAsyncJobs.erase(it);
             removed = true;

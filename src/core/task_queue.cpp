@@ -13,9 +13,14 @@ std::atomic<bool> TaskQueue::s_Running{true};
 
 bool TaskQueue::IsMainThread() { return std::this_thread::get_id() == s_MainThreadId; }
 
-// 每帧任务处理：严格非阻塞，队列空立即返回
+// 每帧任务处理：严格非阻塞，队列空立即返回。
+// 除数量上限外还有时间预算：单个大贴图GPU上传/模型收尾等重任务可能耗掉几十到上百毫秒，
+// 若一帧内连续消费大量此类任务会让窗口长时间不响应；这里保证每帧只占用有限主线程时间，
+// 剩余任务顺延到下一帧（导入/卸载大模型时配合全屏进度条逐帧推进）。
 void TaskQueue::ProcTasks(int& processed) {
     processed = 0;
+    const auto start = std::chrono::steady_clock::now();
+    constexpr auto kFrameBudget = std::chrono::milliseconds(8);
     while (processed < MAX_TASKS_PER_PROCESS) {
         auto task = s_MainThreadQueue.Pop();
         if (!task) break;             // 队列空，立即返回，不等待
@@ -27,6 +32,8 @@ void TaskQueue::ProcTasks(int& processed) {
         } catch (...) {
             if (DEBUG_INFO_LV > 0) std::cerr << "[THREAD] 主线程任务未知异常" << std::endl;
         }
+        // 至少执行一个任务后检查时间预算，避免空转/饿死
+        if (std::chrono::steady_clock::now() - start >= kFrameBudget) break;
     }
 }
 

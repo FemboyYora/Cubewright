@@ -16,6 +16,8 @@ namespace Cubewright {
 
 namespace {
 bool s_Pending = false;
+std::string s_OverridePath;   // 非空：保存到指定路径（自动化截图）
+bool s_PathSaved = false;     // 指定路径截图已完成
 
 // 生成不冲突的文件名：screenshot_YYYYMMDD_HHMMSS.png（同秒重复时追加_1、_2...）
 std::filesystem::path MakeUniquePath(const std::filesystem::path& dir) {
@@ -38,7 +40,19 @@ std::filesystem::path MakeUniquePath(const std::filesystem::path& dir) {
 
 void Screenshot::Request() { s_Pending = true; }
 
+void Screenshot::RequestPath(const std::string& path) {
+    s_OverridePath = path;
+    s_PathSaved = false;
+    s_Pending = true;
+}
+
 bool Screenshot::IsPending() { return s_Pending; }
+
+bool Screenshot::ConsumePathSaved() {
+    const bool ok = s_PathSaved;
+    s_PathSaved = false;
+    return ok;
+}
 
 void Screenshot::BeginFrame() {
     if (!s_Pending) return;
@@ -63,7 +77,18 @@ void Screenshot::EndFrame() {
         return;
     }
 
-    const fs::path out = MakeUniquePath(dir);
+    // 指定路径模式（自动化截图）：使用调用方给出的完整路径
+    fs::path out;
+    const bool usedOverride = !s_OverridePath.empty();
+    if (usedOverride) {
+        out = fs::path(s_OverridePath);
+        if (out.is_relative()) out = dir / out;
+        std::error_code pec;
+        fs::create_directories(out.parent_path(), pec);
+        s_OverridePath.clear();
+    } else {
+        out = MakeUniquePath(dir);
+    }
     const int iw = static_cast<int>(w), ih = static_cast<int>(h);
     const bool ok = (w > 0 && h > 0 && rgba.size() >= static_cast<size_t>(w) * h * 4) &&
                     stbi_write_png(out.string().c_str(), iw, ih, 4, rgba.data(), iw * 4) != 0;
@@ -77,6 +102,7 @@ void Screenshot::EndFrame() {
     std::cout << "[Screenshot] 截图已保存: " << (absEc ? out.string() : absPath.string())
               << " (" << iw << "x" << ih << ")" << std::endl;
     UI::Toast::Show(L("ui.screenshot_saved"));
+    if (usedOverride) s_PathSaved = true;
 }
 
 } // namespace Cubewright

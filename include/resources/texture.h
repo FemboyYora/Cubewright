@@ -36,6 +36,7 @@ public:
     //加载任务数
     std::atomic<LoadState> State{LoadState::Uninited}; // 当前状态
     string Path;    // 原始文件路径
+    bool LinearData = false; // 非颜色数据（法线/粗糙度/透明度/环境遮蔽/凹凸高度）：上传纹理数组时不做sRGB→线性转换
 
 }; }    // namespace Cubewright
 

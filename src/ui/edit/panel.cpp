@@ -11,10 +11,11 @@
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
 #include "ui/edit/picking.h"
+#include "ui/dialogs/model_import_dialog.h"
 
 namespace Cubewright::UI {
 
-// 鼠标拾取后要跳转到的标签页：-1=无0=场景管理1=模型列表2=预制体列表
+// 鼠标拾取后要跳转到的标签页：-1=无, 0=场景管理, 1=模型列表, 2=预制体列表
 static int s_JumpTab = -1;
 
 // 初始化函数
@@ -26,19 +27,12 @@ void EditPanel::Init() {
     // 切换场景会重新调用Init：清空预制体实例记录（对象由场景统一释放，这里只清记录）
     Prefabs::ClearInstances();
 
-    // 初始化模型列表（切换场景会重新调用，先清空避免旧场景卡片残留与重复）
-    // 只展示场景基础模型：几何/自定义模型预制体由“预制体列表”单独管理，不能重复出现在模型列表
-    CMTP::s_AvailableModels.clear();
-    for (const auto& model : ModelRegistry::All()) {
-        if (!model || model->IsPrefabInstance()) continue;
-        const string name = model->GetName();
-        if (std::find(CMTP::s_AvailableModels.begin(), CMTP::s_AvailableModels.end(), name) ==
-            CMTP::s_AvailableModels.end()) {
-            CMTP::s_AvailableModels.push_back(name);
-        }
-    }
-    // 模型列表卡片的预览图（模型目录下的preview.png）
-    CMTP::LoadPreviews();
+    // 重置模型列表的临时状态（加载中/加载失败提示）
+    CMTP::ResetTransientState();
+    // 重建模型列表与预览图（切换场景会重新调用）：
+    // 以场景存档models[]为准（已卸载的模型保留卡片，可重新加载）；几何/自定义模型预制体
+    // 由“预制体列表”单独管理，不重复出现在模型列表。
+    CMTP::RebuildAvailableModelList();
 }
 
 // 主渲染入口函数
@@ -75,8 +69,8 @@ void EditPanel::Render(Camera* camera) {
     const float height = ImGui::GetContentRegionAvail().y;
     const float panel_width = width * 0.25f; // 比例
 
-    // 鼠标点选：在左侧3D视口区点击时拾取模型并跳转到对应详情
-    if (ImGui::IsMouseClicked(0)) {
+    // 鼠标点选：在左侧3D视口区点击时拾取模型并跳转到对应详情（导入弹窗打开时不响应）
+    if (ImGui::IsMouseClicked(0) && !ModelImportDialog::IsOpen()) {
         const ImVec2 mp = ImGui::GetMousePos();
         const float panelLeft = width - panel_width - 20.0f;
         if (mp.x < panelLeft && mp.y > 20.0f && mp.y < height - 20.0f) {

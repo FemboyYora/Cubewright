@@ -32,6 +32,9 @@ public:
     // 绑定外部取消标志（必须在投递IO任务之前调用）
     void SetCancelFlag(std::atomic<bool>* flag) { m_CancelFlag = flag; }
     void LoadAsync(ModelLoadCallback cb); // 模型加载回调
+    // 仅执行IO解析与CPU侧构建（Assimp/材质/LOD），完成后在IO线程调用onIoDone；
+    // 不投递主线程网格上传任务，由ModelIniter在主线程分帧上传GPU资源并报告进度。
+    void LoadAsyncIO(std::function<void()> onIoDone);
     void LoadSync(ModelLoadCallback cb); // 同步加载模型
     void LoadModel(const string& path); // 加载模型（内部会检查取消标志）
 };

@@ -86,20 +86,22 @@ VkDescriptorSet AllocSetInternal(VkDescriptorSetLayout layout) {
     return set;
 }
 
-VkDescriptorSet GetOrCreateTextureSet(TexHandle h) {
+VkDescriptorSet GetOrCreateTextureSet(const ModelTextureSet& textures) {
     if (!g) return VK_NULL_HANDLE;
-    TextureObj* t = FindTex(h);
-    if (!t) {
-        h = g->whiteTex;
-        t = FindTex(h);
-    }
-    if (!t) return VK_NULL_HANDLE;
-    auto it = g->texSetCache.find(h);
+    const std::array<TexHandle, 8> key = {textures.diffuse, textures.specular, textures.normal,
+                                          textures.opacity, textures.ambient, textures.reflection,
+                                          textures.roughness, textures.emissive};
+    auto it = g->texSetCache.find(key);
     if (it != g->texSetCache.end()) return it->second;
     VkDescriptorSet set = AllocSetInternal(g->modelTexLayout);
     if (set == VK_NULL_HANDLE) return VK_NULL_HANDLE;
-    WriteSampledImage(set, 0, t->view, g->samplerLinearRepeat);
-    g->texSetCache.emplace(h, set);
+    for (uint32_t b = 0; b < 8; ++b) {
+        TextureObj* t = key[b] ? FindTex(key[b]) : nullptr;
+        if (!t) t = FindTex(g->whiteTex);
+        if (!t) continue;
+        WriteSampledImage(set, b, t->view, g->samplerLinearRepeat);
+    }
+    g->texSetCache.emplace(key, set);
     return set;
 }
 
@@ -112,6 +114,8 @@ VkDescriptorSetLayout LayoutByName(const char* name) {
     if (n == "hybridocc") return g->hybridOccLayout;
     if (n == "nrdcomp") return g->nrdCompLayout;
     if (n == "exposure") return g->exposureLayout;
+    if (n == "bloom") return g->bloomLayout;
+    if (n == "postfx") return g->postFxLayout;
     return VK_NULL_HANDLE;
 }
 

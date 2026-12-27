@@ -24,8 +24,15 @@ public:
     // 阻塞切换（供-testload等无UI阶段使用）
     void SwitchTo(const string& sceneID);
 
+    // 从场景库移除指定目录的场景（场景文件夹被移走后调用）；返回是否找到并移除
+    bool RemoveSceneByDir(const string& sceneDir);
+
     Scene* Current() const { return m_currentScene; }
     const std::unordered_map<string, Scene*>& All() const { return m_scenes; }
+    // 按场景目录（SceneInfo.resourcePath）取已解析的场景存档；未找到返回nullptr
+    const SceneArchive* ArchiveByDir(const string& sceneDir) const;
+    // 同上但返回可写指针（保存场景状态时回写内存中的存档）
+    SceneArchive* ArchiveByDirMutable(const string& sceneDir) const;
 
 private:
     SceneLibrary() = default;

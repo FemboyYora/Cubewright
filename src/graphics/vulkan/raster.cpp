@@ -8,16 +8,17 @@ namespace Cubewright::VK {
 // 离屏目标管理
 namespace {
 bool CreateTargetResources(RenderTarget& t, int w, int h) {
-    if (!CreateImage((uint32_t)w, (uint32_t)h, 1, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    if (!CreateImage((uint32_t)w, (uint32_t)h, 1, 1, kHdrColorFormat,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      &t.color, &t.colorMem))
         return false;
-    t.colorView = CreateImageView(t.color, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_2D,
+    t.colorView = CreateImageView(t.color, kHdrColorFormat, VK_IMAGE_VIEW_TYPE_2D,
                                   VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     if (!t.colorView) { DestroyTarget(t); return false; }
 
     if (!CreateImage((uint32_t)w, (uint32_t)h, 1, 1, VK_FORMAT_D32_SFLOAT,
-                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &t.depth, &t.depthMem)) {
+                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     &t.depth, &t.depthMem)) {
         DestroyTarget(t);
         return false;
     }
@@ -104,6 +105,12 @@ void EndSceneRaster() {
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         t.colorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
+    // 深度转入只读采样布局：统一后处理（景深/运动模糊/体积雾）读取场景深度
+    if (t.depth != VK_NULL_HANDLE && t.depthLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        BarrierImage(g->cmd, t.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1,
+                     t.depthLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        t.depthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
 }
 
 void BeginPreviewRaster() {
@@ -164,7 +171,7 @@ Shader* GetActiveShader() {
     return g ? g->activeShader : nullptr;
 }
 
-void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t indexCount, TexHandle diffuseTex) {
+void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t indexCount, const ModelTextureSet& textures) {
     if (!g || !g->frameActive || !g->passActive) return;
     Shader* s = g->activeShader ? g->activeShader : shader;
     if (!s || !s->IsValid()) return;
@@ -190,7 +197,7 @@ void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t inde
     memcpy(static_cast<uint8_t*>(g->arenaMapped) + off, uboData, uboSize);
     g->arenaOffset = off + uboSize;
 
-    VkDescriptorSet texSet = GetOrCreateTextureSet(diffuseTex);
+    VkDescriptorSet texSet = GetOrCreateTextureSet(textures);
     if (texSet == VK_NULL_HANDLE) return;
 
     VkCommandBuffer cmd = g->cmd;

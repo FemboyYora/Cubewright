@@ -12,6 +12,8 @@ namespace Cubewright::VK {
 
 constexpr int kPreviewSize = 1024;
 constexpr VkDeviceSize kArenaBytes = 32ull * 1024ull * 1024ull;
+// 场景离屏目标/混合中间目标/后处理Bloom统一使用的线性HDR格式
+constexpr VkFormat kHdrColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 // ---------------------------------------------------------------------------
 // 内部资源包装
@@ -75,13 +77,12 @@ enum class PresentKind { None, Raster, Accum, Hybrid, Debug };
 struct PresentInfo {
     PresentKind kind = PresentKind::None;
     ImgHandle img0 = 0, img1 = 0;
-    float exposure = 1.0f;
     float p0 = 0.0f, p1 = 0.0f;
     int mode = 0;
-    int toneMap = 0;
-    float saturation = 1.0f;
-    float contrast = 1.0f;
     bool useAccum = false;
+    bool displayReady = false;  // 后处理阶段已就绪（源图像/Bloom/描述符已绑定）
+    DisplaySetup display;
+    PostProcessContext post;    // 场景深度/运动输入（景深/运动模糊/体积雾使用）
 };
 
 // ---------------------------------------------------------------------------
@@ -153,6 +154,8 @@ struct Backend {
     VkDescriptorSetLayout displayLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout debugLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout hybridLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout bloomLayout = VK_NULL_HANDLE; // Bloom计算：0源采样，1输出存储图像，2参数UBO
+    VkDescriptorSetLayout postFxLayout = VK_NULL_HANDLE; // 后处理栈：0色，1深度，2运动，3输出，4参数UBO
     VkPipelineLayout layoutCopy = VK_NULL_HANDLE;
     VkPipelineLayout layoutDisplay = VK_NULL_HANDLE;
     VkPipelineLayout layoutDebug = VK_NULL_HANDLE;
@@ -168,6 +171,8 @@ struct Backend {
     VkDescriptorSet setDisplay = VK_NULL_HANDLE;
     VkDescriptorSet setDebug = VK_NULL_HANDLE;
     VkDescriptorSet setHybrid = VK_NULL_HANDLE;
+    VkDescriptorSet setBloom = VK_NULL_HANDLE;
+    VkDescriptorSet setPostFx = VK_NULL_HANDLE;
 
     VkPipeline pipeCopy = VK_NULL_HANDLE;
     VkPipeline pipeDisplay = VK_NULL_HANDLE;
@@ -193,10 +198,22 @@ struct Backend {
     // 离屏通道
     RenderTarget scene;
     RenderTarget preview;
+    RenderTarget postTarget; // 混合渲染合成的线性HDR中间目标（供Bloom+统一显示）
     VkDescriptorSet previewImguiSet = VK_NULL_HANDLE;
     bool passActive = false;
     bool passPreview = false;
     int passW = 0, passH = 0;
+
+    // 统一后处理/Bloom资源（懒创建，尺寸随窗口变化重建）
+    ComputePipeline bloomPipe{};
+    BufHandle bloomUbo = 0;
+    ImgHandle bloomImg = 0; // 1/4分辨率RGBA16F Bloom结果（GENERAL布局，供显示采样）
+    int bloomW = 0, bloomH = 0;
+    // 后处理栈（景深/运动模糊/体积雾与光束）资源
+    ComputePipeline postFxPipe{};
+    BufHandle postFxUbo = 0;
+    ImgHandle postFxImg = 0; // 全分辨率RGBA16F后处理结果（GENERAL布局，供Bloom/显示采样）
+    int postFxW = 0, postFxH = 0;
 
     bool imguiReady = false;
     uint32_t imguiImageCount = 0;
@@ -215,7 +232,7 @@ struct Backend {
     // 视图->布局（采样描述符使用）
     std::unordered_map<VkImageView, VkImageLayout> viewLayouts;
     // 纹理句柄->模型绘制set1缓存
-    std::unordered_map<TexHandle, VkDescriptorSet> texSetCache;
+    std::map<std::array<TexHandle, 8>, VkDescriptorSet> texSetCache; // 多贴图映射集缓存（diffuse/spec/normal/opacity/ambient/refl/rough）
 
     TexHandle whiteTex = 0;
     Shader* activeShader = nullptr;
@@ -263,8 +280,18 @@ void WriteSampledImage(VkDescriptorSet set, uint32_t binding, VkImageView view, 
 void WriteStorageImage(VkDescriptorSet set, uint32_t binding, VkImageView view);
 void WriteBufferDesc(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, BufHandle buf);
 VkDescriptorSet AllocSetInternal(VkDescriptorSetLayout layout);
-VkDescriptorSet GetOrCreateTextureSet(TexHandle h);
+VkDescriptorSet GetOrCreateTextureSet(const ModelTextureSet& textures);
 VkDescriptorSetLayout LayoutByName(const char* name);
+
+// ----------------后处理（postprocess.cpp）----------------
+bool EnsurePostResources(int width, int height);
+bool ComputePostFx(VkImageView sourceView, VkImageView depthView, VkImageView motionView,
+                   int motionSource, int width, int height, const DisplaySetup& display,
+                   const PostProcessContext& post, bool useAccum, VkImageView* outView);
+bool ComputeBloom(VkImageView sourceView, int width, int height, const DisplaySetup& display);
+bool PrepareHybridComposite(VkImageView sceneView, VkImageView occlusionView,
+                            int width, int height, float shadowStrength, float aoStrength);
+void DestroyPostProcess();
 
 // ----------------管线----------------
 bool CreateInternalPipelines();

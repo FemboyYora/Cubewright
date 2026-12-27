@@ -151,6 +151,7 @@ void SceneTLAS::Clear() {
     std::vector<RTVec4>().swap(m_blasTriangles);
     std::vector<RTVec2>().swap(m_blasUVs);
     std::vector<RTVec4>().swap(m_blasNormals);
+    std::vector<RTVec4>().swap(m_blasTangents);
     m_stats = TLASStats{};
     m_ready = false;
 }
@@ -164,6 +165,8 @@ void SceneTLAS::Build(const GeometrySnapshot& geometry) {
     const std::vector<uint32_t>& sourceMaterials = geometry.GetTriangleMaterialIndices();
     const std::vector<RTVec2>& sourceUVs = geometry.GetTriangleUVs();
     const std::vector<RTVec4>& sourceNormals = geometry.GetTriangleNormals();
+    const std::vector<RTVec4>& sourceTangents = geometry.GetTriangleTangents();
+    const bool hasSourceTangents = sourceTangents.size() == sourceVertices.size();
 
     if (geometryInstances.empty() || sourceVertices.empty()) {
         m_ready = true;
@@ -205,7 +208,11 @@ void SceneTLAS::Build(const GeometrySnapshot& geometry) {
                      static_cast<uint32_t>(triCount));
 
         const size_t nodeCount = static_cast<size_t>(gpuBvh.usedNodes);
-        if (!gpuBvh.bvhNode || nodeCount == 0 || !gpuBvh.orderedVerts.data) {
+        const bool tinyFailed = (!gpuBvh.bvhNode || nodeCount == 0 || !gpuBvh.orderedVerts.data);
+        // 单面片/零厚度平面等极退化模型有时会让 TinyBVH 返回空节点；
+        // 对 ≤127 个三角形退化为单叶 BLAS（根内部节点左子为全部三角形的叶子，右子为空叶），
+        // 保证拆分后的独立平面模型（地毯/标牌/挂毯等）仍可参与路径追踪。
+        if (tinyFailed && triCount > 127u) {
             std::cerr << "[RT] 场景TLAS/BLAS: 实例 " << instIdx
                       << " TinyBVH 未返回有效节点/三角形，已跳过" << std::endl;
             continue;
@@ -213,18 +220,41 @@ void SceneTLAS::Build(const GeometrySnapshot& geometry) {
 
         // 追加BLAS节点（子引用保持BLAS内相对下标，着色器访问时加nodeOffset）
         const uint32_t nodeOffset = static_cast<uint32_t>(m_blasNodes.size());
-        m_blasNodes.resize(nodeOffset + nodeCount);
-        std::memcpy(&m_blasNodes[nodeOffset], gpuBvh.bvhNode, nodeCount * sizeof(RTBVHNode));
-
-        // 追加重排后的三角形（每三角形3个RTVec4：v0/e1/e2）
         const uint32_t triOffset = static_cast<uint32_t>(m_blasTriangles.size() / 3);
-        m_blasTriangles.resize(static_cast<size_t>(triOffset + triCount) * 3);
-        std::memcpy(&m_blasTriangles[static_cast<size_t>(triOffset) * 3],
-                    gpuBvh.orderedVerts.data, triCount * 3 * sizeof(RTVec4));
+        if (tinyFailed) {
+            const RTBounds& bb = srcInst.bounds;
+            const uint32_t allLeafRef = 0x80000000u | (static_cast<uint32_t>(triCount) << 24) | 0u;
+            RTBVHNode root{};
+            root.lminLeft = RTVec4(bb.min.x, bb.min.y, bb.min.z, BitcastFloat(allLeafRef));
+            root.lmaxRight = RTVec4(bb.max.x, bb.max.y, bb.max.z, BitcastFloat(0x80000000u)); // 空右叶
+            root.rminTri = RTVec4(bb.min.x, bb.min.y, bb.min.z, 0.0f);
+            root.rmaxFirst = RTVec4(bb.max.x, bb.max.y, bb.max.z, 0.0f);
+            m_blasNodes.push_back(root);
+            // 按着色器约定的 v0/e1/e2 格式写入未重排的三角形，w存原三角形下标
+            m_blasTriangles.resize(static_cast<size_t>(triOffset + triCount) * 3);
+            RTVec4* dstTri = &m_blasTriangles[static_cast<size_t>(triOffset) * 3];
+            for (size_t i = 0; i < triCount; ++i) {
+                const RTVec4& p0 = srcTriVerts[i * 3 + 0];
+                const RTVec4& p1 = srcTriVerts[i * 3 + 1];
+                const RTVec4& p2 = srcTriVerts[i * 3 + 2];
+                dstTri[i * 3 + 0] = RTVec4(p0.x, p0.y, p0.z, BitcastFloat(static_cast<uint32_t>(i)));
+                dstTri[i * 3 + 1] = RTVec4(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z, 0.0f);
+                dstTri[i * 3 + 2] = RTVec4(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z, 0.0f);
+            }
+        } else {
+            m_blasNodes.resize(nodeOffset + nodeCount);
+            std::memcpy(&m_blasNodes[nodeOffset], gpuBvh.bvhNode, nodeCount * sizeof(RTBVHNode));
+
+            // 追加重排后的三角形（每三角形3个RTVec4：v0/e1/e2）
+            m_blasTriangles.resize(static_cast<size_t>(triOffset + triCount) * 3);
+            std::memcpy(&m_blasTriangles[static_cast<size_t>(triOffset) * 3],
+                        gpuBvh.orderedVerts.data, triCount * 3 * sizeof(RTVec4));
+        }
 
         // 追加角点UV/角点平滑法线，并把全局材质索引写入e1.w
         m_blasUVs.resize(static_cast<size_t>(triOffset + triCount) * 3);
         m_blasNormals.resize(static_cast<size_t>(triOffset + triCount) * 3);
+        m_blasTangents.resize(static_cast<size_t>(triOffset + triCount) * 3);
         for (size_t i = 0; i < triCount; ++i) {
             const size_t localSlot = static_cast<size_t>(triOffset) + i;
             const uint32_t origPrim = BitcastU32(m_blasTriangles[localSlot * 3].w);
@@ -255,6 +285,15 @@ void SceneTLAS::Build(const GeometrySnapshot& geometry) {
                 dstN[2] = srcN[2];
             } else {
                 dstN[0] = dstN[1] = dstN[2] = RTVec4{};
+            }
+            RTVec4* dstT = &m_blasTangents[localSlot * 3];
+            if (validOrig && hasSourceTangents) {
+                const RTVec4* srcT = &sourceTangents[globalPrim * 3];
+                dstT[0] = srcT[0];
+                dstT[1] = srcT[1];
+                dstT[2] = srcT[2];
+            } else {
+                dstT[0] = dstT[1] = dstT[2] = RTVec4{};
             }
         }
 

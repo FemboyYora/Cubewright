@@ -4,8 +4,137 @@
 #include "ui/widgets.h"
 #include "ui/theme.h"
 #include "ui/uiscale.h"
+#include "utils/font_defines.h"
+#include <cctype>
 
 namespace Cubewright::UI {
+
+namespace {
+
+// UTF-8字符占用的字节数（非法字节按1字节处理，保证折行循环始终前进）
+size_t Utf8CharBytes(const char* s, const char* end) {
+    if (s >= end) return 0;
+    const unsigned char c = static_cast<unsigned char>(*s);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    return std::min<size_t>(len, static_cast<size_t>(end - s));
+}
+
+struct WrapMaps {
+    std::vector<int> oldToLogical; // 折行文本字节位置 -> 逻辑文本字节位置
+    std::vector<int> logToWrapped; // 逻辑文本字节位置 -> 折行后字节位置
+};
+
+// 去掉显示用换行后按当前宽度重新折行；maps非空时同时生成光标位置映射
+string BuildWrappedText(const char* text, size_t len, float wrapWidth, WrapMaps* maps) {
+    string logical;
+    logical.reserve(len);
+    if (maps) maps->oldToLogical.assign(len + 1, 0);
+    for (size_t i = 0; i < len; ) {
+        if (maps) maps->oldToLogical[i] = static_cast<int>(logical.size());
+        const char c = text[i];
+        if (c == '\r') {
+            ++i;
+            continue;
+        }
+        if (c == '\n') {
+            // 自动换行优先断在空格后或中日韩字符之间；英文单词间的真实换行还原为空格
+            const unsigned char prev = logical.empty() ? 0 : static_cast<unsigned char>(logical.back());
+            const unsigned char next = (i + 1 < len) ? static_cast<unsigned char>(text[i + 1]) : 0;
+            if (prev && next && std::isalnum(prev) && std::isalnum(next)) logical.push_back(' ');
+            ++i;
+            continue;
+        }
+        logical.push_back(c);
+        ++i;
+    }
+    if (maps) maps->oldToLogical[len] = static_cast<int>(logical.size());
+
+    string wrapped;
+    wrapped.reserve(logical.size() + logical.size() / 16 + 8);
+    std::vector<int> logToWrap;
+    if (maps) logToWrap.assign(logical.size() + 1, 0);
+    if (logical.empty()) {
+        if (maps) maps->logToWrapped = std::move(logToWrap);
+        return wrapped;
+    }
+
+    ImFont* font = ImGui::GetFont();
+    const float fontSize = ImGui::GetFontSize();
+    const char* begin = logical.c_str();
+    const char* end = begin + logical.size();
+    const char* p = begin;
+    while (p < end) {
+        const char* brk = (font && fontSize > 0.0f && wrapWidth > 0.0f)
+            ? font->CalcWordWrapPosition(fontSize, p, end, wrapWidth) : end;
+        if (brk <= p) brk = p + Utf8CharBytes(p, end);
+        // 续行开头的空格留在上一行末尾，避免行首缩进且还原时保持原始空格
+        const char* q = brk;
+        while (q < end && (*q == ' ' || *q == '\t')) ++q;
+        const size_t logStart = static_cast<size_t>(p - begin);
+        const size_t chunkLen = static_cast<size_t>(q - p);
+        if (maps) {
+            for (size_t k = 0; k < chunkLen; ++k) logToWrap[logStart + k] = static_cast<int>(wrapped.size() + k);
+        }
+        wrapped.append(p, chunkLen);
+        if (maps) logToWrap[logStart + chunkLen] = static_cast<int>(wrapped.size());
+        p = q;
+        if (p < end) wrapped.push_back('\n');
+    }
+    if (maps) maps->logToWrapped = std::move(logToWrap);
+    return wrapped;
+}
+
+// 原地重排缓冲区（bufSize含结尾NUL）；空间不足时保持原样，返回是否发生修改
+bool ReflowWrappedBuffer(char* buf, int bufSize, float wrapWidth, int* cursor, int* selStart, int* selEnd, int* outLen) {
+    if (!buf || bufSize <= 1) return false;
+    const int len = static_cast<int>(std::strlen(buf));
+    WrapMaps maps;
+    string wrapped = BuildWrappedText(buf, static_cast<size_t>(len), wrapWidth, &maps);
+    if (static_cast<int>(wrapped.size()) >= bufSize) return false;
+    if (wrapped.size() == static_cast<size_t>(len) && std::memcmp(wrapped.data(), buf, static_cast<size_t>(len)) == 0) return false;
+
+    auto mapPos = [&](int oldPos) -> int {
+        const int cur = std::clamp(oldPos, 0, len);
+        const int logPos = maps.oldToLogical[static_cast<size_t>(cur)];
+        const int clamped = std::clamp(logPos, 0, static_cast<int>(maps.logToWrapped.size()) - 1);
+        return maps.logToWrapped[static_cast<size_t>(clamped)];
+    };
+    if (cursor) *cursor = mapPos(*cursor);
+    if (selStart) *selStart = mapPos(*selStart);
+    if (selEnd) *selEnd = mapPos(*selEnd);
+    std::memcpy(buf, wrapped.data(), wrapped.size());
+    buf[wrapped.size()] = '\0';
+    if (outLen) *outLen = static_cast<int>(wrapped.size());
+    return true;
+}
+
+struct MultilineWrapCtx {
+    float wrapWidth = 0.0f;
+};
+
+int MultilineWrapCallback(ImGuiInputTextCallbackData* data) {
+    if (!data || !data->UserData) return 0;
+    if (data->EventFlag != ImGuiInputTextFlags_CallbackEdit &&
+        data->EventFlag != ImGuiInputTextFlags_CallbackAlways) return 0;
+    const auto* ctx = static_cast<const MultilineWrapCtx*>(data->UserData);
+    int cursor = data->CursorPos;
+    int selStart = data->SelectionStart;
+    int selEnd = data->SelectionEnd;
+    int outLen = data->BufTextLen;
+    if (ReflowWrappedBuffer(data->Buf, data->BufSize, ctx->wrapWidth, &cursor, &selStart, &selEnd, &outLen)) {
+        data->CursorPos = cursor;
+        data->SelectionStart = selStart;
+        data->SelectionEnd = selEnd;
+        data->BufTextLen = outLen;
+        data->BufDirty = true;
+    }
+    return 0;
+}
+
+} // namespace
 
 bool WrappedButton(const char* label, const ImVec2& size_arg) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
@@ -109,6 +238,111 @@ bool LinkText(const char* label, const char* url) {
             pio.Platform_OpenInShellFn(ImGui::GetCurrentContext(), url);
     }
     return pressed;
+}
+
+float DrawCenteredWrappedText(ImDrawList* dl, const char* text, float centerX, float topY,
+                              float maxWidth, ImU32 color) {
+    if (!dl || !text || !*text || maxWidth <= 0.0f) return 0.0f;
+    ImFont* font = ImGui::GetFont();
+    const float fontSize = ImGui::GetFontSize();
+    const float lineHeight = ImGui::GetTextLineHeight();
+    if (!font || fontSize <= 0.0f) return 0.0f;
+
+    auto widthOf = [&](const string& s) -> float {
+        if (s.empty()) return 0.0f;
+        return font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, s.c_str(), s.c_str() + s.size()).x;
+    };
+
+    // 逐词（ASCII连续非空白串）或逐字符（CJK等按UTF-8码点）贪心折行，保留原文中的空格
+    std::vector<string> lines;
+    string line;
+    const size_t n = std::strlen(text);
+    size_t i = 0;
+    while (i < n) {
+        if (text[i] == ' ') {
+            ++i;
+            if (!line.empty() && line.back() != ' ') line.push_back(' ');
+            continue;
+        }
+        size_t j = i + 1;
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) {
+            while (j < n) {
+                const unsigned char d = static_cast<unsigned char>(text[j]);
+                if (d <= ' ' || d >= 0x80) break;
+                ++j;
+            }
+        } else {
+            while (j < n && (static_cast<unsigned char>(text[j]) & 0xC0) == 0x80) ++j;
+        }
+        const string word(text + i, j - i);
+        if (!line.empty() && widthOf(line + word) > maxWidth) {
+            while (!line.empty() && line.back() == ' ') line.pop_back();
+            lines.push_back(line);
+            line = word;
+        } else {
+            line += word;
+        }
+        i = j;
+    }
+    while (!line.empty() && line.back() == ' ') line.pop_back();
+    if (!line.empty()) lines.push_back(line);
+    if (lines.empty()) return 0.0f;
+
+    float y = topY;
+    for (const string& l : lines) {
+        const float w = widthOf(l);
+        dl->AddText(font, fontSize, ImVec2(centerX - w * 0.5f, y), color, l.c_str(), l.c_str() + l.size());
+        y += lineHeight;
+    }
+    return y - topY;
+}
+
+bool InputTextMultilineWrapped(const char* label, char* buf, size_t buf_size, const ImVec2& size,
+                               ImGuiInputTextFlags flags) {
+    if (!buf || buf_size < 2) return false;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float wrapWidth = std::max(1.0f, size.x - style.FramePadding.x * 2.0f - US::S(2.0f));
+    const bool active = ImGui::GetActiveID() == ImGui::GetID(label);
+    if (!active) {
+        // 非编辑状态下按当前宽度折行（打开弹窗回填长描述或窗口尺寸变化时生效）
+        ReflowWrappedBuffer(buf, static_cast<int>(buf_size), wrapWidth, nullptr, nullptr, nullptr, nullptr);
+    }
+    MultilineWrapCtx ctx{wrapWidth};
+    return ImGui::InputTextMultiline(label, buf, buf_size, size,
+                                     flags | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways,
+                                     &MultilineWrapCallback, &ctx);
+}
+
+string UnwrapWrappedText(const string& text) {
+    string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\r') continue;
+        if (c == '\n') {
+            const unsigned char prev = out.empty() ? 0 : static_cast<unsigned char>(out.back());
+            const unsigned char next = (i + 1 < text.size()) ? static_cast<unsigned char>(text[i + 1]) : 0;
+            if (prev && next && std::isalnum(prev) && std::isalnum(next)) out.push_back(' ');
+            continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+void DrawImagePlaceholder(ImDrawList* dl, const ImVec2& min, const ImVec2& max,
+                          float rounding, float iconRatio) {
+    if (!dl) return;
+    dl->AddRectFilled(min, max, Theme::PreviewBg(), rounding);
+    ImFont* font = ImGui::GetFont();
+    if (!font) return;
+    const float side = std::max(1.0f, std::min(max.x - min.x, max.y - min.y));
+    const float iconSize = std::max(1.0f, side * iconRatio);
+    const ImVec2 iconDim = font->CalcTextSizeA(iconSize, FLT_MAX, 0.0f, ICON_FA_IMAGE);
+    const ImVec2 c((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+    dl->AddText(font, iconSize, ImVec2(c.x - iconDim.x * 0.5f, c.y - iconDim.y * 0.5f),
+                Theme::CardIcon(), ICON_FA_IMAGE);
 }
 
 } // namespace Cubewright::UI

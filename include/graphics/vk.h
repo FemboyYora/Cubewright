@@ -17,6 +17,7 @@
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include "graphics/display_settings.h"
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -83,6 +84,8 @@ TexHandle WhiteTexture();                  // 1x1白色默认纹理
 
 // ----------------纹理数组（路径追踪漫反射贴图数组，RGBA8）----------------
 ArrHandle CreateTextureArrayRGBA(const uint8_t* rgba, int width, int height, uint32_t layers);
+// 创建全白初始内容（无初始像素上传）的纹理数组，供分帧调用UpdateTextureArrayLayers填充各层
+ArrHandle CreateTextureArrayBlank(int width, int height, uint32_t layers);
 // 增量更新纹理数组中的若干层（尺寸需与原数组一致；一次提交完成，避免整张数组重建）
 void UpdateTextureArrayLayers(ArrHandle h, const uint32_t* layers, const uint8_t* const* data,
                               uint32_t count, int width, int height);
@@ -105,8 +108,19 @@ int GetFloatHeight(ImgHandle h);
 // ----------------场景光栅化离屏通道----------------
 void BeginSceneRaster(int width, int height);   // 开始场景通道（清除颜色/深度，设置视口）
 void EndSceneRaster();                          // 结束场景通道并转入可采样布局
-// 在当前通道内记录一次网格绘制（shader提供管线与UBO描述符，纹理为漫反射贴图）
-void RecordModelDraw(Shader* shader, BufHandle vb, BufHandle ib, uint32_t indexCount, TexHandle diffuseTex);
+// 光栅材质贴图集：与modelTexLayout binding 0..6一一对应（缺失项绑定白色/忽略）
+struct ModelTextureSet {
+    TexHandle diffuse = 0;    // binding 0: map_Kd
+    TexHandle specular = 0;   // binding 1: map_Ks
+    TexHandle normal = 0;     // binding 2: map_Bump / normal
+    TexHandle opacity = 0;    // binding 3: map_d
+    TexHandle ambient = 0;    // binding 4: map_Ka
+    TexHandle reflection = 0; // binding 5: map_refl
+    TexHandle roughness = 0;  // binding 6: map_Pr
+    TexHandle emissive = 0;   // binding 7: map_Ke
+};
+// 在当前通道内记录一次网格绘制（shader提供管线与UBO描述符，纹理集为统一材质的多贴图映射）
+void RecordModelDraw(Shader* shader, BufHandle vb, BufHandle ib, uint32_t indexCount, const ModelTextureSet& textures);
 // 当前激活的模型着色器（Shader::Use()设置；预览渲染等场景以它覆盖传入的shader）
 void SetActiveShader(Shader* shader);
 Shader* GetActiveShader();
@@ -117,10 +131,27 @@ void EndPreviewRaster();
 uint64_t PreviewImGuiId();                      // 预览图像对应的ImGui纹理ID
 
 // ----------------呈现选择（在EndFrame中绘制到交换链）----------------
-void PresentRaster();                                                    // 显示场景光栅结果
-void PresentAccumulation(ImgHandle img, float exposure, bool useAccum, int toneMap = 0,
-                         float saturation = 1.0f, float contrast = 1.0f);  // 路径追踪结果（toneMap:0=ACES1=Reinhard2=Linear；saturation/contrast为色调映射后的色彩调校）
-void PresentHybrid(ImgHandle occlusion, float shadowStrength, float aoStrength); // 混合合成
+// 场景深度/运动来源（供景深/运动模糊/体积雾等后处理使用）：
+//   depth=0时，光栅/混合自动使用离屏场景深度；路径追踪需显式传入G-buffer viewZ。
+//   depthMode: 0=NDC深度[0,1]（光栅场景深度）；1=线性viewZ（路径追踪G1，命中为负值，天空为大负值）。
+//   motion=0且cameraMotion=true时光栅/混合用当前/上一帧viewProj与深度做相机重投影；路径追踪传G-buffer运动向量。
+struct PostProcessContext {
+    ImgHandle depth = 0;
+    ImgHandle motion = 0;
+    int depthMode = 0;
+    float nearZ = 0.1f;
+    float farZ = 1000.0f;
+    bool cameraMotion = false;
+    float prevViewProj[16] = {};
+    float invViewProj[16] = {};
+};
+
+// 统一呈现链路：HDR场景 → 景深/运动模糊/体积雾与光束 → Bloom → 镜头效果/曝光/色调映射/调色 → sRGB → 抖动
+void PresentRaster(const DisplaySetup& display, const PostProcessContext& post = PostProcessContext{}); // 光栅化场景（RGBA16F线性HDR）统一后处理呈现
+void PresentAccumulation(ImgHandle img, const DisplaySetup& display, bool useAccum,
+                         const PostProcessContext& post = PostProcessContext{}); // 路径追踪结果（HDR累积或DLSS输出）
+void PresentHybrid(ImgHandle occlusion, float shadowStrength, float aoStrength,
+                   const DisplaySetup& display, const PostProcessContext& post = PostProcessContext{}); // 混合合成到HDR中间目标后走统一后处理
 void PresentDebug(ImgHandle primary, ImgHandle stats, int mode, float depthRange, float heatGain);
 
 // ----------------截图回读----------------

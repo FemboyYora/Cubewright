@@ -30,6 +30,9 @@ void ControlPanel::Render(Camera* camera) {
     // 相机移动速度
     ImGui::SliderFloat(L("panel.move_speed").c_str(), &camera->attribute.movementSpeed, 1.0f, 30.0f);
 
+    // 显示光源：在各光源位置绘制高亮立方体线框，便于观察光源位置
+    ImGui::Checkbox(L("panel.show_lights").c_str(), &DebugPanel::s_ShowLights);
+
     ImGui::End();
 }
 }   // namespace Cubewright::UI

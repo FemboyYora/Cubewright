@@ -5,9 +5,56 @@
 #include "ui/main_menu/menubar.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
+#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/main_menu/panel.h"
+#include "ui/ui_system.h"
+#include "ui/toast.h"
+#include "scenes/scene_importer.h"
+#include "scenes/scene_library.h"
+#include "utils/defines.h"
 #include "utils/font_defines.h"
+#include "utils/string_conv.h"
+
+#ifdef _WIN32
+#include <commdlg.h>
+#endif
 
 namespace Cubewright::UI::MainMenu {
+
+namespace {
+
+// 系统文件选择对话框：选择.cwscene场景交换清单；返回UTF-8路径
+bool PickCwsceneFile(string& outPath) {
+#ifdef _WIN32
+    wchar_t buf[1024] = L"";
+    const std::wstring title = StringConvertor::U8_to_Wstring(L("import_scene.choose_title"));
+    const std::wstring label = StringConvertor::U8_to_Wstring(L("import_scene.filter"));
+    std::wstring filter;
+    filter += label + L" (*.cwscene)";
+    filter.push_back(L'\0');
+    filter += L"*.cwscene";
+    filter.push_back(L'\0');
+    filter += L"*.*";
+    filter.push_back(L'\0');
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(buf));
+    ofn.lpstrTitle = title.c_str();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return false;
+    outPath = StringConvertor::Wstring_to_U8(buf);
+    return !outPath.empty();
+#else
+    (void)outPath;
+    return false;
+#endif
+}
+
+} // namespace
 
 void Menubar::Render() {
 
@@ -22,11 +69,25 @@ void Menubar::Render() {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + US::S(5.0f));
         
         if (ImGui::BeginMenu(L("menu.file").c_str())) {
-            ImGui::MenuItem(L("menu.new_scene").c_str(), nullptr, nullptr, false);
-            ImGui::MenuItem(L("menu.open_scene").c_str(), nullptr, nullptr, false);
-            ImGui::Separator();
-            ImGui::MenuItem(L("menu.new_save").c_str(), nullptr, nullptr, false);
-            ImGui::MenuItem(L("menu.open_save").c_str(), nullptr, nullptr, false);
+            if (ImGui::MenuItem(L("menu.new_scene").c_str())) {
+                NewSceneDialog::Open();
+            }
+            if (ImGui::MenuItem(L("menu.import_scene").c_str())) {
+                string picked;
+                if (PickCwsceneFile(picked)) {
+                    Scenes::SceneImportResult res;
+                    string err;
+                    if (Scenes::ImportScenePackage(picked, SCENE_CONF_PATH, res, err)) {
+                        // 重新扫描场景库（新增场景目录），刷新主菜单列表并选中新场景
+                        Scenes::Library().Load(SCENE_CONF_PATH);
+                        MainMenuPanel::RefreshSceneList(res.sceneId);
+                        UI::Toast::Show(L("import_scene.success"));
+                    } else {
+                        std::cerr << "[SceneImport] 导入场景失败: " << err << std::endl;
+                        UI::Toast::Show(err.empty() ? L("import_scene.failed") : err, true);
+                    }
+                }
+            }
             ImGui::Separator();
             if (ImGui::MenuItem(L("menu.exit").c_str(), "Alt+F4")) {
                 UnsavedDialog::RequestQuit();

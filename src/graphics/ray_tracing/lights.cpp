@@ -2,6 +2,8 @@
 // 光追灯光转换：把场景预制体灯光整理成GPU灯光列表（RTLight），并合成路径追踪的环境辐射（PathTracerEnv）。
 #include "pch.h"
 #include "graphics/ray_tracing/lights.h"
+#include "scenes/scene_library.h"
+#include "scenes/scene_archive.h"
 
 
 namespace Cubewright::RT {
@@ -14,25 +16,17 @@ vec3 NormalizeOr(const vec3& v, const vec3& fallback) {
 
 // 路径追踪的环境辐射需与光栅场景着色器一致：
 // night.slang用0.08缩放光源ambient（原值1.5过强，会把夜晚冲成白天），
-// generic.slang则用原值。从场景models.json首个模型的fragment shader推断，
-// 按resourcePath缓存，避免每帧读磁盘。
+// generic.slang则用原值。从场景存档models[]首个模型的fragment shader判断（按路径缓存）。
 float AmbientScaleForScene(const string& resourcePath) {
     static std::unordered_map<string, float> cache;
     auto it = cache.find(resourcePath);
     if (it != cache.end()) return it->second;
     float scale = 1.0f;
-    try {
-        const fs::path p = fs::path(resourcePath) / "models" / "models.json";
-        if (fs::exists(p)) {
-            std::ifstream in(p);
-            json j;
-            in >> j;
-            if (j.is_array() && !j.empty() && j[0].contains("shaders")) {
-                const string fsh = j[0]["shaders"].value("fragment", string(""));
-                if (fsh.find("night") != string::npos) scale = 0.08f;
-            }
+    if (const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(resourcePath)) {
+        if (!archive->models.empty() && archive->models[0].fragmentShader.find("night") != string::npos) {
+            scale = 0.08f;
         }
-    } catch (...) { /* 读取失败时回退为原值 */ }
+    }
     cache[resourcePath] = scale;
     return scale;
 }

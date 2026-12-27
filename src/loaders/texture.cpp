@@ -65,8 +65,11 @@ void TL::LoadAsync(const string& path, const string& type, TexLoadCallback cb) {
         }
     };
 
-    // 单线程安全模式(-sync)下，模型解析线程若再投递纹理IO任务会“等自己完成任务”而死锁，因此就地解码。多线程模式保持投递，以利用并行解码。GL创建始终由CreateTexAsync投递主线程队列，线程边界不变。
-    if (RL::IsIOThread() && RL::IOThreadCount() <= 1) decode();
+    // 模型解析本身运行在IO线程池中：若再多模型并行加载时把纹理解码任务投回同一个IO队列，
+    // 全部IO线程都在等待各自的贴图批次完成时队列将被占满的模型任务堵住（死锁，直到等待超时）。
+    // 因此IO线程上的纹理解码直接就地执行（不占用额外IO槽位），非IO线程调用仍投递IO队列；
+    // GL创建始终由CreateTexAsync投递主线程队列，线程边界不变。
+    if (RL::IsIOThread()) decode();
     else RL::EnqueueIOJob([decode]() mutable { decode(); });
 }
 
@@ -172,8 +175,12 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
 
         // 尝试查找哈希表中存储的weak_ptr<Texture>,然后试图升级为shared_ptr
         auto tex = it->second.lock();
-        // 失败则退出
-        if (tex == nullptr) return nullptr;
+        // 纹理已无人持有（如主菜单刷新时旧列表被清空）：移除过期缓存项并重新从磁盘加载，
+        // 否则会误返回空指针，导致所有场景卡片退化成占位图
+        if (tex == nullptr) {
+            s_TexturePool.erase(it);
+            break;
+        }
 
         // 如果tex不是nullptr那么将尝试执行复用操作
         {
@@ -238,6 +245,9 @@ TexturePtr TL::LoadSync(const string& path, const string& type) {
 #pragma GCC optimize("O2")
 #endif
 TexturePtr TL::CreateFromData(ImagePtr data, const string& path, const string& type) {
+    // 数据贴图（法线/粗糙度/透明度/环境遮蔽）不是颜色，保留线性字节值
+    const bool linearData = (type == "texture_normal" || type == "texture_roughness" ||
+                             type == "texture_opacity" || type == "texture_ambient");
     // 确保在主线程创建
     if(!TaskQueue::IsMainThread()) throw std::runtime_error("[TEXTURE] Vulkan纹理资源必须在主线程创建!");
     // 参数验证
@@ -257,6 +267,7 @@ try {
     auto tex = TexturePtr(new Texture());
     tex->Path = path;
     tex->Type = type;
+    tex->LinearData = linearData;
 
     // 转换为RGBA8并上传到Vulkan纹理（含完整mip链）
     const int width = data->width;

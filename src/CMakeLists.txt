@@ -14,7 +14,7 @@ if(WIN32)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         WIN32_EXECUTABLE "$<NOT:$<CONFIG:Debug>>"
     )
-    message(STATUS "[Cubewright] Windows 目标：Debug 保留控制台，其余配置隐藏控制台（GUI 子系统）")
+    message(STATUS "[Cubewright] Windows目标：Debug保留控制台，其余配置隐藏控制台（GUI 子系统）")
 endif()
 
 # 判断当前目标架构是否支持x86 AVX2/FMA（ARM等平台跳过）

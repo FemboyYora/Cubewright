@@ -34,8 +34,24 @@ struct PresetParams {
     vec4 baseColor = vec4(1.0f);
     vec3 emission = vec3(0.0f);
     float emissionStrength = 0.0f;
-    float intensity = 10.0f;    // 光源强度（UI范围10~100，内部按/10换算）
+    float intensity = 10.0f;    // 光源强度（内部按/10换算）
     vec2 lightSize = vec2(2.0f); // 面光半宽高
+    // 光源衰减与聚光锥角（保留自定义光源配置；缺省值与旧版预制体行为一致）
+    float lightConstant = 1.0f;
+    float lightLinear = 0.09f;
+    float lightQuadratic = 0.032f;
+    float spotCutOff = 15.0f;
+    float spotOuterCutOff = 25.0f;
+
+    // 几何体材质参数（仅 PresetType::Primitive 使用；与统一 Material 字段一一对应）
+    float metallic = 0.0f;       // 金属度 0..1
+    float roughness = 0.24f;     // 粗糙度 0.04..1（默认≈RoughnessFromShininess(32)）
+    float specular = 0.5f;       // 反射强度/镜面反射倍率 0..1
+    float transmission = 0.0f;   // 透光率（透射权重）0..1
+    float ior = 1.5f;            // 折射率 1.0..2.5
+    float clearcoat = 0.0f;      // 清漆层 0..1
+    float sheen = 0.0f;          // 绒面光泽 0..1
+    float fur = 0.0f;            // 毛绒层 0..1
 };
 
 // 全部预制体（静态表，7项）
@@ -47,7 +63,7 @@ const std::vector<PresetEntry>& AllPresets();
 bool PlacePreset(const PresetEntry& entry, const PresetParams& params, class Camera* camera,
                  ::Cubewright::Model* preloadedModel = nullptr, bool asyncCustomModel = true);
 
-// 场景存档中的自定义模型预制体预加载描述（加载阶段与场景模型并行异步加载）
+// 场景文件（.cwscene的prefabs[]）中的自定义模型预制体预加载描述（加载阶段与场景模型并行异步加载）
 struct CustomPrefabPreload {
     string key;               // 匹配存档条目的键
     string modelPath;         // 模型文件完整路径
@@ -102,14 +118,14 @@ bool TeleportInstanceToCamera(size_t index, Camera* camera);
 // 传送相机到实例位置
 bool TeleportCameraToInstance(size_t index, Camera* camera);
 
-// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到<sceneDir>/editor_state.json
+// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到<sceneDir>/<目录名>.cwscene（models[]/prefabs[]）
 bool SaveSceneState(const string& sceneDir);
-// 载入场景编辑状态（场景基础资源加载后调用）
+// 载入场景编辑状态：恢复场景文件models[]的变换并按prefabs[]重建预制体实例（场景基础资源加载后调用）
 bool LoadSceneState(const string& sceneDir);
 // 场景是否有未保存的改动
 bool IsSceneDirty();
 void MarkSceneDirty(bool dirty = true);
-// 读取场景data/camera.json并重置相机到初始视角
+// 读取场景文件defaults.camera并重置相机到初始视角
 bool ResetCameraForScene(const string& sceneDir, Camera* camera);
 
 } // namespace Cubewright::Prefabs

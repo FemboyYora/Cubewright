@@ -1,5 +1,5 @@
 // include/prefabs/light_loader.h
-// 光源配置加载：把场景prefabs中type=light的JSON配置解析为各类光源对象。
+// 光源配置加载：把场景存档解析器生成的灯光条目JSON解析为各类光源对象。
 #pragma once
 
 namespace Cubewright::Prefabs {
@@ -9,9 +9,10 @@ struct LightLoadResult {
     std::vector<PL*> pointLights;
     std::vector<SL*> spotLights;
     std::vector<SkL*> skyLights;
+    std::vector<AL*> areaLights;
 };
 
-// 从JSON数组配置加载全部光源；未知类型会打印警告并忽略
-LightLoadResult LoadLightsFromConfig(const string& configPath);
+// 解析JSON数组形式的灯光条目（SceneArchive已转换为运行时可读的扁平条目）；未知类型打印警告并忽略
+LightLoadResult LoadLightsFromJson(const json& config);
 
 } // namespace Cubewright::Prefabs

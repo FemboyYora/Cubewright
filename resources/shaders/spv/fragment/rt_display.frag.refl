@@ -1,9 +1,23 @@
-@size 32
+@size 88
 uExposure 0 1406
 uUseAccum 4 1404
 uToneMap 8 1404
 uSaturation 12 1406
 uContrast 16 1406
-uPad0 20 1406
-uPad1 24 1406
-uPad2 28 1406
+uBloomIntensity 20 1406
+uBloomEnabled 24 1404
+uLensEnabled 28 1404
+uVignette 32 1406
+uChromaticAberration 36 1406
+uFilmGrain 40 1406
+uFlareIntensity 44 1406
+uTime 48 1406
+uAspect 52 1406
+uSunX 56 1406
+uSunY 60 1406
+uSunVisibility 64 1406
+uShaftIntensity 68 1406
+uShaftDecay 72 1406
+uPad0 76 1406
+uPad1 80 1406
+uPad2 84 1406

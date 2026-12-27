@@ -13,6 +13,10 @@ extern unsigned int DEBUG_INFO_LV;
 namespace Cubewright::RT {
 
 namespace {
+// 全局单调的代际号：每个TLASBuffer实例（场景）共享同一计数器，
+// 避免切换场景后新场景从1开始与旧场景代际碰撞（硬件光追加速结构/快照切换检测都依赖它唯一）。
+std::atomic<uint64_t> s_nextTlasGeneration{0};
+
 // 求模型矩阵的逆并检查有限性；奇异/退化矩阵返回false（该快照退回全屏历史重置，避免错误运动向量）
 bool SafeInverse(const mat4& m, mat4& out) {
     const float det = glm::determinant(m);
@@ -50,6 +54,7 @@ void TLASBuffer::Release() {
     del(m_triangleSSBO);
     del(m_uvSSBO);
     del(m_normalSSBO);
+    del(m_tangentSSBO);
     m_tlasNodeCount = 0;
     m_instanceCount = 0;
     m_blasNodeCount = 0;
@@ -92,7 +97,8 @@ void TLASBuffer::Upload(const SceneTLAS& tlas) {
     }
 
     Release();
-    ++m_generation;
+    // 即使本次为空也取新代际，确保任何上传事件都能被观察者识别为新的快照
+    m_generation = s_nextTlasGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     if (tlas.IsEmpty()) return;
     if (!VK::IsReady()) return;
 
@@ -131,6 +137,14 @@ void TLASBuffer::Upload(const SceneTLAS& tlas) {
     } else {
         const RTVec4 zero[3] = {};
         upload(m_normalSSBO, zero, sizeof(zero));
+    }
+    // 路径追踪binding28:BLAS角点切线（法线贴图TBN）
+    const std::vector<RTVec4>& tangents = tlas.GetTriangleTangents();
+    if (!tangents.empty()) {
+        upload(m_tangentSSBO, tangents.data(), tangents.size() * sizeof(RTVec4));
+    } else {
+        const RTVec4 zero[3] = {};
+        upload(m_tangentSSBO, zero, sizeof(zero));
     }
 
     m_tlasNodeCount = tlasNodes.size();

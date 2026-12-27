@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "graphics/ray_tracing/geometry_snapshot.h"
 #include "graphics/ray_tracing/lights.h"
+#include "graphics/display_settings.h"
 
 namespace Cubewright {
 class Camera;
@@ -27,6 +28,31 @@ struct PathTracerSettings {
     float specularScale = 0.10f;
     float saturation = 1.15f;    // 呈现饱和度（色调映射后，围绕亮度缩放色度；1=原始，>1更浓）
     float contrast = 1.05f;      // 呈现对比度（sRGB域围绕中灰0.5做S形拉伸；1=原始）
+    // 统一后处理Bloom（光栅/混合/路径追踪共用；阈值与半径在曝光空间定义）
+    bool bloomEnabled = true;
+    float bloomIntensity = 0.35f; // Bloom叠加强度
+    float bloomThreshold = 0.80f; // Bloom阈值（曝光后亮度）
+    float bloomRadius = 0.5f;     // Bloom半径0..1
+    // 后处理栈：景深/运动模糊/体积雾与光束/镜头效果（光栅/混合/路径追踪共用）
+    bool dofEnabled = true;
+    bool dofAutoFocus = true;
+    float dofFocusDistance = 6.0f;
+    float dofAperture = 0.30f;
+    float dofMaxRadiusPx = 12.0f;
+    bool motionBlurEnabled = true;
+    float motionBlurStrength = 0.5f;
+    bool fogEnabled = true;
+    float fogDensity = 0.004f;
+    float fogMaxOpacity = 0.25f;
+    float fogColor[3] = {0.55f, 0.65f, 0.82f};
+    float lightShaftIntensity = 0.25f;
+    float lightShaftDecay = 0.92f;
+    float lightShaftThreshold = 0.80f;
+    bool lensEffectsEnabled = true;
+    float vignette = 0.22f;
+    float chromaticAberration = 0.08f;
+    float filmGrain = 0.015f;
+    float lensFlareIntensity = 0.08f;
     bool autoExposure = false;   // 自动曝光：按场景对数平均亮度适应（时间常数约0.35s）
     float exposureTarget = 0.18f; // 自动曝光目标中灰（线性亮度）
     float exposureCompensation = 0.0f; // 自动曝光补偿（EV，曝光乘以2^EV）
@@ -76,13 +102,22 @@ public:
     // 主线程调用：记录一帧路径追踪（Vulkan计算管线+NRD/À-Trous降噪+呈现提交）。
     static void Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                        const Camera* camera, const PathTracerEnv& env,
-                       const std::vector<RTLight>& lights);
+                       const std::vector<RTLight>& lights,
+                       const std::vector<RTVolume>& volumes);
 
     // 下一帧清空累积并从头开始采样（切换场景/重置按钮/动态场景几何更新使用）
     static void RequestReset();
 
+    // 纹理数组是否仍在分帧更新（大模型导入/卸载期间）；进度0..1
+    static bool IsTextureUpdatePending();
+    static float GetTextureUpdateProgress();
+    // 路径追踪是否已用指定代际的TLAS完成一帧（纹理数组/材质已与当前场景同步）；模型操作进度界面使用
+    static bool IsSyncedWithTlas(uint64_t tlasGeneration);
+
     static PathTracerSettings& Settings();
     static const PathTracerStats& Stats();
+    // 统一呈现参数（曝光/色调映射/色彩调校/Bloom）：供光栅、混合、路径追踪共享
+    static VK::DisplaySetup MakeDisplaySetup();
 
     static bool IsReady();
     // AI降噪（DLSS RR / FSR RR）是否可用：需设备具备AI硬件加速且工程集成对应厂商运行库。

@@ -9,6 +9,8 @@ public:
     static void SelectInstance(size_t index);
     // 清空预制体详情选中状态（实例列表被外部修改后调用）
     static void ResetSelection();
+    // 当前选中的预制体实例下标（-1表示未选中；三维视口高亮线框用）
+    static int SelectedIndex();
 };
 } // namespace Cubewright::UI
 

@@ -7,7 +7,12 @@
 #include "ui/widgets.h"
 #include "utils/font_defines.h"
 #include "prefabs/preset_registry.h"
+#include "ui/prefab_material_ui.h"
+#include "ui/prefab_previews.h"
 #include "utils/graphic_drawing.inl"
+#include "utils/paths.h"
+#include "utils/defines.h"
+#include "resources/model.h"
 
 namespace Cubewright {
     extern bool RT_INTERACTIVE_EDIT; // 拖动几何预制体变换时通知路径追踪跳过BVH重建防抖
@@ -55,7 +60,10 @@ static void PresetInstanceCard(const Prefabs::PlacedInstance& inst, int index, f
     p = ImGui::GetCursorScreenPos();
 
     // 不可见按钮（覆盖整个卡片区域）
-    if (ImGui::InvisibleButton("##card", card_size)) s_SelectedIndex = index;
+    if (ImGui::InvisibleButton("##card", card_size)) {
+        s_SelectedIndex = index;
+        CMTP::ClearSelection(); // 同一时刻只高亮一个选中对象
+    }
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float rounding = US::S(12.0f);
@@ -77,15 +85,22 @@ static void PresetInstanceCard(const Prefabs::PlacedInstance& inst, int index, f
         ImVec2(imageX - imgPad, imageY - imgPad),
         ImVec2(imageX + imageSize + imgPad, imageY + imageSize + imgPad),
         Theme::PreviewBg(), US::S(6.0f));
-    // 预览图标：几何体/自定义模型画方块，光源画圆点
-    const bool isLight = inst.handle.type != Prefabs::PresetType::Primitive &&
-                         inst.handle.type != Prefabs::PresetType::CustomModel;
+    // 预览图：优先使用几何体/光源的绘制预览图，自定义模型回退到旧版方块图标
+    const unsigned long long previewId = PrefabPreviews::ImGuiTextureIdForInstance(inst);
     const ImVec2 center(imageX + imageSize * 0.5f, imageY + imageSize * 0.5f);
-    const float ic = imageSize * 0.24f;
-    if (isLight) dl->AddCircleFilled(center, ic, ImColor(Theme::TextGold()));
-    else Utils::AddRectFilledRounded(dl,
-             ImVec2(center.x - ic, center.y - ic), ImVec2(center.x + ic, center.y + ic),
-             Theme::CardIcon(), US::S(4.0f));
+    if (previewId != 0) {
+        dl->AddImageRounded((ImTextureID)(intptr_t)previewId,
+            ImVec2(imageX, imageY), ImVec2(imageX + imageSize, imageY + imageSize),
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(6.0f));
+    } else {
+        const bool isLight = inst.handle.type != Prefabs::PresetType::Primitive &&
+                             inst.handle.type != Prefabs::PresetType::CustomModel;
+        const float ic = imageSize * 0.24f;
+        if (isLight) dl->AddCircleFilled(center, ic, ImColor(Theme::TextGold()));
+        else Utils::AddRectFilledRounded(dl,
+                 ImVec2(center.x - ic, center.y - ic), ImVec2(center.x + ic, center.y + ic),
+                 Theme::CardIcon(), US::S(4.0f));
+    }
 
     // 名字处理：与ModelCard相同的截断逻辑，确保不超出卡片
     std::string displayName = inst.name;
@@ -195,9 +210,21 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     if (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel) {
         CMTP::RenderPreviewFor(static_cast<Model*>(inst.handle.object));
     } else {
-        ImGui::SetCursorPosY((previewHeight - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).y) * 0.5f);
-        ImGui::SetCursorPosX((containerSize.x - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).x) * 0.5f);
-        ImGui::TextColored(Theme::TextMuted(), L("edit.light_no_preview").c_str());
+        // 光源：绘制对应类型的预览图（无模型实时预览）
+        const unsigned long long previewId = PrefabPreviews::ImGuiTextureIdForInstance(inst);
+        if (previewId != 0) {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float side = std::max(1.0f, std::min(avail.x, avail.y) * 0.86f);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const ImVec2 imgMin(p.x + (avail.x - side) * 0.5f, p.y + (avail.y - side) * 0.5f);
+            ImGui::GetWindowDrawList()->AddImageRounded((ImTextureID)(intptr_t)previewId,
+                imgMin, ImVec2(imgMin.x + side, imgMin.y + side),
+                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(8.0f));
+        } else {
+            ImGui::SetCursorPosY((previewHeight - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).y) * 0.5f);
+            ImGui::SetCursorPosX((containerSize.x - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).x) * 0.5f);
+            ImGui::TextColored(Theme::TextMuted(), L("edit.light_no_preview").c_str());
+        }
     }
     ImGui::EndChild();
     ImGui::Spacing();
@@ -209,6 +236,55 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     ImGui::TextDisabled(L("edit.id").c_str(), inst.id.c_str());
     ImGui::TextDisabled(L("edit.type_label").c_str(), inst.typeName.c_str());
     ImGui::TextDisabled(L("edit.name_label").c_str(), inst.name.c_str());
+
+    // 描述 + 打开文件夹：自定义模型指向模型所在目录，内置几何体/光源指向预设资源目录
+    const auto& presets = Prefabs::AllPresets();
+    const Prefabs::PresetEntry* presetEntry =
+        (inst.presetIndex >= 0 && inst.presetIndex < static_cast<int>(presets.size()))
+            ? &presets[inst.presetIndex] : nullptr;
+    string prefabDesc;
+    fs::path prefabFolder;
+    if (inst.type == Prefabs::PresetType::CustomModel) {
+        if (presetEntry) {
+            prefabDesc = presetEntry->description;
+            if (!presetEntry->modelPath.empty()) prefabFolder = fs::path(presetEntry->modelPath).parent_path();
+        }
+        if (prefabFolder.empty() && inst.handle.object) {
+            if (auto* model = static_cast<Model*>(inst.handle.object)) {
+                if (!model->GetPath().empty()) prefabFolder = fs::path(model->GetPath()).parent_path();
+                if (prefabDesc.empty()) prefabDesc = model->GetDescription();
+            }
+        }
+    } else if (inst.type == Prefabs::PresetType::Primitive) {
+        prefabDesc = L("edit.prefab_desc_primitive");
+        prefabFolder = fs::path(PREFAB_PATH);
+    } else {
+        prefabDesc = L("edit.prefab_desc_light");
+        prefabFolder = fs::path(PREFAB_PATH);
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", L("edit.description_label").c_str());
+    ImGui::TextWrapped("%s", prefabDesc.empty() ? L("menu.no_description").c_str() : prefabDesc.c_str());
+    ImGui::PopTextWrapPos();
+    {
+        std::error_code folderEc;
+        if (!prefabFolder.empty() && fs::is_directory(prefabFolder, folderEc) && !folderEc) {
+            const string openLabel = string(ICON_FA_FOLDER_OPEN " ") + L("edit.open_folder");
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, US::S(8.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
+            if (WrappedButton(openLabel.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, US::S(44.0f)))) {
+                if (!Paths::OpenDirectory(prefabFolder.generic_string())) {
+                    std::cerr << "[PresetTable] 无法打开模型文件夹: " << prefabFolder.generic_string() << std::endl;
+                }
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", prefabFolder.generic_string().c_str());
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar();
+        }
+    }
+    ImGui::Spacing();
 
     const float columnWidth = ImGui::GetContentRegionAvail().x * 0.7f;
     const auto undoSize = US::S(120.0f, 50.0f);
@@ -289,13 +365,22 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     if (ImGui::IsItemEdited()) changed = true;
     ImGui::SliderFloat(L("edit.emission_strength").c_str(), &p.emissionStrength, 0.0f, 5.0f, "%.1f");
     if (ImGui::IsItemEdited()) changed = true;
+    if (inst.type == Prefabs::PresetType::Primitive) {
+        // 几何体材质：快速预设（金属/玻璃/毛绒/清漆/镜面/哑光）+ 反射/折射/透光等细节滑条
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::CollapsingHeader(L("preset.material_title").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (PrefabUI::DrawPrimitiveMaterialControls(p)) changed = true;
+        }
+    }
     if (inst.type != Prefabs::PresetType::Primitive && inst.type != Prefabs::PresetType::CustomModel) {
-        ImGui::SliderFloat(L("edit.light_intensity").c_str(), &p.intensity, 10.0f, 100.0f, "%.1f");
+        ImGui::SliderFloat(L("edit.light_intensity").c_str(), &p.intensity, 10.0f, 500.0f, "%.1f");
         if (ImGui::IsItemEdited()) changed = true;
         if (inst.type == Prefabs::PresetType::AreaLight) {
             ImGui::DragFloat2("面光半宽/半高", &p.lightSize.x, 0.1f, 0.1f, 10.0f, "%.1f");
             if (ImGui::IsItemEdited()) changed = true;
         }
+        if (PrefabUI::DrawLightExtraControls(p, inst.type)) changed = true;
     }
     if (changed) Prefabs::UpdateInstance(index, p); // 参数改动实时生效（拖动时每帧应用）
 
@@ -321,11 +406,18 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
 }
 
 void PresetTable::SelectInstance(size_t index) {
-    if (index < Prefabs::GetInstances().size()) s_SelectedIndex = (int)index;
+    if (index < Prefabs::GetInstances().size()) {
+        s_SelectedIndex = (int)index;
+        CMTP::ClearSelection(); // 同一时刻只高亮一个选中对象
+    }
 }
 
 void PresetTable::ResetSelection() {
     s_SelectedIndex = -1;
+}
+
+int PresetTable::SelectedIndex() {
+    return s_SelectedIndex;
 }
 
 void PresetTable::Render(Camera* camera) {

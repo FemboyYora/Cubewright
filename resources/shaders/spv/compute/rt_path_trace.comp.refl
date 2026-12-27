@@ -1,4 +1,4 @@
-@size 404
+@size 408
 uCamPos 0 8b51
 uCamRight 12 8b51
 uCamUp 24 8b51
@@ -12,16 +12,17 @@ uSamplesPerFrame 72 1404
 uMaxDepth 76 1404
 uMaterialCount 80 1404
 uLightCount 84 1404
-uEnableDirectLighting 88 1404
-uEnableRR 92 1404
-uRRStartDepth 96 1404
-uEnvSky 100 8b51
-uEnvGround 112 8b51
-uJitter 124 8b50
-uJitterPrev 132 8b50
-uDenoisingRange 140 1406
-uWorldToView 144 8b5c
-uWorldToViewPrev 208 8b5c
-uWorldToClip 272 8b5c
-uWorldToClipPrev 336 8b5c
-uFrameIndex 400 1405
+uVolumeCount 88 1404
+uEnableDirectLighting 92 1404
+uEnableRR 96 1404
+uRRStartDepth 100 1404
+uEnvSky 104 8b51
+uEnvGround 116 8b51
+uJitter 128 8b50
+uJitterPrev 136 8b50
+uDenoisingRange 144 1406
+uWorldToView 148 8b5c
+uWorldToViewPrev 212 8b5c
+uWorldToClip 276 8b5c
+uWorldToClipPrev 340 8b5c
+uFrameIndex 404 1405

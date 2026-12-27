@@ -15,6 +15,10 @@ protected:
     inline static std::vector<SceneItem> m_sceneList = {};
     inline static int m_selectedScene = -1;
     inline static string m_greeting = "";
+
+    // 主菜单显示文本：名称/作者为空白时显示“未知”，描述为空白时显示“暂无描述”（文案来自语言文件）
+    static string DisplayText(const string& value);
+    static string DisplayDescription(const string& value);
     
     // 调整卡片尺寸和间距
     static constexpr float CARD_WIDTH = 200.0f;

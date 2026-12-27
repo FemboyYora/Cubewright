@@ -37,13 +37,5 @@ public:
     // 字体配置加载
     static FontConfig LoadFontConfig(const string& config_path);
 
-    // 模型配置加载
-    static std::vector<ModelConfig> LoadModelConfig(const string& config_path);
-
-    // 解析模型配置中，属性列表中的数据
-    static void AnalyzeModelAttri(
-        const auto& model,
-        std::vector<ModelConfig>& model_config_array
-    );
 };
 }   // namespace Cubewright::Utils

@@ -47,6 +47,7 @@ inline ImVec4 ButtonPrimaryActive()  { return ImVec4(0.10f, 0.28f, 0.65f, 1.00f)
 inline ImVec4 ButtonDanger()        { return Light() ? ImVec4(0.78f, 0.22f, 0.22f, 0.92f) : ImVec4(0.45f, 0.05f, 0.05f, 0.90f); }
 inline ImVec4 ButtonDangerHovered() { return Light() ? ImVec4(0.86f, 0.30f, 0.30f, 0.95f) : ImVec4(0.55f, 0.10f, 0.10f, 0.90f); }
 inline ImVec4 ButtonDangerActive()  { return Light() ? ImVec4(0.68f, 0.16f, 0.16f, 1.00f) : ImVec4(0.35f, 0.03f, 0.03f, 1.00f); }
+inline ImVec4 ButtonDisabled()      { return Light() ? ImVec4(0.80f, 0.82f, 0.86f, 1.00f) : ImVec4(0.24f, 0.24f, 0.26f, 1.00f); }
 
 // --------卡片--------
 inline ImU32 CardBg()        { return Light() ? ImColor(0.80f, 0.83f, 0.89f, 1.0f) : ImColor(0.176f, 0.176f, 0.176f, 1.0f); }
@@ -65,6 +66,11 @@ inline ImU32 PreviewFrame()  { return Light() ? ImColor(0.72f, 0.75f, 0.80f, 1.0
 
 // --------分隔线/边框--------
 inline ImVec4 Separator()    { return Light() ? ImVec4(0.55f, 0.58f, 0.65f, 0.55f) : ImVec4(0.43f, 0.43f, 0.50f, 0.50f); }
+
+// --------弹窗/表单--------
+inline ImVec4 ModalDimBg()   { return ImVec4(0.0f, 0.0f, 0.0f, 0.72f); }
+inline ImU32 DialogBg()      { return Light() ? ImColor(0.94f, 0.95f, 0.97f, 1.0f) : ImColor(0.125f, 0.125f, 0.145f, 1.0f); }
+inline ImVec4 ErrorText()    { return Light() ? ImVec4(0.78f, 0.18f, 0.18f, 1.00f) : ImVec4(1.00f, 0.48f, 0.45f, 1.00f); }
 
 } // namespace Theme
 } // namespace Cubewright::UI

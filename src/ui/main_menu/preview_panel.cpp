@@ -12,6 +12,9 @@
 #include "loaders/texture.h"
 #include "scenes/scene_library.h"
 #include "ui/panels/unsaved_dialog.h"
+#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/scene_delete_dialog.h"
+#include "utils/paths.h"
 
 using MainMenuPanel = Cubewright::UI::MainMenuPanel;
 
@@ -97,7 +100,7 @@ void PreviewPanel::Render() {
             } else if (loadingSelected) {
                 ImGui::SetTooltip("%s", L("menu.loading_tip").c_str());
             } else {
-                ImGui::SetTooltip(L("menu.load_scene_tip").c_str(), selected->name.c_str());
+                ImGui::SetTooltip(L("menu.load_scene_tip").c_str(), DisplayText(selected->name).c_str());
             }
         }
 
@@ -123,9 +126,6 @@ void PreviewPanel::Render() {
         ImGui::BeginChild("PreviewImageCol", ImVec2(imageColW, contentH), false,
             ImGuiWindowFlags_NoScrollbar);
         {
-            const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
-            ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
-
             // 预览图尺寸：受本栏宽高双重约束，居中显示
             float availW = ImGui::GetContentRegionAvail().x;
             float availH = ImGui::GetContentRegionAvail().y;
@@ -133,16 +133,25 @@ void PreviewPanel::Render() {
             ImGui::SetCursorPosX((availW - previewSize) * 0.5f);
             ImGui::SetCursorPosY((availH - previewSize) * 0.5f);
 
-            // 预览图边框
             ImVec2 p = ImGui::GetCursorScreenPos();
             const float pBorder = US::S(5.0f);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
-            draw_list->AddRectFilled(
-                ImVec2(p.x - pBorder, p.y - pBorder),
-                ImVec2(p.x + previewSize + pBorder, p.y + previewSize + pBorder),
-                Theme::PreviewFrame()
-            );
-            ImGui::Image(imguiTexID, ImVec2(previewSize, previewSize));
+            const bool hasPreview = scene.preview && scene.preview->State.load() == Texture::LoadState::Ready;
+            if (hasPreview) {
+                const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
+                ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
+                // 预览图边框
+                draw_list->AddRectFilled(
+                    ImVec2(p.x - pBorder, p.y - pBorder),
+                    ImVec2(p.x + previewSize + pBorder, p.y + previewSize + pBorder),
+                    Theme::PreviewFrame()
+                );
+                ImGui::Image(imguiTexID, ImVec2(previewSize, previewSize));
+            } else {
+                // 无预览图：纯色背景+居中的图片占位图标；提交同尺寸Dummy占位，避免SetCursorPos超出子窗口边界触发ImGui断言
+                UI::DrawImagePlaceholder(draw_list, p, ImVec2(p.x + previewSize, p.y + previewSize), 0.0f, 0.34f);
+                ImGui::Dummy(ImVec2(previewSize, previewSize));
+            }
         }
         ImGui::EndChild();
 
@@ -150,33 +159,83 @@ void PreviewPanel::Render() {
 
         // ----------右栏：文字信息----------
         ImGui::BeginChild("PreviewInfoCol", ImVec2(infoColW, contentH), false,
-            ImGuiWindowFlags_NoScrollbar);
+            ImGuiWindowFlags_None);
         {
             // 信息行之间稍微收紧，给标题行里的按钮留出足够的空间
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, US::S(15.0f, 8.0f));
 
-            // 场景名称
+            // 场景名称（空白时显示“未知”）
             ImGui::TextColored(Theme::Text(), L("menu.scene_name").c_str());
             ImGui::SameLine();
-            ImGui::Text("%s", scene.name.c_str());
+            ImGui::TextWrapped("%s", DisplayText(scene.name).c_str());
 
-            // 作者
+            // 作者（空白时显示“未知”）
             ImGui::TextColored(Theme::Text(), L("menu.author").c_str());
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", scene.author.c_str());
+            ImGui::TextWrapped("%s", DisplayText(scene.author).c_str());
 
-            // 描述
+            // 描述（空白时显示“暂无描述”）
             ImGui::TextColored(Theme::Text(), L("menu.description").c_str());
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", scene.description.c_str());
+            ImGui::TextWrapped("%s", DisplayDescription(scene.description).c_str());
 
-            // 文件路径（次要信息，颜色稍微弱化）
-            ImGui::TextColored(Theme::Text(), L("menu.file_path").c_str());
-            ImGui::PushFont(FL::GetDefaultFont(), 22.0f);
-            ImGui::PushStyleColor(ImGuiCol_Text, Theme::TextMuted());
-            ImGui::TextWrapped("%s", scene.path.c_str());
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
+            // 留白分隔：用一行空白将上方文字信息与下方操作按钮拉开距离
+            ImGui::Dummy(US::S(0.0f, ImGui::GetTextLineHeight() + US::S(4.0f)));
+            {
+                const string openLabel = string(ICON_FA_FOLDER_OPEN " ") + L("menu.open_folder_btn");
+                // 按钮宽度按文字实际宽度自适应，避免英文 “Open Folder” 换行后被按钮高度裁切；上限为可用列宽
+                const float availW = std::max(US::S(96.0f), ImGui::GetContentRegionAvail().x);
+                const float textW = ImGui::CalcTextSize(openLabel.c_str()).x;
+                const float btnW = std::min(std::max(US::S(200.0f), textW + US::S(40.0f)), availW);
+                const ImVec2 openBtnSize(btnW, US::S(44.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, US::S(8.0f));
+                ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
+                if (UI::WrappedButton(openLabel.c_str(), openBtnSize)) {
+                    if (!Paths::OpenDirectory(scene.path)) {
+                        std::cerr << "无法打开场景文件夹: " << scene.path << std::endl;
+                    }
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", scene.path.c_str());
+                }
+                ImGui::PopStyleColor(3);
+                ImGui::PopStyleVar();
+            }
+
+            // 编辑场景信息 / 移至回收站
+            ImGui::Dummy(US::S(0.0f, 4.0f));
+            {
+                const float rowW = ImGui::GetContentRegionAvail().x;
+                const float btnGap = US::S(10.0f);
+                const float editW = std::max(US::S(96.0f), rowW * 0.38f);
+                const float trashW = std::max(US::S(120.0f), rowW - btnGap - editW);
+                const float btnH = US::S(44.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, US::S(8.0f));
+
+                ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
+                const string editLabel = string(ICON_FA_EDIT " ") + L("menu.edit_scene");
+                if (UI::WrappedButton(editLabel.c_str(), ImVec2(editW, btnH))) {
+                    NewSceneDialog::OpenEdit(scene.path);
+                }
+                ImGui::PopStyleColor(3);
+
+                ImGui::SameLine(0, btnGap);
+
+                ImGui::PushStyleColor(ImGuiCol_Button, Theme::ButtonDanger());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonDangerHovered());
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonDangerActive());
+                const string trashLabel = string(ICON_FA_TRASH " ") + L("menu.move_to_trash");
+                if (UI::WrappedButton(trashLabel.c_str(), ImVec2(trashW, btnH))) {
+                    SceneDeleteDialog::Open(scene.path, DisplayText(scene.name));
+                }
+                ImGui::PopStyleColor(3);
+
+                ImGui::PopStyleVar();
+            }
 
             ImGui::PopStyleVar();
         }

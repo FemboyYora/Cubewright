@@ -8,6 +8,9 @@
 namespace Cubewright {
 class Camera;
 }
+namespace Cubewright::VK {
+struct PostProcessContext;
+}
 
 namespace Cubewright::RT {
 
@@ -22,7 +25,8 @@ public:
     // 每帧结束：结束光栅通道→遮蔽计算→提交帧末混合呈现
     static void Composite(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                           const Camera* camera, const PathTracerEnv& env,
-                          const std::vector<RTLight>& lights, int width, int height);
+                          const std::vector<RTLight>& lights, int width, int height,
+                          const VK::PostProcessContext& post);
 
     static bool IsReady();
     static void Release();

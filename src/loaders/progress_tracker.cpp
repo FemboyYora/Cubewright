@@ -96,6 +96,15 @@ void Tracker::FinishResource(ResourceType type, const string& path) {
     resIt->second.completed = true;
 }
 
+float Tracker::GetResourceProgress(ResourceType type, const string& path) const {
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    auto typeIt = m_Resources.find(type);
+    if (typeIt == m_Resources.end()) return -1.0f;
+    auto resIt = typeIt->second.find(path);
+    if (resIt == typeIt->second.end()) return -1.0f;
+    return resIt->second.progress;
+}
+
 float Tracker::GetOverallProgress() const {
     size_t completed = m_CompletedWeight.load(std::memory_order_relaxed);
     size_t total = m_TotalWeight.load(std::memory_order_relaxed);

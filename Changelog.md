@@ -1,4 +1,18 @@
-## Changelog(简体中文)
+## Changelog (简体中文)
+
+* **1.3.0 (2026.12.28)**
+    - 编辑面板模型列表新增模型导入与卸载/重新加载。
+    - 实装了主菜单-菜单栏-文件中的打开场景与导入场景功能（用`.cwscene`场景交换清单导入场景）。
+    - 重构了场景文件格式。
+    - 为预制体和光源添加了预览图。
+    - 鼠标选取模型会显示高亮线框；调试面板新增“显示光源”选项，勾选后也会让光源显示高亮线框。
+    - 支持视差纹理：统一材质挂载`map_Kd/map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr/map_Ke`并共享到光栅/混合/路径追踪。
+    - 扩展高级PBR材质：统一透射/折射率、清漆、绒面、各向异性与毛绒参数；模型加载器新增`Tf/Ni`及`CW_*`扩展键解析；共享PBR参数，补全Assimp金属度/粗糙度加载，统一sRGB解码、透明度与金属度高光语义。
+    - 完善路径追踪BSDF：支持电介质反射/折射、清漆、各向异性、绒面/毛绒；统一lobe采样与NEE近似，兼容NRD/DLSS RR；光栅/混合端提供近似。
+    - 新增参与介质体积散射：支持AABB体积雾，路径追踪积分透射并执行散射NEE。
+    - 新增加权NEE灯光选择：按亮度加权采样，降低混合光源场景方差。
+    - 统一色调链与Bloom：三渲染器输出RGBA16F HDR，共用Bloom→曝光→色调映射→sRGB→饱和度/对比度→抖动；新增1/4分辨率Bloom计算着色器与统一后处理设置区。
+    - 新增完整后处理栈：景深、运动模糊、体积雾/屏幕空间体积光束、色散/眩光/暗角/胶片颗粒；新增`rt_postfx`计算着色器与64字节显示参数。
 
 * **1.2.0 (2026.12.21)**
     - 渲染器迁移至**Vulkan 1.3**（compute+dynamic rendering），移除OpenGL/OptiX/CUDA后端及依赖。
@@ -28,7 +42,21 @@
 
 
 -------------------------------------------------------------------------------------
-## Changelog(English)
+## Changelog (English)
+
+* **1.3.0 (2026.12.28)**
+    - Editor panel model list: added model import and unload/reload.
+    - Implemented Open Scene and Import Scene under Main Menu > Menu Bar > File (importing scenes using the `.cwscene` scene interchange manifest).
+    - Refactored the scene file format.
+    - Added preview thumbnails for prefabs and light sources.
+    - Mouse selection of a model now displays a highlighted wireframe; added a “Show Lights” option in the debug panel, which also displays light sources with highlighted wireframes when enabled.
+    - Added parallax texture support: unified materials bind `map_Kd/map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr/map_Ke` and share them across raster/blend/path tracing.
+    - Extended advanced PBR materials: unified transmission/IOR, clearcoat, sheen, anisotropy, and fuzz parameters; the model loader now parses `Tf/Ni` and `CW_*` extension keys; shared PBR parameters; completed Assimp metallic/roughness loading; unified sRGB decoding, transparency, and metallic specular semantics.
+    - Improved path-tracing BSDF: supports dielectric reflection/refraction, clearcoat, anisotropy, and sheen/fuzz; unified lobe sampling and NEE approximation; compatible with NRD/DLSS RR; approximations provided on the raster/blend side.
+    - Added participating-media volumetric scattering: supports AABB volumetric fog; path tracing integrates transmittance and performs scattering NEE.
+    - Added weighted NEE light selection: luminance-weighted sampling reduces variance in scenes with mixed light sources.
+    - Unified tone chain and Bloom: all three renderers output RGBA16F HDR and share Bloom → exposure → tone mapping → sRGB → saturation/contrast → dithering; added a 1/4-resolution Bloom compute shader and a unified post-processing settings section.
+    - Added a complete post-processing stack: depth of field, motion blur, volumetric fog/screen-space volumetric light shafts, chromatic aberration/glare/vignette/film grain; added the `rt_postfx` compute shader and 64-byte display parameters.
 
 * **1.2.0 (2026.12.21)**
     - Migrated renderer to **Vulkan 1.3** (compute + dynamic rendering); removed OpenGL / OptiX / CUDA backends and dependencies.

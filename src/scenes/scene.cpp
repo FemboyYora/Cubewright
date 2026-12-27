@@ -2,6 +2,7 @@
 // 运行时场景实现：场景初始化/清理、光源与模型增删，以及光栅/混合/路径追踪渲染模式的分派。
 #include "pch.h"
 #include "scenes/scene.h"
+#include "scenes/scene_archive.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "loaders/model_initer.h"
@@ -20,7 +21,35 @@ extern bool RT_HYBRID;
 
 namespace Cubewright::Scenes {
 
-Scene::Scene(const SceneInfo& info) : m_info(info) {}
+namespace {
+// 光栅/混合相机运动模糊的上一帧viewProj缓存（每场景切换时重置，避免切场景首帧拉丝）
+mat4 s_prevViewProj{1.0f};
+bool s_hasPrevViewProj = false;
+
+// 体积光束的高处光源屏幕位置：稳定的顶置近似，避免相机转动时投影位置跳变
+void FillSunScreenUV(VK::DisplaySetup& display) {
+    display.sunScreenX = 0.5f;
+    display.sunScreenY = 0.16f;
+    display.sunVisibility = 1.0f;
+}
+} // namespace
+
+Scene::Scene(const SceneInfo& info) : m_info(info) {
+    // 参与介质体积来自场景文件（.cwscene）的volumes[]
+    if (info.archive) {
+        m_volumes.reserve(info.archive->volumes.size());
+        for (const auto& v : info.archive->volumes) {
+            if (v.density <= 1e-6f) continue;
+            RT::RTVolume gpu;
+            gpu.boundsMin = vec4(v.boundsMin.x, v.boundsMin.y, v.boundsMin.z, v.density);
+            gpu.boundsMax = vec4(std::max(v.boundsMin.x, v.boundsMax.x),
+                                 std::max(v.boundsMin.y, v.boundsMax.y),
+                                 std::max(v.boundsMin.z, v.boundsMax.z), 0.0f);
+            gpu.albedo = vec4(glm::clamp(v.albedo, vec3(0.0f), vec3(1.0f)), v.anisotropy);
+            m_volumes.push_back(gpu);
+        }
+    }
+}
 Scene::~Scene() = default;
 
 void Scene::Init() {
@@ -51,6 +80,25 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
     // 视口尺寸（光栅化采用离屏场景通道，呈现统一由VK后端在帧末完成）
     const int vw = WINDOW::GetWidth(), vh = WINDOW::GetHeight();
     const bool rtReady = m_geometryUpdater.IsReady();
+
+    // 统一呈现参数与光栅/混合后处理上下文（相机矩阵用于屏幕太阳位置和相机运动模糊重投影）
+    VK::DisplaySetup display = RT::PathTracer::MakeDisplaySetup();
+    VK::PostProcessContext postCtx;
+    if (camera) {
+        const float aspect = (vh > 0) ? static_cast<float>(vw) / static_cast<float>(vh) : 1.0f;
+        const mat4 viewProj = camera->GetProjectionMat(aspect) * camera->GetViewMat();
+        FillSunScreenUV(display);
+        postCtx.depthMode = 0; // 光栅离屏深度：NDC [0,1]
+        postCtx.nearZ = camera->frustumPlane.near_plane;
+        postCtx.farZ = camera->frustumPlane.far_plane;
+        postCtx.cameraMotion = s_hasPrevViewProj;
+        const mat4& prev = s_hasPrevViewProj ? s_prevViewProj : viewProj;
+        const mat4 inv = glm::inverse(viewProj);
+        std::memcpy(postCtx.prevViewProj, &prev[0][0], sizeof(float) * 16);
+        std::memcpy(postCtx.invViewProj, &inv[0][0], sizeof(float) * 16);
+        s_prevViewProj = viewProj;
+        s_hasPrevViewProj = true;
+    }
     const RT::GeometrySnapshot& geometry = m_geometryUpdater.Geometry();
     const RT::TLASBuffer& gpuGeometry = m_geometryUpdater.GpuBuffer();
 
@@ -61,7 +109,7 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
                 RT::BuildEnvironment(m_dirLights, m_skyLights, m_info.resourcePath);
             const std::vector<RT::RTLight> lights =
                 RT::BuildLightList(m_dirLights, m_pointLights, m_spotLights, m_areaLights);
-            RT::PathTracer::Render(gpuGeometry, geometry, camera, env, lights);
+            RT::PathTracer::Render(gpuGeometry, geometry, camera, env, lights, m_volumes);
             return;
         }
         if (RT_DEBUG) {
@@ -95,15 +143,26 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
         const RT::PathTracerEnv env{};
         const std::vector<RT::RTLight> lights =
             RT::BuildLightList(m_dirLights, m_pointLights, m_spotLights, m_areaLights);
-        RT::HybridRenderer::Composite(gpuGeometry, geometry, camera, env, lights, vw, vh);
+        RT::HybridRenderer::Composite(gpuGeometry, geometry, camera, env, lights, vw, vh, postCtx);
     } else {
-        // 结束场景光栅化通道，并选择在帧末呈现离屏场景颜色
+        // 结束场景光栅化通道，并选择在帧末走统一后处理（景深/运动模糊/体积雾/Bloom/色调映射/镜头效果）
         VK::EndSceneRaster();
-        VK::PresentRaster();
+        VK::PresentRaster(display, postCtx);
     }
 }
 
+void Scene::SyncInfoFromArchive() {
+    if (!m_info.archive) return;
+    const ArchiveMeta& m = m_info.archive->meta;
+    m_info.name = m.name;
+    m_info.description = m.description;
+    m_info.author = m.author;
+    m_info.icon = m.icon;
+    m_info.previewImage = m.preview;
+}
+
 void Scene::Cleanup() {
+    s_hasPrevViewProj = false;
     // 关键：卸载场景会销毁GPU仍可能引用的资源（光追SSBO、模型VBO/EBO、纹理缓存）。
     // 切换场景时本函数在帧首（BeginFrame之前）被调用，上一帧命令缓冲可能仍在GPU上执行；
     // 必须先等设备空闲，否则着色器访问已释放显存会挂起GPU（TDR，表现为切场景/退出卡死）。
@@ -113,7 +172,7 @@ void Scene::Cleanup() {
     // 等待并丢弃在途重建任务，释放GPU光追缓冲与CPU几何快照
     m_geometryUpdater.Reset();
     // 释放此前在编辑面板删除并登记延迟销毁的模型（已不在模型注册表中，不会被DeleteAll覆盖）
-    ProcessDeferredModelDeletes();
+    ProcessDeferredModelUnloads();
     // 清理模型-确保正确释放模型资源
     ModelRegistry::DeleteAll();
 

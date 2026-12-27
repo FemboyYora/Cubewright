@@ -2,6 +2,7 @@
 // 场景库管理：扫描场景目录创建场景对象，负责当前场景的准备、切换、清理与全局释放。
 #include "pch.h"
 #include "scenes/scene_library.h"
+#include "scenes/scene_archive.h"
 #include "loaders/model_initer.h"
 
 namespace fs = std::filesystem;
@@ -32,32 +33,61 @@ void SceneLibrary::LoadSceneConfigs() {
     }
 }
 
-// 解析scene_info.json并创建对应的场景对象
+// 解析场景文件（.cwscene）并创建对应的场景对象
 void SceneLibrary::ParseScene(const fs::path& sceneDir) {
     const string sceneID = sceneDir.filename().string();
     if (m_scenes.find(sceneID) != m_scenes.end()) return;
 
-    const fs::path configPath = sceneDir / "scene_info.json";
-    if (!fs::exists(configPath)) {
-        std::cerr << "错误: 场景配置文件不存在: " << configPath << std::endl;
+    const std::shared_ptr<SceneArchive> archive = SceneArchive::Load(sceneDir.string());
+    if (!archive || !archive->valid) {
+        std::cerr << "[SceneArchive] 场景 \"" << sceneID << "\" 加载失败（"
+                  << (archive ? archive->sourceFile : string("?")) << "）:" << std::endl;
+        if (archive) archive->LogDiagnostics("SceneArchive", std::cerr);
         return;
     }
-
-    try {
-        std::ifstream file(configPath);
-        string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        json config = json::parse(content);
-
-        SceneInfo info = SceneInfo::FromJson(config);
-        info.resourcePath = sceneDir.string();
-        if (config.contains("preview_image")) {
-            info.previewImage = config["preview_image"].get<string>();
-        }
-
-        m_scenes[sceneID] = new Scene(info);
-    } catch (const std::exception& e) {
-        std::cerr << "加载场景失败: " << sceneDir << " - " << e.what() << std::endl;
+    if (!archive->warnings.empty()) {
+        archive->LogDiagnostics("SceneArchive", std::cout, true);
     }
+
+    SceneInfo info;
+    info.id = archive->meta.id;
+    // 保留原始名称（可为空）：主菜单显示端负责把空白名称回退为“未知”
+    info.name = archive->meta.name;
+    info.description = archive->meta.description;
+    info.author = archive->meta.author;
+    info.icon = archive->meta.icon;
+    info.previewImage = archive->meta.preview;
+    info.resourcePath = sceneDir.string();
+    info.archive = archive;
+
+    m_scenes[sceneID] = new Scene(info);
+}
+
+SceneArchive* SceneLibrary::ArchiveByDirMutable(const string& sceneDir) const {
+    for (const auto& [id, scene] : m_scenes) {
+        if (scene && scene->GetSceneInfo().resourcePath == sceneDir) return scene->GetSceneInfo().archive.get();
+    }
+    return nullptr;
+}
+
+const SceneArchive* SceneLibrary::ArchiveByDir(const string& sceneDir) const {
+    return ArchiveByDirMutable(sceneDir);
+}
+
+bool SceneLibrary::RemoveSceneByDir(const string& sceneDir) {
+    for (auto it = m_scenes.begin(); it != m_scenes.end(); ++it) {
+        Scene* scene = it->second;
+        if (!scene || scene->GetSceneInfo().resourcePath != sceneDir) continue;
+        if (m_currentScene == scene) {
+            CleanupCurrent();
+        } else {
+            scene->Cleanup();
+        }
+        delete scene;
+        m_scenes.erase(it);
+        return true;
+    }
+    return false;
 }
 
 void SceneLibrary::CleanupCurrent() {

@@ -48,6 +48,93 @@ namespace {
 
     static void RenderRayDebugParams(); // 前向声明（调试视图在路径追踪参数区顶部调用）
 
+    // 统一呈现/后处理：曝光、色调映射、饱和度/对比度与Bloom（光栅/混合/路径追踪共用）
+    static void RenderPostProcessParams() {
+        auto& pt = RT::PathTracer::Settings();
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.0f), L("panel.post_title").c_str());
+        ImGui::Separator();
+
+        NextParamSliderWidth();
+        ImGui::SliderFloat(L("panel.pt_exposure").c_str(), &pt.exposure,
+                           0.05f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        {
+            const std::string t0 = L("panel.pt_tonemap_aces");
+            const std::string t1 = L("panel.pt_tonemap_reinhard");
+            const std::string t2 = L("panel.pt_tonemap_linear");
+            const char* toneItems[3] = {t0.c_str(), t1.c_str(), t2.c_str()};
+            ImGui::SetNextItemWidth(US::S(kParamComboWidth));
+            ImGui::Combo(L("panel.pt_tonemap").c_str(), &pt.toneMapMode, toneItems, 3);
+        }
+        NextParamSliderWidth();
+        ImGui::SliderFloat(L("panel.pt_saturation").c_str(), &pt.saturation, 0.5f, 2.0f, "%.2f");
+        NextParamSliderWidth();
+        ImGui::SliderFloat(L("panel.pt_contrast").c_str(), &pt.contrast, 0.7f, 1.4f, "%.2f");
+
+        ImGui::Checkbox(L("panel.bloom").c_str(), &pt.bloomEnabled);
+        if (pt.bloomEnabled) {
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.bloom_intensity").c_str(), &pt.bloomIntensity, 0.0f, 2.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.bloom_threshold").c_str(), &pt.bloomThreshold, 0.0f, 4.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.bloom_radius").c_str(), &pt.bloomRadius, 0.0f, 1.0f, "%.2f");
+        }
+
+        // 景深：自动对焦到画面中心或手动对焦距离，光圈/最大虚化半径控制强度
+        ImGui::Spacing();
+        ImGui::Checkbox(L("panel.dof").c_str(), &pt.dofEnabled);
+        if (pt.dofEnabled) {
+            ImGui::Checkbox(L("panel.dof_autofocus").c_str(), &pt.dofAutoFocus);
+            if (!pt.dofAutoFocus) {
+                NextParamSliderWidth();
+                ImGui::SliderFloat(L("panel.dof_focus").c_str(), &pt.dofFocusDistance,
+                                   0.5f, 100.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+            }
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.dof_aperture").c_str(), &pt.dofAperture, 0.0f, 1.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.dof_max_radius").c_str(), &pt.dofMaxRadiusPx, 0.0f, 32.0f, "%.0f");
+        }
+
+        // 运动模糊：路径追踪用G-buffer运动向量，光栅/混合用相机重投影
+        ImGui::Checkbox(L("panel.motion_blur").c_str(), &pt.motionBlurEnabled);
+        if (pt.motionBlurEnabled) {
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.motion_blur_strength").c_str(), &pt.motionBlurStrength,
+                               0.0f, 1.5f, "%.2f");
+        }
+
+        // 体积雾/光束：距离雾与屏幕空间径向光束（朝向场景主方向光的太阳位置）
+        ImGui::Checkbox(L("panel.fog").c_str(), &pt.fogEnabled);
+        if (pt.fogEnabled) {
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.fog_density").c_str(), &pt.fogDensity,
+                               0.0f, 0.05f, "%.4f", ImGuiSliderFlags_Logarithmic);
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.fog_max_opacity").c_str(), &pt.fogMaxOpacity, 0.0f, 1.0f, "%.2f");
+            ImGui::SetNextItemWidth(US::S(kParamSliderWidth));
+            ImGui::ColorEdit3(L("panel.fog_color").c_str(), pt.fogColor);
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.light_shafts").c_str(), &pt.lightShaftIntensity, 0.0f, 2.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.light_shafts_decay").c_str(), &pt.lightShaftDecay, 0.70f, 0.99f, "%.2f");
+        }
+
+        // 镜头效果：色散/眩光在HDR采样与曝光前合成，暗角/颗粒在色调映射后作用
+        ImGui::Checkbox(L("panel.lens").c_str(), &pt.lensEffectsEnabled);
+        if (pt.lensEffectsEnabled) {
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.vignette").c_str(), &pt.vignette, 0.0f, 1.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.chromatic_aberration").c_str(), &pt.chromaticAberration, 0.0f, 1.0f, "%.2f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.film_grain").c_str(), &pt.filmGrain, 0.0f, 0.1f, "%.3f");
+            NextParamSliderWidth();
+            ImGui::SliderFloat(L("panel.lens_flare").c_str(), &pt.lensFlareIntensity, 0.0f, 1.0f, "%.2f");
+        }
+    }
+
     static void RenderPathTracingParams() {
         // 主射线调试视图：替代渐进路径追踪，显示法线/深度等调试信息
         if (ImGui::Checkbox(L("settings.video.ray_debug").c_str(), &RT_DEBUG)) {
@@ -89,7 +176,7 @@ namespace {
         }
         NextParamSliderWidth();
         ImGui::SliderInt(L("panel.pt_depth").c_str(), &pt.maxDepth, 1, 12);
-        // 呈现：手动曝光或自动曝光（对数平均亮度适应+EV补偿），以及色调映射算子
+        // 路径追踪专属：自动曝光（对数平均亮度适应+EV补偿）；手动曝光/色调映射/色彩/Bloom在下方统一后处理区
         ImGui::Checkbox(L("panel.pt_auto_exposure").c_str(), &pt.autoExposure);
         if (pt.autoExposure) {
             NextParamSliderWidth();
@@ -98,20 +185,8 @@ namespace {
             NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_exposure_target").c_str(), &pt.exposureTarget,
                                0.02f, 0.8f, "%.2f", ImGuiSliderFlags_Logarithmic);
-        } else {
-            NextParamSliderWidth();
-            ImGui::SliderFloat(L("panel.pt_exposure").c_str(), &pt.exposure,
-                               0.05f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
         }
-        {
-            const std::string t0 = L("panel.pt_tonemap_aces");
-            const std::string t1 = L("panel.pt_tonemap_reinhard");
-            const std::string t2 = L("panel.pt_tonemap_linear");
-            const char* toneItems[3] = {t0.c_str(), t1.c_str(), t2.c_str()};
-            ImGui::SetNextItemWidth(US::S(kParamComboWidth));
-            ImGui::Combo(L("panel.pt_tonemap").c_str(), &pt.toneMapMode, toneItems, 3);
-        }
-        // 外观调校：镜面强度（压油亮高光）/饱和度/对比度（去惨白）
+        // 路径追踪镜面高光缩放（压油亮高光）
         if (ImGui::CollapsingHeader(L("panel.pt_look").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             NextParamSliderWidth();
             ImGui::SliderFloat(L("panel.pt_specular_scale").c_str(), &pt.specularScale, 0.0f, 1.0f, "%.2f");
@@ -122,10 +197,6 @@ namespace {
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
-            NextParamSliderWidth();
-            ImGui::SliderFloat(L("panel.pt_saturation").c_str(), &pt.saturation, 0.5f, 2.0f, "%.2f");
-            NextParamSliderWidth();
-            ImGui::SliderFloat(L("panel.pt_contrast").c_str(), &pt.contrast, 0.7f, 1.4f, "%.2f");
         }
         NextParamSliderWidth();
         ImGui::SliderInt(L("panel.pt_spp").c_str(), &pt.samplesPerFrame, 1, 16);
@@ -337,6 +408,9 @@ void VideoSettings::Render() {
         ImGui::Separator();
         RenderPathTracingParams();
     }
+
+    // 统一后期/显示设置：所有渲染管线共用同一套曝光/色调映射/调色/Bloom
+    RenderPostProcessParams();
 
     // 有任何改动立即应用
     if (changed) Settings::ApplyVideo();

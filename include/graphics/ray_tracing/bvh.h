@@ -81,6 +81,8 @@ public:
     // 与三角形槽位顺序一致的角点平滑法线（每三角形3个RTVec4，xyz=世界空间顶点法线，w=0）
     // 供路径追踪closest-hit插值着色法线（对应path_tracer.cu的normals缓冲）
     const std::vector<RTVec4>& GetTriangleNormals() const { return m_blasNormals; }
+    // 与三角形槽位顺序一致的角点切线（每三角形3个RTVec4，xyz=世界空间切线，供法线贴图TBN）
+    const std::vector<RTVec4>& GetTriangleTangents() const { return m_blasTangents; }
     // 每个实例的快照身份（与GetInstances()对齐）：动态物体运动向量与历史重置策略用
     const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_instanceSnapshots; }
     const TLASStats& GetStats() const { return m_stats; }
@@ -93,6 +95,7 @@ private:
     std::vector<RTVec4> m_blasTriangles;
     std::vector<RTVec2> m_blasUVs;
     std::vector<RTVec4> m_blasNormals;
+    std::vector<RTVec4> m_blasTangents;
     TLASStats m_stats;
     bool m_ready = false;
 };
@@ -122,7 +125,7 @@ public:
 
     bool IsValid() const {
         return m_tlasNodeSSBO != 0 && m_instanceSSBO != 0 && m_blasNodeSSBO != 0 &&
-               m_triangleSSBO != 0 && m_uvSSBO != 0 && m_normalSSBO != 0;
+               m_triangleSSBO != 0 && m_uvSSBO != 0 && m_normalSSBO != 0 && m_tangentSSBO != 0;
     }
     VK::BufHandle GetTLASNodeSSBO() const { return m_tlasNodeSSBO; }
     VK::BufHandle GetInstanceSSBO() const { return m_instanceSSBO; }
@@ -130,6 +133,7 @@ public:
     VK::BufHandle GetTriangleSSBO() const { return m_triangleSSBO; }
     VK::BufHandle GetUVSSBO() const { return m_uvSSBO; }
     VK::BufHandle GetNormalSSBO() const { return m_normalSSBO; }
+    VK::BufHandle GetTangentSSBO() const { return m_tangentSSBO; }
 
     size_t TLASNodeCount() const { return m_tlasNodeCount; }
     size_t InstanceCount() const { return m_instanceCount; }
@@ -166,6 +170,7 @@ private:
     VK::BufHandle m_triangleSSBO = 0;
     VK::BufHandle m_uvSSBO = 0;
     VK::BufHandle m_normalSSBO = 0;
+    VK::BufHandle m_tangentSSBO = 0;
     size_t m_tlasNodeCount = 0;
     size_t m_instanceCount = 0;
     size_t m_blasNodeCount = 0;

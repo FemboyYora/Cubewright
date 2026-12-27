@@ -6,6 +6,7 @@
 #include "loaders/model.h"
 #include "scenes/scene_library.h"
 #include "utils/defines.h"
+#include "graphics/vk.h"
 
 using ML = Cubewright::Loaders::Model;
 
@@ -92,8 +93,12 @@ void Model::NormalDraw(bool is_mainloop_draw, int lod) {
     if(is_mainloop_draw) ModelShader->SetMat4("model", m_ModelMatrix);
 
     if(m_isLoading.load() || m_Meshes.empty() ) return; // 加载中不绘制
-    // 绘制该模型中的所有网格（共享纹理/材质，仅几何按LOD切换）
-    for (const Mesh& mesh : m_Meshes) mesh.Draw(ModelShader, lod);
+    // 绘制该模型中的所有网格（共享纹理/材质，仅几何按LOD切换）。
+    // 材质参数写入当前激活的着色器：主循环为 ModelShader，模型详情预览为预览着色器，
+    // 这样预览窗口也能读到统一材质字段与贴图开关（否则预览只能拿到全零材质）。
+    Shader* active = VK::GetActiveShader();
+    Shader* drawShader = active ? active : ModelShader;
+    for (const Mesh& mesh : m_Meshes) mesh.Draw(drawShader, lod);
 }
 
 void Model::UseShaders(
@@ -139,36 +144,40 @@ const void Model::UpdateModelMatrix() {
 }
 
 // 延迟销毁队列（仅主线程访问）：避免UI同帧渲染预览/拾取仍引用模型GPU资源时立即析构
-static std::vector<Model*> g_PendingModelDeletes;
+static std::vector<Model*> g_PendingModelUnloads;
 
-void Model::Delete() {
+void Model::Unload() {
     if(m_isLoading.load()) return;
 
-    // 注意：不在此处阻塞等待在途光追重建IO任务（否则删除会卡顿）。
-    // 模型立即从场景逻辑列表移除；真正的delete延迟到ProcessDeferredModelDeletes，
+    // 注意：不在此处阻塞等待在途光追重建IO任务（否则卸载会卡顿）。
+    // 模型立即从场景逻辑列表移除；真正的delete延迟到ProcessDeferredModelUnloads，
     // 且会等IO任务读完几何后再释放（见该函数）。
 
     // 从当前场景模型列表中移除（找不到说明已被移除/销毁，直接返回）
     if (!ModelRegistry::Remove(this)) return;
 
-    if(DEBUG_INFO_LV > 0) std::cout << "[DELETER] 删除模型: " << this << " (" << this->GetID() << ")" << std::endl;
+    if(DEBUG_INFO_LV > 0) std::cout << "[UNLOADER] 卸载模型: " << this << " (" << this->GetID() << ")" << std::endl;
 
     // 不在当前帧立即delete：
     // 本帧编辑面板的模型预览已把对该模型VBO/EBO的绘制命令录制进当前命令缓冲（尚未提交），
     // 立即销毁缓冲/管线会让GPU读取已释放显存导致VkQueueSubmit返回-4（设备丢失）。
     // 登记到延迟队列，下一帧帧首（上一帧围栏已等待）或场景清理WaitIdle后由
-    // ProcessDeferredModelDeletes()统一delete。
-    g_PendingModelDeletes.push_back(this);
+    // ProcessDeferredModelUnloads()统一delete。
+    g_PendingModelUnloads.push_back(this);
 }
 
-void ProcessDeferredModelDeletes() {
-    if (g_PendingModelDeletes.empty()) return;
-    // IO线程若仍在读取该模型几何，延后到任务结束帧再释放；避免在点击删除时阻塞主线程
+bool HasPendingModelUnloads() {
+    return !g_PendingModelUnloads.empty();
+}
+
+void ProcessDeferredModelUnloads() {
+    if (g_PendingModelUnloads.empty()) return;
+    // IO线程若仍在读取该模型几何，延后到任务结束帧再释放；避免在点击卸载时阻塞主线程
     if (auto* scene = Scenes::Library().Current()) {
         if (scene->GetGeometryUpdater().HasInFlight()) return;
     }
     std::vector<Model*> pending;
-    pending.swap(g_PendingModelDeletes);
+    pending.swap(g_PendingModelUnloads);
     for (Model* m : pending) {
         if (m) delete m;
     }
@@ -256,6 +265,10 @@ vec3 Model::GetScale() const { return m_Scale; }
 string Model::GetID() const { return m_ID; }
 string Model::GetName() const { return m_Name; }
 string Model::GetType() const { return m_Type; }
+string Model::GetPath() const { return m_Path; }
+string Model::GetDescription() const { return m_Description; }
+string Model::GetIconPath() const { return m_IconPath; }
+
 string Model::GetVshPath() const { return m_vshPath; }
 string Model::GetFshPath() const { return m_fshPath; }
 

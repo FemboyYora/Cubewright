@@ -15,5 +15,12 @@ bool RT_INTERACTIVE_EDIT = false;
 // LOD系统总开关（默认开启；-nolod关闭以便性能对比）
 bool DEBUG_LOD_ENABLED = true;
 unsigned int DEBUG_INFO_LV = 0;
-const char* APPLICATION_VERSION = "1.2.1 (Beta261223)";
+// 自动化截图/启动命令行选项（-scene/-cam/-shot/-frames）：空/默认表示不启用
+string CLI_SCENE_ID;          // 启动后自动进入的场景ID（-scene <id>）
+bool CLI_HAS_CAM = false;     // 是否用-cam覆盖相机
+vec3 CLI_CAM_POS{0.0f};       // -cam x y z yaw pitch
+float CLI_CAM_YAW = 90.0f, CLI_CAM_PITCH = 0.0f;
+string CLI_SHOT_PATH;         // -shot <png路径>：加载稳定后截图并退出
+int CLI_SHOT_FRAMES = 90;     // -frames <N>：加载完成后等待的渲染帧数
+const char* APPLICATION_VERSION = "1.3.0";
 }

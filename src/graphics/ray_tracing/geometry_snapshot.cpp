@@ -39,6 +39,7 @@ void GeometrySnapshot::Clear() {
     // 场景切换后旧场景对象仍驻留在SceneLibrary中，swap释放大块CPU快照内存
     std::vector<RTVec4>().swap(m_triangleVertices);
     std::vector<RTVec4>().swap(m_triangleNormals);
+    std::vector<RTVec4>().swap(m_triangleTangents);
     std::vector<uint32_t>().swap(m_triangleMaterialIndices);
     std::vector<RTVec2>().swap(m_triangleUVs);
     std::vector<GeometryInstance>().swap(m_instances);
@@ -65,6 +66,7 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
     }
     m_triangleVertices.reserve(estimatedTriangles * 3);
     m_triangleNormals.reserve(estimatedTriangles * 3);
+    m_triangleTangents.reserve(estimatedTriangles * 3);
     m_triangleMaterialIndices.reserve(estimatedTriangles);
     m_triangleUVs.reserve(estimatedTriangles * 3);
     m_instances.reserve(estimatedMeshes);
@@ -79,7 +81,17 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
     // 漫反射贴图按Texture对象地址去重：纯色预制体贴图Path均为"procedural_solid"，
     // 若按路径去重会把不同颜色的预制体错误合并到同一纹理层；层索引=下标+1（层0保留给白色兜底）
     std::unordered_map<const ::Cubewright::Texture*, uint32_t> textureMap;
-    textureMap.reserve(estimatedMeshes);
+    textureMap.reserve(estimatedMeshes * 2);
+    // 把材质映射贴图解析为纹理数组层索引（同一Texture对象跨材质/类型复用同一层）
+    auto resolveTextureLayer = [&](const TexturePtr& tex) -> uint32_t {
+        if (!tex) return 0;
+        auto it = textureMap.find(tex.get());
+        if (it != textureMap.end()) return it->second;
+        const uint32_t layer = static_cast<uint32_t>(m_textures.size()) + 1u;
+        textureMap.emplace(tex.get(), layer);
+        m_textures.push_back(tex);
+        return layer;
+    };
 
     for (auto* model : models) {
         if (!model) continue;
@@ -105,14 +117,7 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
             for (const TexturePtr& tex : mesh.m_textures) {
                 if (!tex) continue;
                 if (tex->Type != "texture_diffuse" && tex->Type != "texture_diffuse1") continue;
-                auto texIt = textureMap.find(tex.get());
-                if (texIt == textureMap.end()) {
-                    diffuseTextureLayer = static_cast<uint32_t>(m_textures.size()) + 1u;
-                    textureMap.emplace(tex.get(), diffuseTextureLayer);
-                    m_textures.push_back(tex);
-                } else {
-                    diffuseTextureLayer = texIt->second;
-                }
+                diffuseTextureLayer = resolveTextureLayer(tex);
                 break;
             }
 
@@ -122,13 +127,36 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
                 auto it = materialMap.find(key);
                 if (it == materialMap.end()) {
                     RTMaterial rtMat;
-                    rtMat.diffuse = material->diffuse;
+                    rtMat.baseColor = material->baseColor;
                     rtMat.opacity = material->opacity;
                     rtMat.specular = material->specular;
-                    rtMat.shininess = material->shininess;
+                    rtMat.roughness = material->roughness;
                     rtMat.emission = material->emission;
+                    rtMat.metallic = material->metallic;
+                    rtMat.transmission = material->transmission;
+                    rtMat.ior = material->ior;
+                    rtMat.sheen = material->sheen;
+                    rtMat.sheenRoughness = material->sheenRoughness;
+                    rtMat.clearcoat = material->clearcoat;
+                    rtMat.clearcoatRoughness = material->clearcoatRoughness;
+                    rtMat.anisotropy = material->anisotropy;
+                    rtMat.anisotropyRotation = material->anisotropyRotation;
+                    rtMat.fur = material->fur;
+                    // 多贴图映射：优先使用材质上挂载的map_Kd，否则回退网格自带的漫反射贴图
+                    if (material->baseColorMap) diffuseTextureLayer = resolveTextureLayer(material->baseColorMap);
                     rtMat.diffuseTexture = diffuseTextureLayer;
-                    if (diffuseTextureLayer != 0) ++m_stats.texturedMaterialCount;
+                    rtMat.specularTexture = resolveTextureLayer(material->specularMap);
+                    uint32_t nrmLayer = resolveTextureLayer(material->normalMap);
+                    if (nrmLayer != 0 && material->normalMapIsHeight) nrmLayer |= kRTNormalHeightFlag;
+                    rtMat.normalTexture = nrmLayer;
+                    rtMat.opacityTexture = resolveTextureLayer(material->opacityMap);
+                    rtMat.ambientTexture = resolveTextureLayer(material->ambientMap);
+                    rtMat.reflectionTexture = resolveTextureLayer(material->reflectionMap);
+                    rtMat.roughnessTexture = resolveTextureLayer(material->roughnessMap);
+                    rtMat.emissiveTexture = resolveTextureLayer(material->emissiveMap);
+                    if (diffuseTextureLayer != 0 || rtMat.specularTexture || rtMat.normalTexture || rtMat.opacityTexture ||
+                        rtMat.ambientTexture || rtMat.reflectionTexture || rtMat.roughnessTexture || rtMat.emissiveTexture)
+                        ++m_stats.texturedMaterialCount;
 
                     materialIndex = static_cast<uint32_t>(m_materials.size());
                     materialMap.emplace(key, materialIndex);
@@ -185,6 +213,28 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
                 m_triangleNormals.emplace_back(n1.x, n1.y, n1.z, 0.0f);
                 m_triangleNormals.emplace_back(n2.x, n2.y, n2.z, 0.0f);
 
+                // 角点切线（世界空间）：法线贴图TBN用；无效切线退化为与法线正交的任意轴
+                const glm::mat3 modelLinear(modelMatrix);
+                auto bakeTangent = [&](const vec3& src, const vec3& n) {
+                    vec3 t = modelLinear * src;
+                    if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z) || glm::dot(t, t) < kDegenerateAreaEps2) {
+                        const vec3 up = std::abs(n.y) < 0.99f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f);
+                        t = glm::cross(up, n);
+                    }
+                    t = t - n * glm::dot(n, t);
+                    if (glm::dot(t, t) < kDegenerateAreaEps2) {
+                        const vec3 up = std::abs(n.y) < 0.99f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f);
+                        t = glm::cross(up, n);
+                    }
+                    return glm::normalize(t);
+                };
+                const vec3 t0 = bakeTangent(vertices[i0].Tangent, n0);
+                const vec3 t1 = bakeTangent(vertices[i1].Tangent, n1);
+                const vec3 t2 = bakeTangent(vertices[i2].Tangent, n2);
+                m_triangleTangents.emplace_back(t0.x, t0.y, t0.z, 0.0f);
+                m_triangleTangents.emplace_back(t1.x, t1.y, t1.z, 0.0f);
+                m_triangleTangents.emplace_back(t2.x, t2.y, t2.z, 0.0f);
+
                 m_triangleMaterialIndices.push_back(materialIndex);
                 // 角点UV与三角形一一对应，供影子/主射线纹理采样与alpha裁剪
                 const vec2& uv0 = vertices[i0].TexCoords;
@@ -220,6 +270,17 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
         }
     }
 
+    if (DEBUG_INFO_LV > 1) {
+        for (size_t i = 0; i < m_materials.size(); ++i) {
+            const RTMaterial& m = m_materials[i];
+            if (!m.specularTexture && !m.normalTexture && !m.opacityTexture && !m.ambientTexture &&
+                !m.reflectionTexture && !m.roughnessTexture && !m.emissiveTexture) continue;
+            std::cout << "[RT-MAPS] mat=" << i << " diff=" << m.diffuseTexture << " spec=" << m.specularTexture
+                      << " nrm=" << (m.normalTexture & ~kRTNormalHeightFlag) << (m.normalTexture & kRTNormalHeightFlag ? "H" : "")
+                      << " opa=" << m.opacityTexture << " amb=" << m.ambientTexture << " refl=" << m.reflectionTexture
+                      << " rough=" << m.roughnessTexture << " emit=" << m.emissiveTexture << std::endl;
+        }
+    }
     m_stats.instanceCount = m_instances.size();
     m_stats.triangleCount = m_triangleMaterialIndices.size();
     m_stats.materialCount = m_materials.size();
@@ -245,12 +306,14 @@ void GeometrySnapshot::Build(const std::vector<::Cubewright::Model*>& models) {
         if (DEBUG_INFO_LV > 1) {
             for (size_t i = 0; i < m_materials.size(); ++i) {
                 const RTMaterial& m = m_materials[i];
-                std::cout << "[RT] 材质[" << i << "] diffuse=(" << m.diffuse.x << ", " << m.diffuse.y
-                          << ", " << m.diffuse.z << ") specular=(" << m.specular.x << ", "
-                          << m.specular.y << ", " << m.specular.z << ") shininess=" << m.shininess
-                          << " emission=(" << m.emission.x << ", " << m.emission.y << ", "
-                          << m.emission.z << ") opacity=" << m.opacity
-                          << " texLayer=" << m.diffuseTexture << std::endl;
+                std::cout << "[RT] 材质[" << i << "] baseColor=(" << m.baseColor.x << ", " << m.baseColor.y
+                          << ", " << m.baseColor.z << ") metallic=" << m.metallic
+                          << " roughness=" << m.roughness << " specular=(" << m.specular.x << ", "
+                          << m.specular.y << ", " << m.specular.z << ") emission=(" << m.emission.x << ", "
+                          << m.emission.y << ", " << m.emission.z << ") opacity=" << m.opacity
+                          << " texLayer=" << m.diffuseTexture
+                          << " trans=(" << m.transmission.x << "," << m.transmission.y << "," << m.transmission.z << ") ior=" << m.ior
+                          << " sheen=" << m.sheen << " cc=" << m.clearcoat << " aniso=" << m.anisotropy << " fur=" << m.fur << std::endl;
             }
         }
     }

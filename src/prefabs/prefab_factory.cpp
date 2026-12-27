@@ -63,7 +63,7 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
 ::Cubewright::Model* SpawnPrimitive(
     PrimitiveKind kind, const vec3& position,
     const vec3& rotationDeg, const vec3& scale,
-    const vec3& color, float alpha, const vec3& emission,
+    const PrimitiveMaterialParams& mp, const vec3& emission,
     TexturePtr* outSolidTex, ::Cubewright::Model* shaderSource) {
 
     auto prim = MakePrimitive(kind, emission);
@@ -72,15 +72,23 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     // Model本身提供服务全部属性访问器，这里直接用model指针
     auto getter = model;
 
-    // 纯色纹理+材质
-    TexturePtr tex = CreateSolidTexture(color, alpha);
+    // 纯色纹理+统一材质：贴图只负责基础色，不透明度/透射等由材质字段统一控制
+    TexturePtr tex = CreateSolidTexture(mp.baseColor, 1.0f);
     if (outSolidTex) *outSolidTex = tex;
     auto material = MaterialPtr(new Material());
-    material->diffuse = color;
-    material->specular = vec3(0.5f);
+    material->baseColor = mp.baseColor;
+    material->specular = glm::clamp(mp.specular, vec3(0.0f), vec3(1.0f));
     material->emission = emission;
-    material->shininess = 32.0f;
-    material->opacity = alpha;
+    material->metallic = glm::clamp(mp.metallic, 0.0f, 1.0f);
+    material->roughness = glm::clamp(mp.roughness, 0.04f, 1.0f);
+    material->opacity = glm::clamp(mp.opacity, 0.0f, 1.0f);
+    material->transmission = glm::clamp(mp.transmission, vec3(0.0f), vec3(1.0f));
+    material->ior = glm::clamp(mp.ior, 1.0f, 2.5f);
+    material->clearcoat = glm::clamp(mp.clearcoat, 0.0f, 1.0f);
+    material->clearcoatRoughness = glm::clamp(mp.clearcoatRoughness, 0.01f, 1.0f);
+    material->sheen = glm::clamp(mp.sheen, 0.0f, 1.0f);
+    material->sheenRoughness = glm::clamp(mp.sheenRoughness, 0.05f, 1.0f);
+    material->fur = glm::clamp(mp.fur, 0.0f, 1.0f);
 
     TexPtrArray textures;
     textures.push_back(tex);

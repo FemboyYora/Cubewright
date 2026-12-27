@@ -5,6 +5,8 @@ namespace Cubewright {
 class Model;
 }
 
+namespace Cubewright::Scenes { struct ArchiveModel; }
+
 namespace Cubewright::Loaders {
 class Model;
 using ML = ::Cubewright::Loaders::Model;
@@ -40,6 +42,21 @@ public:
     static void PollPrefabModelLoads();
     // 场景清理/退出前调用：等待在途异步预制体加载收尾并丢弃结果
     static void CancelPendingPrefabLoads();
+    // 运行期按场景存档条目异步加载/重新加载单个场景模型（不标记为预制体实例，供模型列表
+    // “加载该模型”与模型导入使用）；加载完成后在主线程回调：成功传已加入ModelRegistry的
+    // Model*，失败传nullptr。返回任务id（可供QueryAsyncLoadProgress查询进度；失败/未启动返回0）。
+    static uint64_t LoadArchiveModelAsync(const string& sceneDir, const Scenes::ArchiveModel& entry,
+                                          std::function<void(::Cubewright::Model*)> onDone);
+    // 运行期异步模型加载进度（IO解析 + 主线程分帧网格上传）
+    struct AsyncLoadProgress {
+        bool found = false;   // 任务仍在进行中
+        bool ioDone = false;  // IO解析完成（开始GPU分帧上传）
+        bool uploading = false;
+        float io = 0.0f;      // IO解析进度0..1
+        float upload = 0.0f;  // 网格GPU上传进度0..1
+        float total = 0.0f;   // 综合进度0..1
+    };
+    static bool QueryAsyncLoadProgress(uint64_t jobId, AsyncLoadProgress& out);
     // 场景加载阶段预加载好的自定义预制体模型（按存档预制体键取用；取后从表移除）
     static ::Cubewright::Model* TakePreloadedPrefabModel(const string& key);
 
@@ -66,16 +83,26 @@ private:
         string preloadKey; // 非空：该任务是场景存档中自定义预制体模型的预加载（收集后登记到s_PreloadedPrefabs）
     };
 
-    // 运行期异步放置自定义预制体的在途任务
+    // 运行期异步加载的模型任务（预制体放置 / 场景模型重载与导入共用）
     struct PrefabAsyncJob {
+        uint64_t id = 0;
         GuardPtr guard;
         string path;
         std::function<void(::Cubewright::Model*)> onDone;
+        bool prefabInstance = true;       // true=自定义模型预制体实例；false=普通场景模型
         std::atomic<bool> discard{false}; // 场景已清理：加载完成后丢弃结果，不加入新场景
+        std::atomic<bool> ioDone{false};  // IO线程解析完成（之后由主线程分帧上传网格GPU资源）
+        // 以下进度/上传字段仅主线程访问
+        bool uploadStarted = false;
+        size_t uploadMeshIndex = 0;
+        size_t uploadDoneBytes = 0;
+        size_t uploadTotalBytes = 0;
+        float ioProgress = 0.0f;          // IO解析进度（由ProgressTracker推算）
     };
     inline static std::unordered_map<string, ::Cubewright::Model*> s_PreloadedPrefabs;
     inline static std::vector<std::shared_ptr<PrefabAsyncJob>> s_PrefabAsyncJobs;
     inline static std::atomic<bool> s_PrefabCancel{false};
+    inline static std::atomic<uint64_t> s_NextAsyncJobId{1};
 
     // 全局协作式取消标志：超时/中止/退出时置位，在途IO任务尽早收尾。
     // 静态存储期，生命周期长于所有loader的裸指针绑定。
@@ -83,6 +110,9 @@ private:
 
     static void PrepareTask(ModelLoadTask& task);
     static void StartLoad(ModelLoadTask& task);
+    // 共享实现：投递单个模型的异步加载任务（prefabInstance决定完成后是否标记为预制体实例）
+    static uint64_t StartAsyncModelLoad(const string& objPath, const Utils::ModelConfig& config,
+                                        std::function<void(::Cubewright::Model*)> onDone, bool prefabInstance);
     static void WaitForAll(std::vector<ModelLoadTask>& tasks, const timepoint_steady& start_time);
     static void CollectResults(std::vector<ModelLoadTask>& tasks);
     static void CheckForTimeout(const timepoint_steady& start_time);

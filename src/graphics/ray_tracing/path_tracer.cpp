@@ -51,7 +51,7 @@ constexpr float kExposureAdaptTau = 0.35f;                         // 自动曝�
 constexpr float kExposureInitialLum = 0.18f;                       // 样本缓冲初值（中性灰，避免首帧曝光跳变）
 
 // 与着色器内GpuMaterial的std430布局一致（vec3+float/uint各占16字节槽位）
-static_assert(sizeof(RTMaterial) == 48, "RTMaterial 大小必须与着色器 GpuMaterial (48 字节) 一致");
+static_assert(sizeof(RTMaterial) == 128, "RTMaterial 大小必须与着色器 GpuMaterial (128 字节) 一致");
 static_assert(sizeof(RTLight) == 112, "RTLight 大小必须与着色器 GpuLight (112 字节) 一致");
 static_assert(sizeof(RTVec2) == 8, "RTVec2 大小必须与着色器 vec2 数组步长一致");
 static_assert(sizeof(RTInstance) == 16, "RTInstance 必须与着色器 uvec4 实例记录 (16 字节) 一致");
@@ -71,6 +71,7 @@ struct PtUbo {
     int maxDepth;
     int materialCount;
     int lightCount;
+    int volumeCount;        // 参与介质体积数量（binding 27）
     int enableDirectLighting;
     int enableRR;
     int rrStartDepth;
@@ -85,7 +86,7 @@ struct PtUbo {
     mat4 worldToClipPrev;   // 上一帧非抖动world->clip
     uint32_t frameIndex;    // 单调递增渲染帧号（NRD frameIndex+lobe选择的逐帧Weyl抖动）
 };
-static_assert(sizeof(PtUbo) == 404, "PtUbo 大小必须与 rt_path_trace 反射 (404 字节) 一致");
+static_assert(sizeof(PtUbo) == 408, "PtUbo 大小必须与 rt_path_trace 反射 (408 字节) 一致");
 
 // 降噪UBO（32字节，偏移与rt_denoise.comp.refl一致）
 struct DenoiseUbo {
@@ -159,6 +160,7 @@ struct PathTracerState {
 
     VK::BufHandle materialBuf = 0;         // RTMaterial数组
     VK::BufHandle lightBuf = 0;            // RTLight数组（空灯光时退化为1个哑元）
+    VK::BufHandle volumeBuf = 0;           // RTVolume数组（参与介质体积；无体积时退化为1个哑元）
     VK::BufHandle instanceMotionBuf = 0;   // 动态实例运动矩阵（每实例4×vec4=64B：prevFromCur，列主序）
     bool motionWasTransition = false;      // 上一帧绑定的是快照切换矩阵（下一帧需恢复单位阵）
     // 硬件光追加速结构（GPU构建BLAS/TLAS）与状态
@@ -182,6 +184,8 @@ struct PathTracerState {
     size_t materialCount = 0;
     uint64_t lightHash = 0;
     uint32_t lightCount = 0;
+    uint64_t volumeHash = 0;
+    uint32_t volumeCount = 0;
     uint64_t textureHash = 0;
     uint32_t textureLayers = 0;
 
@@ -240,6 +244,14 @@ uint64_t HashLights(const std::vector<RTLight>& lights) {
     return hash;
 }
 
+uint64_t HashVolumes(const std::vector<RTVolume>& volumes) {
+    uint64_t hash = 1469598103934665603ull;
+    const size_t count = volumes.size();
+    hash = HashBytes(hash, &count, sizeof(count));
+    if (!volumes.empty()) hash = HashBytes(hash, volumes.data(), volumes.size() * sizeof(RTVolume));
+    return hash;
+}
+
 // 材质/灯光纹理等变化检测：纹理句柄或有效状态变化时触发重建（加载完成后的首次可用也会触发）
 uint64_t HashTextures(const std::vector<TexturePtr>& textures) {
     uint64_t hash = 1469598103934665603ull;
@@ -290,6 +302,20 @@ void UploadLights(const std::vector<RTLight>& lights) {
     g.lightCount = static_cast<uint32_t>(lights.size());
 }
 
+void UploadVolumes(const std::vector<RTVolume>& volumes) {
+    alignas(16) RTVolume dummy{};
+    const size_t count = volumes.empty() ? 1 : volumes.size();
+    const size_t bytes = count * sizeof(RTVolume);
+    const void* src = volumes.empty() ? static_cast<const void*>(&dummy) : static_cast<const void*>(volumes.data());
+    if (g.volumeBuf && VK::GetBufferSize(g.volumeBuf) >= bytes) {
+        VK::UpdateBuffer(g.volumeBuf, src, bytes);
+    } else {
+        if (g.volumeBuf) VK::DestroyBuffer(g.volumeBuf);
+        g.volumeBuf = VK::CreateStorageBuffer(src, bytes);
+    }
+    g.volumeCount = static_cast<uint32_t>(volumes.size());
+}
+
 // 纹理数组层内容缓存：同一贴图（文件按路径、纯色按对象+内容版本）只做一次
 // 缩放+sRGB->线性转换；场景切换/增删预制体/改色时只重建变化的层，避免整张数组重新处理耗时近秒。
 struct LayerCacheEntry {
@@ -308,7 +334,29 @@ struct GpuArrayState {
 };
 static GpuArrayState s_gpuArray;
 
+// 纹理数组分帧更新状态（见StepTextureArrayUpdate）：大模型导入/卸载时避免一次性重建/上传整张数组卡死主线程
+struct TexArrayUpdateState {
+    bool active = false;
+    uint64_t targetHash = 0;
+    int size = 0;
+    uint32_t layers = 0;
+    bool layoutChange = false;
+    VK::ArrHandle newArr = 0;          // 布局切换时正在填充的新数组（完成后原子替换g.texArray）
+    std::vector<uint8_t> newArrUploaded; // 新数组各层是否已上传（白底初始化，只标记有效贴图层）
+    float progress = 0.0f;
+};
+static TexArrayUpdateState s_texUpd;
+
+void AbortTextureUpdateState() {
+    if (s_texUpd.newArr) {
+        VK::DestroyTextureArray(s_texUpd.newArr);
+        s_texUpd.newArr = 0;
+    }
+    s_texUpd = TexArrayUpdateState{};
+}
+
 void DestroyTextureArray() {
+    AbortTextureUpdateState();
     if (g.texArray) {
         VK::DestroyTextureArray(g.texArray);
         g.texArray = 0;
@@ -342,7 +390,7 @@ static const unsigned char* SrgbToLinearLut() {
 static std::string LayerCacheKey(const TexturePtr& tex, int size) {
     const bool solid = tex->Path == "procedural_solid" || tex->Path.empty();
     return (solid ? "mem:" + std::to_string(reinterpret_cast<uintptr_t>(tex.get()))
-                  : "file:" + tex->Path) + ":" + std::to_string(size);
+                  : "file:" + tex->Path) + ":" + std::to_string(size) + (tex->LinearData ? ":lin" : ":srgb");
 }
 
 static bool BuildLayerBytes(const TexturePtr& tex, int size, std::vector<uint8_t>& out) {
@@ -359,8 +407,9 @@ static bool BuildLayerBytes(const TexturePtr& tex, int size, std::vector<uint8_t
 
     const size_t pixelCount = static_cast<size_t>(size) * static_cast<size_t>(size);
     if (srcW == 1 && srcH == 1) {
-        // 纯色贴图（预制体基础颜色）：直接线性化1个像素并铺满整层（避免无意义的缩放/逐像素转换）
-        const uint8_t px[4] = {lut[src[0]], lut[src[1]], lut[src[2]], src[3]};
+        // 纯色贴图（预制体基础颜色）：颜色贴图线性化1个像素并铺满整层；数据贴图保持原始值
+        const uint8_t px[4] = {tex->LinearData ? src[0] : lut[src[0]], tex->LinearData ? src[1] : lut[src[1]],
+                               tex->LinearData ? src[2] : lut[src[2]], src[3]};
         uint32_t packed = 0;
         std::memcpy(&packed, px, 4);
         uint32_t* dst = reinterpret_cast<uint32_t*>(out.data());
@@ -373,27 +422,46 @@ static bool BuildLayerBytes(const TexturePtr& tex, int size, std::vector<uint8_t
                                           out.data(), size, size, 0, STBIR_RGBA)) {
         return false;
     }
-    // 线性化RGB（alpha不动，供alpha裁剪）
-    uint8_t* p = out.data();
-    for (size_t i = 0; i < pixelCount; ++i, p += 4) {
-        p[0] = lut[p[0]];
-        p[1] = lut[p[1]];
-        p[2] = lut[p[2]];
+    // 颜色贴图线性化RGB（alpha不动，供alpha裁剪）；法线/粗糙度/透明度/遮蔽等数据贴图保留原始字节
+    if (!tex->LinearData) {
+        uint8_t* p = out.data();
+        for (size_t i = 0; i < pixelCount; ++i, p += 4) {
+            p[0] = lut[p[0]];
+            p[1] = lut[p[1]];
+            p[2] = lut[p[2]];
+        }
     }
     return true;
 }
 
-void UploadTextureArray(const std::vector<TexturePtr>& textures) {
-    const int size = (textures.size() > kTextureArrayHighLayerThreshold)
-                         ? kTextureArrayLowSize : kTextureArrayMaxSize;
+struct TexStepResult {
+    bool done = false;      // 本次调用完成了目标纹理集合的更新（GPU数组已与目标一致）
+    bool canRender = false; // 本帧能否继续执行路径追踪（布局切换未完成前旧数组层数与新材质不一致，必须跳过）
+};
+
+// 分帧推进漫反射纹理数组更新：每帧只做有限数量的层缓存构建（缩放+sRGB线性化）与分批GPU上传。
+//  - 布局不变（层数/尺寸一致）：只增量上传内容变化的层，期间可继续使用旧层内容渲染；
+//  - 布局变化（层数/尺寸变化/首次创建）：新建白底数组，按层分批上传，全部完成后才替换旧数组。
+static TexStepResult StepTextureArrayUpdate(const std::vector<TexturePtr>& textures, uint64_t targetHash, double budgetMs) {
+    const auto t0 = Clock::now();
+    auto elapsedMs = [&]() {
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    };
+    const int size = (textures.size() > kTextureArrayHighLayerThreshold) ? kTextureArrayLowSize : kTextureArrayMaxSize;
     const uint32_t layerCount = static_cast<uint32_t>(textures.size() + 1);
     const size_t layerBytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
-
     const string whiteKey = "white:" + std::to_string(size);
+
+    if (!s_texUpd.active || s_texUpd.targetHash != targetHash) {
+        AbortTextureUpdateState();
+        s_texUpd.active = true;
+        s_texUpd.targetHash = targetHash;
+    }
+
+    // 白色兜底缓存（层0与无效/未就绪贴图的层）
     {
         auto wit = s_layerCache.find(whiteKey);
-        if (wit == s_layerCache.end() || wit->second.size != size ||
-            wit->second.bytes.size() != layerBytes) {
+        if (wit == s_layerCache.end() || wit->second.size != size || wit->second.bytes.size() != layerBytes) {
             LayerCacheEntry we;
             we.bytes.assign(layerBytes, 255);
             we.version = 0;
@@ -403,51 +471,68 @@ void UploadTextureArray(const std::vector<TexturePtr>& textures) {
         }
     }
 
-    struct LayerRef {
-        bool valid = false;      // true=真实贴图；false=白色兜底
-        string key;              // 缓存键（有效贴图）或whiteKey
+    struct LayerDesired {
+        std::string key = "";
         uint64_t version = 0;
+        uint32_t texId = 0;
+        bool valid = false; // true=真实贴图；false=白色兜底
     };
-    std::vector<LayerRef> refs(textures.size());
+    std::vector<LayerDesired> desired(layerCount);
+    desired[0] = {whiteKey, 0, 0, false};
     std::unordered_set<std::string> liveKeys;
     liveKeys.insert(whiteKey);
-    size_t loaded = 0;
+    auto cacheEntryMatches = [&](const LayerDesired& d) -> bool {
+        if (!d.valid) return true;
+        auto it = s_layerCache.find(d.key);
+        return it != s_layerCache.end() && it->second.size == size &&
+               it->second.bytes.size() == layerBytes && it->second.version == d.version &&
+               it->second.texId == d.texId;
+    };
+
+    // 每帧最多为有限数量的未缓存层做CPU预处理（大贴图缩放/线性化单层也可能耗时数十毫秒）
+    constexpr int kMaxLayerBuildsPerStep = 4;
+    int builtLayers = 0;
+    size_t validLayerCount = 0;
+    size_t cachedValidCount = 0;
     for (size_t i = 0; i < textures.size(); ++i) {
         const TexturePtr& tex = textures[i];
+        const uint32_t layer = static_cast<uint32_t>(i + 1);
         if (!tex || !tex->m_Valid.load() || tex->State.load() != Texture::LoadState::Ready ||
             tex->ID.load() == 0) {
+            desired[layer] = {whiteKey, 0, 0, false};
             continue;
         }
-        const string key = LayerCacheKey(tex, size);
-        const uint64_t ver = tex->ContentVersion.load(std::memory_order_acquire);
-        const uint32_t texId = tex->ID.load();
-
-        auto it = s_layerCache.find(key);
-        bool need = (it == s_layerCache.end()) || it->second.size != size ||
-                    it->second.bytes.size() != layerBytes || it->second.version != ver ||
-                    it->second.texId != texId;
-        if (need) {
-            std::vector<uint8_t> bytes;
-            if (!BuildLayerBytes(tex, size, bytes)) {
-                if (DEBUG_INFO_LV > 0) {
-                    std::cerr << "[RT] 纹理数组: 读取失败，层 " << (i + 1) << " 使用白色兜底: "
-                              << tex->Path << std::endl;
+        LayerDesired d;
+        d.key = LayerCacheKey(tex, size);
+        d.version = tex->ContentVersion.load(std::memory_order_acquire);
+        d.texId = tex->ID.load();
+        d.valid = true;
+        liveKeys.insert(d.key);
+        ++validLayerCount;
+        if (!cacheEntryMatches(d)) {
+            const bool withinBudget = builtLayers == 0 || elapsedMs() < budgetMs;
+            if (builtLayers < kMaxLayerBuildsPerStep && withinBudget) {
+                std::vector<uint8_t> bytes;
+                if (BuildLayerBytes(tex, size, bytes)) {
+                    LayerCacheEntry e;
+                    e.bytes = std::move(bytes);
+                    e.version = d.version;
+                    e.texId = d.texId;
+                    e.size = size;
+                    s_layerCache[d.key] = std::move(e);
+                } else {
+                    if (DEBUG_INFO_LV > 0) {
+                        std::cerr << "[RT] 纹理数组: 读取失败，层 " << layer << " 使用白色兜底: "
+                                  << tex->Path << std::endl;
+                    }
+                    d = {whiteKey, 0, 0, false};
+                    --validLayerCount; // 构建失败的层退回白色兜底，不计入有效层（避免进度永远到不了100%）
                 }
-                continue;
+                ++builtLayers;
             }
-            LayerCacheEntry e;
-            e.bytes = std::move(bytes);
-            e.version = ver;
-            e.texId = texId;
-            e.size = size;
-            s_layerCache[key] = std::move(e);
         }
-        LayerRef& ref = refs[i];
-        ref.valid = true;
-        ref.key = key;
-        ref.version = ver;
-        liveKeys.insert(key);
-        ++loaded;
+        desired[layer] = std::move(d);
+        if (desired[layer].valid && cacheEntryMatches(desired[layer])) ++cachedValidCount;
     }
 
     // 清理已消失的纯色贴图缓存条目（指针可能被复用）；文件贴图按路径保留加速跨场景重载
@@ -463,71 +548,156 @@ void UploadTextureArray(const std::vector<TexturePtr>& textures) {
         }
     }
 
-    auto layerKeyOf = [&](uint32_t layer) -> std::pair<std::string, uint64_t> {
-        if (layer == 0 || layer - 1 >= refs.size() || !refs[layer - 1].valid)
-            return {whiteKey, 0};
-        return {refs[layer - 1].key, refs[layer - 1].version};
-    };
+    const float cacheFrac = validLayerCount > 0
+        ? static_cast<float>(cachedValidCount) / static_cast<float>(validLayerCount) : 1.0f;
+    constexpr size_t kMaxUploadBytesPerBatch = 16ull * 1024 * 1024;
+    constexpr size_t kMaxLayersPerBatch = 16;
 
-    bool incremental = g.texArray != 0 && s_gpuArray.arr == g.texArray &&
-                       s_gpuArray.size == size && s_gpuArray.layers == layerCount &&
-                       s_gpuArray.layerKeys.size() == layerCount;
-    if (incremental) {
-        std::vector<uint32_t> changed;
-        std::vector<const uint8_t*> ptrs;
-        for (uint32_t layer = 0; layer < layerCount; ++layer) {
-            const auto want = layerKeyOf(layer);
-            if (s_gpuArray.layerKeys[layer].first != want.first ||
-                s_gpuArray.layerKeys[layer].second != want.second) {
-                auto cit = s_layerCache.find(want.first);
+    const bool layoutSame = g.texArray != 0 && s_gpuArray.arr == g.texArray &&
+                            s_gpuArray.size == size && s_gpuArray.layers == layerCount &&
+                            s_gpuArray.layerKeys.size() == layerCount;
+    if (!layoutSame) {
+        // ---- 层数/尺寸变化或首次创建：在新数组上分帧填充，全部完成后再替换 ----
+        if (s_texUpd.newArr != 0 && (s_texUpd.size != size || s_texUpd.layers != layerCount)) {
+            VK::DestroyTextureArray(s_texUpd.newArr);
+            s_texUpd.newArr = 0;
+        }
+        if (s_texUpd.newArr == 0) {
+            VK::ArrHandle arr = VK::CreateTextureArrayBlank(size, size, layerCount);
+            if (arr == 0) {
+                std::cerr << "[RT] 纹理数组创建失败: " << size << "x" << size << " x " << layerCount << " 层" << std::endl;
+                s_texUpd.active = false;
+                s_texUpd.progress = 0.0f;
+                g.textureHash = targetHash; // 避免每帧重复重试同一失败目标
+                return {true, g.texArray != 0};
+            }
+            s_texUpd.newArr = arr;
+            s_texUpd.size = size;
+            s_texUpd.layers = layerCount;
+            s_texUpd.layoutChange = true;
+            s_texUpd.newArrUploaded.assign(layerCount, 0);
+            s_texUpd.newArrUploaded[0] = 1; // 白底即层0（以及所有白色兜底层）的内容
+        }
+        std::vector<uint32_t> todo;
+        for (uint32_t layer = 1; layer < layerCount; ++layer) {
+            const LayerDesired& d = desired[layer];
+            if (!d.valid) continue; // 白底数组已为白色，无需上传
+            if (s_texUpd.newArrUploaded[layer]) continue;
+            if (cacheEntryMatches(d)) todo.push_back(layer);
+        }
+        size_t idx = 0;
+        size_t uploadedBatches = 0;
+        while (idx < todo.size()) {
+            if (uploadedBatches > 0 && elapsedMs() >= budgetMs) break;
+            std::vector<uint32_t> batch;
+            std::vector<const uint8_t*> ptrs;
+            size_t batchBytes = 0;
+            while (idx < todo.size() && batch.size() < kMaxLayersPerBatch &&
+                   (batch.empty() || batchBytes + layerBytes <= kMaxUploadBytesPerBatch)) {
+                const uint32_t layer = todo[idx++];
+                auto cit = s_layerCache.find(desired[layer].key);
                 if (cit == s_layerCache.end() || cit->second.bytes.size() != layerBytes) continue;
-                changed.push_back(layer);
+                batch.push_back(layer);
                 ptrs.push_back(cit->second.bytes.data());
-                s_gpuArray.layerKeys[layer] = want;
+                batchBytes += layerBytes;
             }
+            if (batch.empty()) break;
+            VK::UpdateTextureArrayLayers(s_texUpd.newArr, batch.data(), ptrs.data(),
+                                         static_cast<uint32_t>(batch.size()), size, size);
+            for (uint32_t layer : batch) s_texUpd.newArrUploaded[layer] = 1;
+            ++uploadedBatches;
         }
-        if (!changed.empty()) {
-            VK::UpdateTextureArrayLayers(g.texArray, changed.data(), ptrs.data(),
-                                         static_cast<uint32_t>(changed.size()), size, size);
-            if (DEBUG_INFO_LV > 1) {
-                std::cout << "[RT] 纹理数组增量更新: " << changed.size() << "/" << layerCount
-                          << " 层, 每层 " << size << "x" << size << std::endl;
-            }
+        size_t uploadedValidCount = 0;
+        for (uint32_t layer = 1; layer < layerCount; ++layer) {
+            if (desired[layer].valid && s_texUpd.newArrUploaded[layer]) ++uploadedValidCount;
         }
+        const float uploadFrac = validLayerCount > 0
+            ? static_cast<float>(uploadedValidCount) / static_cast<float>(validLayerCount) : 1.0f;
+        s_texUpd.progress = std::clamp(0.5f * cacheFrac + 0.5f * uploadFrac, 0.0f, 1.0f);
+        if (uploadedValidCount < validLayerCount) {
+            return {false, false}; // 仍有层未缓存/未上传：跳过本帧追踪（由进度遮罩覆盖）
+        }
+        // 全部有效层已上传：原子替换旧数组
+        VK::ArrHandle old = g.texArray;
+        g.texArray = s_texUpd.newArr;
+        s_texUpd.newArr = 0;
         g.texArraySize = size;
         g.textureLayers = layerCount;
-    } else {
-        DestroyTextureArray();
-        std::vector<uint8_t> pixels(layerBytes * static_cast<size_t>(layerCount));
+        if (old) VK::DestroyTextureArray(old);
+        s_gpuArray.arr = g.texArray;
+        s_gpuArray.size = size;
+        s_gpuArray.layers = layerCount;
+        s_gpuArray.layerKeys.resize(layerCount);
         for (uint32_t layer = 0; layer < layerCount; ++layer) {
-            const string key = layerKeyOf(layer).first;
-            auto cit = s_layerCache.find(key);
-            if (cit != s_layerCache.end() && cit->second.bytes.size() == layerBytes) {
-                std::memcpy(pixels.data() + layerBytes * static_cast<size_t>(layer), cit->second.bytes.data(), layerBytes);
-            } else {
-                std::memset(pixels.data() + layerBytes * static_cast<size_t>(layer), 255, layerBytes);
-            }
+            s_gpuArray.layerKeys[layer] = {desired[layer].key, desired[layer].version};
         }
-        g.texArray = VK::CreateTextureArrayRGBA(pixels.data(), size, size, layerCount);
+        s_texUpd.active = false;
+        s_texUpd.layoutChange = false;
+        s_texUpd.progress = 1.0f;
+        if (DEBUG_INFO_LV > 0) {
+            std::cout << "[RT] 纹理数组: 重建完成，层 " << layerCount << " (已加载 " << validLayerCount
+                      << ", 白色兜底 " << (textures.size() - validLayerCount) << "), 每层 "
+                      << size << "x" << size << " RGBA8 (RGB 线性化)" << std::endl;
+        }
+        return {true, true};
+    }
+
+    // ---- 布局不变：仅增量上传内容变化的层（旧层内容仍可安全渲染，无需暂停追踪）----
+    std::vector<uint32_t> todo;
+    for (uint32_t layer = 0; layer < layerCount; ++layer) {
+        const LayerDesired& d = desired[layer];
+        const auto& cur = s_gpuArray.layerKeys[layer];
+        if (cur.first == d.key && cur.second == d.version) continue;
+        if (cacheEntryMatches(d)) todo.push_back(layer);
+    }
+    size_t idx = 0;
+    size_t uploadedBatches = 0;
+    while (idx < todo.size()) {
+        if (uploadedBatches > 0 && elapsedMs() >= budgetMs) break;
+        std::vector<uint32_t> batch;
+        std::vector<const uint8_t*> ptrs;
+        size_t batchBytes = 0;
+        while (idx < todo.size() && batch.size() < kMaxLayersPerBatch &&
+               (batch.empty() || batchBytes + layerBytes <= kMaxUploadBytesPerBatch)) {
+            const uint32_t layer = todo[idx++];
+            auto cit = s_layerCache.find(desired[layer].key);
+            if (cit == s_layerCache.end() || cit->second.bytes.size() != layerBytes) continue;
+            batch.push_back(layer);
+            ptrs.push_back(cit->second.bytes.data());
+            batchBytes += layerBytes;
+        }
+        if (batch.empty()) break;
+        VK::UpdateTextureArrayLayers(g.texArray, batch.data(), ptrs.data(),
+                                     static_cast<uint32_t>(batch.size()), size, size);
+        for (uint32_t layer : batch) {
+            s_gpuArray.layerKeys[layer] = {desired[layer].key, desired[layer].version};
+        }
+        ++uploadedBatches;
+    }
+    bool allUploaded = true;
+    size_t uploadedValidCount = 0;
+    for (uint32_t layer = 0; layer < layerCount; ++layer) {
+        const LayerDesired& d = desired[layer];
+        const auto& cur = s_gpuArray.layerKeys[layer];
+        const bool same = (cur.first == d.key && cur.second == d.version);
+        if (!same) allUploaded = false;
+        if (d.valid && same) ++uploadedValidCount;
+    }
+    const float uploadFrac = validLayerCount > 0
+        ? static_cast<float>(uploadedValidCount) / static_cast<float>(validLayerCount) : 1.0f;
+    s_texUpd.progress = std::clamp(0.5f * cacheFrac + 0.5f * uploadFrac, 0.0f, 1.0f);
+    if (allUploaded) {
         g.texArraySize = size;
         g.textureLayers = layerCount;
-
-        if (g.texArray) {
-            s_gpuArray.arr = g.texArray;
-            s_gpuArray.size = size;
-            s_gpuArray.layers = layerCount;
-            s_gpuArray.layerKeys.resize(layerCount);
-            for (uint32_t layer = 0; layer < layerCount; ++layer)
-                s_gpuArray.layerKeys[layer] = layerKeyOf(layer);
+        s_texUpd.active = false;
+        s_texUpd.progress = 1.0f;
+        if (DEBUG_INFO_LV > 1) {
+            std::cout << "[RT] 纹理数组增量更新完成: 层 " << layerCount << " (已加载 " << validLayerCount << ")"
+                      << ", 每层 " << size << "x" << size << std::endl;
         }
+        return {true, true};
     }
-
-    if (DEBUG_INFO_LV > 0) {
-        std::cout << "[RT] 纹理数组: 层 " << layerCount << " (已加载 " << loaded
-                  << ", 白色兜底 " << (textures.size() - loaded) << ")"
-                  << ", 每层 " << size << "x" << size << " RGBA8 (RGB 线性化)"
-                  << std::endl;
-    }
+    return {false, g.texArray != 0};
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -716,6 +886,41 @@ const PathTracerStats& PathTracer::Stats() {
     return g.stats;
 }
 
+VK::DisplaySetup PathTracer::MakeDisplaySetup() {
+    const PathTracerSettings& s = Settings();
+    VK::DisplaySetup d;
+    d.exposure = std::clamp(s.exposure, 0.01f, 16.0f);
+    d.toneMap = std::clamp(s.toneMapMode, 0, 2);
+    d.saturation = std::clamp(s.saturation, 0.0f, 3.0f);
+    d.contrast = std::clamp(s.contrast, 0.25f, 2.0f);
+    d.bloomEnabled = s.bloomEnabled;
+    d.bloomIntensity = std::clamp(s.bloomIntensity, 0.0f, 4.0f);
+    d.bloomThreshold = std::clamp(s.bloomThreshold, 0.0f, 8.0f);
+    d.bloomRadius = std::clamp(s.bloomRadius, 0.0f, 1.0f);
+    d.dofEnabled = s.dofEnabled;
+    d.dofAutoFocus = s.dofAutoFocus;
+    d.dofFocusDistance = std::clamp(s.dofFocusDistance, 0.1f, 500.0f);
+    d.dofAperture = std::clamp(s.dofAperture, 0.0f, 1.0f);
+    d.dofMaxRadiusPx = std::clamp(s.dofMaxRadiusPx, 0.0f, 32.0f);
+    d.motionBlurEnabled = s.motionBlurEnabled;
+    d.motionBlurStrength = std::clamp(s.motionBlurStrength, 0.0f, 1.5f);
+    d.fogEnabled = s.fogEnabled;
+    d.fogDensity = std::clamp(s.fogDensity, 0.0f, 0.2f);
+    d.fogMaxOpacity = std::clamp(s.fogMaxOpacity, 0.0f, 1.0f);
+    d.fogColorR = std::clamp(s.fogColor[0], 0.0f, 4.0f);
+    d.fogColorG = std::clamp(s.fogColor[1], 0.0f, 4.0f);
+    d.fogColorB = std::clamp(s.fogColor[2], 0.0f, 4.0f);
+    d.lightShaftIntensity = std::clamp(s.lightShaftIntensity, 0.0f, 3.0f);
+    d.lightShaftDecay = std::clamp(s.lightShaftDecay, 0.5f, 0.999f);
+    d.lightShaftThreshold = std::clamp(s.lightShaftThreshold, 0.0f, 8.0f);
+    d.lensEffectsEnabled = s.lensEffectsEnabled;
+    d.vignette = std::clamp(s.vignette, 0.0f, 1.0f);
+    d.chromaticAberration = std::clamp(s.chromaticAberration, 0.0f, 1.0f);
+    d.filmGrain = std::clamp(s.filmGrain, 0.0f, 0.2f);
+    d.lensFlareIntensity = std::clamp(s.lensFlareIntensity, 0.0f, 1.0f);
+    return d;
+}
+
 bool PathTracer::AiDenoiseAvailable() {
     // AI降噪：已接入NVIDIA DLSS Ray Reconstruction（NGX动态加载，RTX 20系+）。
     // 运行库位于程序目录或PDT-C/bin（nvngx.dll / nvngx_dlssd.dll）；设备或运行库不满足时返回false。
@@ -733,6 +938,18 @@ bool PathTracer::IsReady() {
 
 void PathTracer::RequestReset() {
     Settings().resetRequested = true;
+}
+
+bool PathTracer::IsTextureUpdatePending() {
+    return s_texUpd.active;
+}
+
+float PathTracer::GetTextureUpdateProgress() {
+    return s_texUpd.active ? std::clamp(s_texUpd.progress, 0.0f, 1.0f) : 1.0f;
+}
+
+bool PathTracer::IsSyncedWithTlas(uint64_t tlasGeneration) {
+    return tlasGeneration != 0 && g.lastTlasGeneration == tlasGeneration && !s_texUpd.active;
 }
 
 void PathTracer::Release() {
@@ -758,6 +975,7 @@ void PathTracer::Release() {
     s_layerCache.clear();
     if (g.materialBuf) { VK::DestroyBuffer(g.materialBuf); g.materialBuf = 0; }
     if (g.lightBuf) { VK::DestroyBuffer(g.lightBuf); g.lightBuf = 0; }
+    if (g.volumeBuf) { VK::DestroyBuffer(g.volumeBuf); g.volumeBuf = 0; }
     if (g.instanceMotionBuf) { VK::DestroyBuffer(g.instanceMotionBuf); g.instanceMotionBuf = 0; }
     if (g.ptUbo) { VK::DestroyBuffer(g.ptUbo); g.ptUbo = 0; }
     if (g.exposureSamplesBuf) { VK::DestroyBuffer(g.exposureSamplesBuf); g.exposureSamplesBuf = 0; }
@@ -809,42 +1027,16 @@ float PathTracer::PrewarmTexturesStep(const GeometrySnapshot& geometry) {
         g.materialCount = materials.size();
         s_prewarmMatDone = true;
     }
+    // 分帧构建层缓存并分批上传纹理数组（每帧有限预算，避免大场景加载时一次性同步重建卡住画面）
     const std::vector<TexturePtr>& textures = geometry.GetTextures();
-    const int size = (textures.size() > kTextureArrayHighLayerThreshold)
-                         ? kTextureArrayLowSize : kTextureArrayMaxSize;
-    const size_t layerBytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
-    while (s_prewarmIndex < textures.size()) {
-        const TexturePtr& tex = textures[s_prewarmIndex];
-        const size_t index = s_prewarmIndex++;
-        if (!tex || !tex->m_Valid.load() || tex->State.load() != Texture::LoadState::Ready ||
-            tex->ID.load() == 0) {
-            continue;
+    const uint64_t textureHash = HashTextures(textures);
+    if (textureHash != g.textureHash || g.texArray == 0 || s_texUpd.active) {
+        const TexStepResult step = StepTextureArrayUpdate(textures, textureHash, 8.0);
+        if (!step.done) {
+            return std::clamp(s_texUpd.progress, 0.0f, 0.99f);
         }
-        const string key = LayerCacheKey(tex, size);
-        const uint64_t ver = tex->ContentVersion.load(std::memory_order_acquire);
-        const uint32_t texId = tex->ID.load();
-        auto it = s_layerCache.find(key);
-        const bool need = (it == s_layerCache.end()) || it->second.size != size ||
-                          it->second.bytes.size() != layerBytes ||
-                          it->second.version != ver || it->second.texId != texId;
-        if (need) {
-            std::vector<uint8_t> bytes;
-            if (BuildLayerBytes(tex, size, bytes)) {
-                LayerCacheEntry e;
-                e.bytes = std::move(bytes);
-                e.version = ver;
-                e.texId = texId;
-                e.size = size;
-                s_layerCache[key] = std::move(e);
-            }
-            const float progress = static_cast<float>(s_prewarmIndex) /
-                                   static_cast<float>(std::max<size_t>(textures.size(), 1));
-            return std::clamp(progress, 0.0f, 0.99f);
-        }
+        g.textureHash = textureHash;
     }
-    // 所有贴图已缓存：上传纹理数组（全量重建或按层增量，均为毫秒级）
-    UploadTextureArray(textures);
-    g.textureHash = HashTextures(textures);
     s_prewarmGeometry = nullptr;
     s_prewarmIndex = 0;
     s_prewarmMatDone = false;
@@ -853,7 +1045,8 @@ float PathTracer::PrewarmTexturesStep(const GeometrySnapshot& geometry) {
 
 void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                         const Camera* camera, const PathTracerEnv& env,
-                        const std::vector<RTLight>& lights) {
+                        const std::vector<RTLight>& lights,
+                        const std::vector<RTVolume>& volumes) {
     if (!camera || !tlas.IsValid() || geometry.IsEmpty()) return;
     if (!VK::IsReady()) return;
 
@@ -902,13 +1095,19 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     }
     if (!g.materialBuf) return;
 
-    // ----------2.漫反射纹理数组：场景纹理集合或上传状态变化时重建----------
+    // ----------2.漫反射纹理数组：分帧增量更新（大模型导入/卸载时避免一次性重建/上传卡住主线程）----------
     const std::vector<TexturePtr>& textures = geometry.GetTextures();
     const uint64_t textureHash = HashTextures(textures);
-    const bool texturesChanged = (textureHash != g.textureHash) || (g.texArray == 0);
+    const bool texturesChanged = (textureHash != g.textureHash) || (g.texArray == 0) || s_texUpd.active;
+    bool textureUpdateCompleted = false;
     if (texturesChanged) {
-        UploadTextureArray(textures);
-        g.textureHash = textureHash;
+        const TexStepResult step = StepTextureArrayUpdate(textures, textureHash, 6.0);
+        if (step.done) {
+            g.textureHash = textureHash;
+            textureUpdateCompleted = true;
+        }
+        // 布局切换（层数/尺寸变化）期间旧数组无法匹配新材质的纹理索引：跳过本帧追踪（由全屏进度遮罩覆盖）
+        if (!step.canRender) return;
     }
     if (!g.texArray) return;
 
@@ -921,6 +1120,15 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     }
     if (!g.lightBuf) UploadLights(lights);
 
+    // ----------3.5参与介质体积SSBO：体积列表变化时上传（并重置累积/历史）----------
+    const uint64_t volumeHash = HashVolumes(volumes);
+    const bool volumesChanged = (volumeHash != g.volumeHash) || (volumes.size() != g.volumeCount);
+    if (volumesChanged) {
+        UploadVolumes(volumes);
+        g.volumeHash = volumeHash;
+    }
+    if (!g.volumeBuf) UploadVolumes(volumes);
+
     // ----------4.历史重置策略：区分渐进累积重置与NRD历史重置----------
     // -accumReset：清空渐进累积/样本计数（相机运动、任何几何快照变化等都会触发；无降噪模式使用）
     // -historyReset：场景内容/参数型变化（材质/纹理/灯光/环境/积分参数/显式重置/拓扑变化），
@@ -932,7 +1140,8 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     const bool geometryChanged = snapshotSwitched ||
                                  tlas.InstanceCount() != g.lastInstanceCount ||
                                  tlas.TriangleCount() != g.lastTriangleCount;
-    bool accumReset = explicitReset || materialChanged || texturesChanged || lightsChanged || !g.hasSnapshot;
+    bool accumReset = explicitReset || materialChanged || texturesChanged || textureUpdateCompleted ||
+                      lightsChanged || volumesChanged || !g.hasSnapshot;
     bool historyReset = accumReset;
     settings.resetRequested = false;
 
@@ -1019,6 +1228,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     ubo.maxDepth = maxDepth;
     ubo.materialCount = static_cast<int>(materials.size());
     ubo.lightCount = static_cast<int>(g.lightCount);
+    ubo.volumeCount = static_cast<int>(g.volumeCount);
     ubo.enableDirectLighting = directLighting ? 1 : 0;
     ubo.enableRR = enableRR ? 1 : 0;
     ubo.rrStartDepth = rrStartDepth;
@@ -1136,6 +1346,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
 
     tlas.BindToSet(g.ptSet, 0);
     VK::UpdateStorageBuffer(g.ptSet, 14, tlas.GetNormalSSBO());
+    VK::UpdateStorageBuffer(g.ptSet, 28, tlas.GetTangentSSBO());
     VK::UpdateStorageBuffer(g.ptSet, 18, g.instanceMotionBuf);
     if (hwSupported) {
         const VK::AccelHandle boundAS = hwActive ? g.hwSceneAccel : (g.hwDummyAccel ? g.hwDummyAccel : g.hwSceneAccel);
@@ -1143,6 +1354,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     }
     VK::UpdateStorageBuffer(g.ptSet, 5, g.materialBuf);
     VK::UpdateStorageBuffer(g.ptSet, 6, g.lightBuf);
+    VK::UpdateStorageBuffer(g.ptSet, 27, g.volumeBuf);
     VK::UpdateSampledImage(g.ptSet, 7, VK::GetArrayView(g.texArray), VK::GetArraySampler(g.texArray));
     VK::UpdateStorageImage(g.ptSet, 8, VK::GetFloatView(g.accumImg));
     VK::UpdateStorageImage(g.ptSet, 9, VK::GetFloatView(g.gbufNormalRoughness));
@@ -1262,6 +1474,8 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                 VK::UpdateSampledImage(g.nrdCompSet, 5, VK::GetFloatView(g.nrdDiffuse), smp);
                 VK::UpdateSampledImage(g.nrdCompSet, 6, VK::GetFloatView(g.nrdSpecular), smp);
                 VK::UpdateUniformBuffer(g.nrdCompSet, 7, g.nrdCompositeUbo);
+                // 8：透射主命中像素绕过NRD，合成端直接读取渐进累积结果
+                VK::UpdateSampledImage(g.nrdCompSet, 8, VK::GetFloatView(g.accumImg), smp);
                 VK::DispatchCompute(g.nrdComposite, g.nrdCompSet, groupsX, groupsY, 1);
                 finalImg = g.nrdCompositeImg;
                 finalUseAccum = 0;
@@ -1381,8 +1595,25 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     // ----------7.提交显示选择：在EndFrame交换链通道中做曝光/色调映射/色彩调校/sRGB呈现----------
     const float saturation = std::clamp(settings.saturation, 0.0f, 3.0f);
     const float contrast = std::clamp(settings.contrast, 0.25f, 2.0f);
-    VK::PresentAccumulation(finalImg, effectiveExposure, finalUseAccum != 0, toneMapMode,
-                            saturation, contrast);
+    // 统一呈现：路径追踪实际曝光（含自动曝光）覆盖共享设置，Bloom与色调链在EndFrame统一执行
+    VK::DisplaySetup display = MakeDisplaySetup();
+    display.exposure = effectiveExposure;
+    display.toneMap = toneMapMode;
+    display.saturation = saturation;
+    display.contrast = contrast;
+    // 体积光束的高处光源屏幕位置：采用稳定的顶置近似（不随相机朝向突然切换），
+    // 避免方向光投影在特定角度从屏外跳到屏内时产生突兀的光束/残影变化。
+    display.sunScreenX = 0.5f;
+    display.sunScreenY = 0.16f;
+    display.sunVisibility = 1.0f;
+    VK::PostProcessContext post;
+    post.depth = g.gbufViewZ;
+    post.motion = g.gbufMotion;
+    post.depthMode = 1; // G1存储的是负viewZ；天空为大负值
+    post.nearZ = camera->frustumPlane.near_plane;
+    post.farZ = camera->frustumPlane.far_plane;
+    post.cameraMotion = false; // 路径追踪使用G-buffer逐像素运动向量（含动态物体/相机）
+    VK::PresentAccumulation(finalImg, display, finalUseAccum != 0, post);
 
     if (DEBUG_INFO_LV > 0 && (++g.logFrame == 1 || g.logFrame % 60 == 0)) {
         static const char* kToneNames[3] = {"ACES", "Reinhard", "Linear"};
@@ -1421,6 +1652,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                   << ", 色调映射 " << kToneNames[toneMapMode]
                   << ", 饱和度 " << std::fixed << std::setprecision(2) << saturation
                   << ", 对比度 " << contrast
+                  << ", Bloom " << (display.bloomEnabled ? ("开(" + std::to_string(display.bloomIntensity) + ")") : "关")
                   << ", 镜面强度 " << specularScale
                   << ", TLAS 实例 " << tlas.InstanceCount() << " / 三角形 " << tlas.TriangleCount()
                   << ", 纹理层 " << g.textureLayers

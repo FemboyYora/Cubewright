@@ -12,7 +12,9 @@
 #include "utils/font_defines.h"
 #include "scenes/scene_library.h"
 #include "ui/ui_system.h"
+#include "utils/paths.h"
 #include <ctime>
+#include <cctype>
 
 using TLS = Cubewright::Texture::LoadState;
 
@@ -37,16 +39,44 @@ string TimeGreeting() {
     return L("greeting.late");
 }
 
+bool IsBlankText(const string& s) {
+    for (unsigned char ch : s) {
+        if (!std::isspace(ch)) return false;
+    }
+    return true;
+}
+
 } // namespace
+
+namespace MainMenu {
+string MainMenuBase::DisplayText(const string& value) {
+    return IsBlankText(value) ? L("menu.unknown") : value;
+}
+string MainMenuBase::DisplayDescription(const string& value) {
+    return IsBlankText(value) ? L("menu.no_description") : value;
+}
+} // namespace MainMenu
 
 void MainMenuPanel::Init() {
     glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    RefreshSceneList();
+    m_greeting = TimeGreeting();
+}
 
+void MainMenuPanel::RefreshSceneList(const string& selectSceneID) {
     // 从场景管理器加载场景列表
     LoadScenelistFrom();
     // 加载场景预览图
     LoadScenePreviews();
-    m_greeting = TimeGreeting();
+    MainMenuBase::m_selectedScene = -1;
+    if (!selectSceneID.empty()) {
+        for (int i = 0; i < static_cast<int>(MainMenuBase::m_sceneList.size()); ++i) {
+            if (std::filesystem::path(MainMenuBase::m_sceneList[i].path).filename().string() == selectSceneID) {
+                MainMenuBase::m_selectedScene = i;
+                break;
+            }
+        }
+    }
 }
 
 void MainMenuPanel::LoadScenelistFrom() {
@@ -74,65 +104,24 @@ void MainMenuPanel::LoadScenelistFrom() {
 }
 
 void MainMenuPanel::LoadScenePreviews() {
-    // 从场景管理器获取所有场景
-    const auto& scenes = Scenes::Library().All();
-    
+    // 每个场景卡片：仅加载自己的预览图；缺失或加载失败时保持为空，由界面绘制纯色背景与图片占位图标
     for (auto& sceneItem : MainMenuBase::m_sceneList) {
-        // 查找对应的场景信息
-        bool found = false;
-        Scenes::SceneInfo sceneInfo;
-        
-        for (const auto& [id, scene] : scenes) {
-            if (scene->GetSceneInfo().resourcePath != sceneItem.path) continue;
-            
-            sceneInfo = scene->GetSceneInfo();
-            found = true;
-            break;
-        }
-        
-        if (!found) continue;
-        
-        // 尝试加载预览图
-        if (!sceneInfo.previewImage.empty()) {
-            try {
-                // 构建完整路径
-                string fullPath = sceneInfo.resourcePath + "/" + sceneInfo.previewImage;
-                
-                // 使用同步加载纹理
-                sceneItem.preview = TL::LoadSync(fullPath, "diffuse");
-                
-                // 如果加载失败，使用占位符
-                if (!sceneItem.preview || sceneItem.preview->State.load() != TLS::Ready) {
-                    CreatePlaceholderTexture(sceneItem, sceneInfo.id);
+        sceneItem.preview.reset();
+        TexturePtr preview;
+        if (!sceneItem.previewImage.empty()) {
+            const string fullPath = sceneItem.path + "/" + sceneItem.previewImage;
+            std::error_code ec;
+            if (fs::is_regular_file(fs::path(fullPath), ec) && !ec) {
+                try {
+                    preview = TL::LoadSync(fullPath, "diffuse");
+                    if (preview && preview->State.load() != TLS::Ready) preview.reset();
+                } catch (...) {
+                    preview.reset();
                 }
-            } catch (...) {
-                // 加载失败，使用占位符
-                CreatePlaceholderTexture(sceneItem, sceneInfo.id);
             }
-        // 没有预览图路径，使用占位符
-        } else CreatePlaceholderTexture(sceneItem, sceneInfo.id);
+        }
+        sceneItem.preview = preview;
     }
-}
-
-void MainMenuPanel::CreatePlaceholderTexture(SceneItem& sceneItem, const string& sceneId) {
-    // 创建1x1的纯色图像数据
-    auto imageData = std::make_shared<IL>();
-    imageData->width = 1;
-    imageData->height = 1;
-    imageData->channels = 4;
-    
-    // 生成随机颜色
-    unsigned char* data = new unsigned char[4]{
-        static_cast<unsigned char>(rand() % 200 + 55),
-        static_cast<unsigned char>(rand() % 200 + 55),
-        static_cast<unsigned char>(rand() % 200 + 55),
-        255
-    };
-    
-    imageData->data = std::unique_ptr<unsigned char[]>(data);
-    
-    // 使用纹理加载器创建纹理
-    sceneItem.preview = TL::CreateFromData(imageData, "placeholder_" + sceneId, "diffuse");
 }
 
 void MainMenuPanel::Render() {

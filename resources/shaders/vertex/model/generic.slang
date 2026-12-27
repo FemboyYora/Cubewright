@@ -3,6 +3,7 @@ struct VSIn {
     [[vk::location(0)]] float3 aPos;
     [[vk::location(1)]] float3 aNormal;
     [[vk::location(2)]] float2 aTexCoords;
+    [[vk::location(3)]] float3 aTangent;
     [[vk::location(4)]] float3 aEmitColor;
 };
 
@@ -13,6 +14,7 @@ struct VSOut {
     [[vk::location(2)]] float2 texCoords;
     [[vk::location(3)]] float4 fragPosLightSpace;
     [[vk::location(4)]] float3 emitColor;
+    [[vk::location(5)]] float3 tangent;
 };
 
 #include "../../common/model_ubo.slang"
@@ -26,6 +28,7 @@ VSOut main(VSIn inp) {
     o.normal = mul(normalMat, inp.aNormal);
     o.texCoords = inp.aTexCoords;
     o.emitColor = inp.aEmitColor;
+    o.tangent = mul(normalMat, inp.aTangent);
     o.fragPosLightSpace = mul(U.lightSpaceMatrix, worldPos);
     o.pos = mul(U.projection, mul(U.view, worldPos));
     return o;

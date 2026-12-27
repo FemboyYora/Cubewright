@@ -39,6 +39,10 @@ public:
     void Reset();
 
     bool IsReady() const { return m_buffer.IsValid(); }
+    // 几何快照是否已与当前场景完全同步（无在途重建、当前快照签名等于最新观察签名）
+    bool IsSyncedToScene() const {
+        return m_hasSignature && !m_job && m_observedSignature == m_sceneSignature;
+    }
     const GeometrySnapshot& Geometry() const { return m_geometry; }
     const TLASBuffer& GpuBuffer() const { return m_buffer; }
 

@@ -25,10 +25,10 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
    "lod": { "enabled": true, "ratios": [0.40, 0.15], "thresholds": [0.22, 0.07] }
    ```
    其中 ratios 为 LOD1/LOD2 相对原始顶点数的保留比例; thresholds 为屏幕空间覆盖率阈值(低于阈值切到更粗层级). 命令行 `-nolod` 可整体关闭 LOD 以便性能对比, `-debug2` 会输出各帧三角形分层统计.
-5. 路径追踪: 基于Vulkan计算着色器的迭代式蒙特卡洛路径追踪(支持 NEE 直接光采样、俄罗斯轮盘赌、纹理数组采样与 alpha 裁剪); 两级 TLAS/BLAS 加速结构, 场景模型/变换/网格变化时在 IO 线程异步重建; 降噪支持 NVIDIA NRD (REBLUR_DIFFUSE_SPECULAR, 带 G-buffer 与刚体运动向量) 与引导图 À-Trous 滤波; 自动曝光、ACES/Reinhard/Linear 色调映射与精确 sRGB 输出. 支持硬件加速(设置 > 图像 > 光追视图勾选): 设备支持 VK_KHR_acceleration_structure + VK_KHR_ray_query 时由 GPU 构建 BLAS/TLAS, 光线由 RT Core / Ray Accelerator 遍历(RayQuery), 否则选项置灰回退软件 BVH. 降噪模式列表中的 AI 降噪(DLSS RR): 通过 NVIDIA NGX 光线重建(DLSS Ray Reconstruction)对带噪 HDR 辐射度 + G-buffer(法线/粗糙度、线性深度、运动向量、漫反射/镜面反照率、镜面命中距离)直接降噪, 运行时动态加载随程序 bin 目录部署的 nvngx.dll / _nvngx.dll / nvngx_dlssd.dll, 仅 RTX 20 系及以上显卡可用, 不可用时选项置灰并回退 NRD; AMD FSR RR 仅支持 DX12 且需 RX 9000 系, 本Vulkan后端未接入. 另有光追混合模式(光追阴影 + AO)与主射线遍历调试视图. 设置 > 图像中可切换管线与全部参数.
+5. 路径追踪: 基于Vulkan计算着色器的迭代式蒙特卡洛路径追踪(支持 NEE 直接光采样、俄罗斯轮盘赌、纹理数组采样与 alpha 裁剪); 两级 TLAS/BLAS 加速结构, 场景模型/变换/网格变化时在 IO 线程异步重建; 降噪支持 NVIDIA NRD (REBLUR_DIFFUSE_SPECULAR, 带 G-buffer 与刚体运动向量) 与引导图 À-Trous 滤波; 自动曝光、ACES/Reinhard/Linear 色调映射与精确 sRGB 输出. 支持硬件加速(设置 > 图像 > 光追视图勾选): 设备支持 VK_KHR_acceleration_structure + VK_KHR_ray_query 时由 GPU 构建 BLAS/TLAS, 光线由 RT Core / Ray Accelerator 遍历(RayQuery), 否则选项置灰回退软件 BVH. 降噪模式列表中的 AI 降噪(DLSS RR): 通过 NVIDIA NGX 光线重建(DLSS Ray Reconstruction)对带噪 HDR 辐射度 + G-buffer(法线/粗糙度、线性深度、运动向量、漫反射/镜面反照率、镜面命中距离)直接降噪, 运行时动态加载随程序 bin 目录部署的 nvngx.dll / _nvngx.dll / nvngx_dlssd.dll, 仅 RTX 20 系及以上显卡可用, 不可用时选项置灰并回退 NRD; AMD FSR RR 仅支持 DX12 且需 RX 9000 系, 本Vulkan后端未接入. 另有光追混合模式(光追阴影 + AO)与主射线遍历调试视图. 设置 > 图像中可切换管线与全部参数. 材质完整支持MTL贴图映射(map_Kd基础色/map_Ks镜面/map_Bump法线或高程凹凸/map_d透明裁剪/map_Ka环境遮蔽/map_refl反射/map_Pr粗糙度/map_Ke自发光; 光栅与路径追踪共享贴图语义). 光栅/混合/路径追踪共用统一PBR材质参数(baseColor/specular/emission/metallic/roughness/opacity)及高级材质参数(透射/折射率/清漆/绒面/各向异性/毛绒; 路径追踪采用菲涅尔反射折射/清漆反射/各向异性高光/绒面毛绒掠射瓣, 光栅端以环境反射/清漆高光/绒面边缘光近似)与统一线性HDR后处理栈: 景深(深度CoC/自动对焦/光圈/最大虚化半径) → 运动模糊(路径追踪G-buffer运动向量/光栅与混合相机重投影) → 体积雾与屏幕空间体积光束 → Bloom(1/4分辨率阈值提取+加权模糊) → 镜头效果(色散/眩光/暗角/胶片颗粒) → 曝光 → ACES/Reinhard/Linear色调映射 → 精确sRGB → 饱和度/对比度 → 抖动, 后处理参数在设置-图像的“色调映射与后处理”区域统一调整. 另新增大型室内演示场景“光迹博物馆”(Lumen-Museum): 中央大厅与六座主题展馆(反射/折射/织物/发光/清漆与各向异性/材质实验室), 由`.tools/build_museum_scene.py`程序化生成; 馆内建筑结构、展品、家具、灯具与贴图展板等已拆分为 154 个独立物品模型(各自带局部原点与缩略图), 可在模型列表中单独选中、移动、旋转、缩放、卸载或删除, 便于自定义布展; 墙面/地面抹灰、地毯、水磨石与木地板材质配有视差高度图(map_Bump + 视差遮挡映射POM, 光栅与路径追踪一致), 模型卸载状态随场景保存到.cwscene(loaded字段)且退出场景时提示保存, 场景预览图为引擎路径追踪实时渲染截图; 光学工坊同样拆分为 51 个独立模型与 10 盏独立灯光预制体; 几何体预制体(立方体/球体/三棱锥)支持金属/玻璃/毛绒/清漆等材质预设及反射/折射/透光/清漆/绒面/毛绒细节参数, 预设库与预制体列表统一显示几何体与各类光源预览图; F3面板新增“显示光源”勾选项, 开启后在各光源位置绘制高亮立方体线框, 鼠标选中的物体则显示高亮包围盒线框; 材质面板标签与滑条分列显示并增加“无”预设, 自定义模型在预设库/预制体列表中显示缩略图, 模型与预制体详情页展示描述与“打开文件夹”按钮; 详情预览复用统一材质/贴图映射, 光栅化金属保留基础色与环境反射不再发黑. 
 
 ## TODO
-1. ~~实现全局光照(屏幕光遮蔽): 包括阴影, 全局光照衰减, 全局光照遮挡, 全局光照反射等~~ (已实现路径追踪与光追阴影/AO 混合; 屏幕空间后处理如 Bloom/体积光/SSR 待续).
+1. ~~实现全局光照(屏幕光遮蔽): 包括阴影, 全局光照衰减, 全局光照遮挡, 全局光照反射等~~ (已实现路径追踪、光追阴影/AO混合、完整后处理栈(景深/运动模糊/体积雾与光束/Bloom/镜头效果); SSR待续).
 2. 骨骼与动画系统: 实现了骨骼系统(基于Assimp库), 包括骨骼重定向、绑定、关键帧、线性/非线性动画等.
 3. 物理引擎: 实现基本的物理引擎(基于Bullet库), 包括刚体、碰撞体、触发体、摩擦力、重力、弹簧、滑动摩擦力、碰撞反馈、碰撞检测等.
 4. 性能优化
@@ -175,7 +175,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
     ├── prefabs/ (预制体资源)
     ├── textures/ (纹理文件)
     ├── scenes/ (场景文件)
-    │   └── (场景文件夹，如 Cornell-Box、Flat-Grassland、Forest-Night等)
+    │   └── (场景文件夹，如 Lumen-Museum、Cornell-Box、Flat-Grassland、Forest-Night等)
     │       ├── scene_info.json (场景配置文件)
     │       ├── preview.png (场景预览图)
     │       ├── data/

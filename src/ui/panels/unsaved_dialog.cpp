@@ -101,7 +101,20 @@ void Render() {
     }
     if (!s_Opened) return;
 
-    ImGui::SetNextWindowSize(ImVec2(US::S(520.0f), US::S(240.0f)), ImGuiCond_Always);
+    // 中英文文案宽度差异较大：弹窗宽度适当放宽，正文按可用宽度自动换行，
+    // 窗口高度再按换行后的文本高度计算，避免英文长句被右边界裁切。
+    const string msg = L("dialog.unsaved_msg");
+    const string warn = L("dialog.unsaved_warn");
+    const float btnH = US::S(50.0f);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float popupW = US::S(620.0f);
+    const float wrapW = std::max(1.0f, popupW - style.WindowPadding.x * 2.0f);
+    const float msgH = ImGui::CalcTextSize(msg.c_str(), nullptr, false, wrapW).y;
+    const float warnH = ImGui::CalcTextSize(warn.c_str(), nullptr, false, wrapW).y;
+    const float popupH = std::max(US::S(240.0f),
+        ImGui::GetFrameHeight() + style.WindowPadding.y * 2.0f + msgH + warnH + btnH
+        + style.ItemSpacing.y * 4.0f + US::S(18.0f));
+    ImGui::SetNextWindowSize(ImVec2(popupW, popupH), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     // p_open传NULL：关闭状态完全由我们自己管理
     if (!ImGui::BeginPopupModal(Title().c_str(), NULL,
@@ -109,10 +122,11 @@ void Render() {
         return;
     }
 
-    ImGui::Text("%s", L("dialog.unsaved_msg").c_str());
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextWrapped("%s", msg.c_str());
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                       "%s", L("dialog.unsaved_warn").c_str());
+    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "%s", warn.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();

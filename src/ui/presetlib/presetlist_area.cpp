@@ -5,6 +5,7 @@
 #include "ui/presetlib/paralist_area.h"
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
+#include "ui/prefab_previews.h"
 #include "utils/graphic_drawing.inl"
 
 namespace Cubewright::UI {
@@ -165,19 +166,31 @@ void PresetlistArea::DrawPresetCard(const char* name, int id, float width, float
         draw_list->AddText(ImVec2(lx, ly), textColor, lines[li].c_str());
     }
 
-    // 图标：放在卡片上部居中，与下方文字分离
-    const auto& presets = Prefabs::AllPresets();
-    bool isLight = (id >= 0 && id < static_cast<int>(presets.size())) && presets[id].category == 2;
-    const float icon_size = std::min(width * 0.5f, height * 0.34f);
-    const ImVec2 center(p.x + width * 0.5f, p.y + height * 0.32f);
-    if (isLight) {
-        draw_list->AddCircleFilled(center, icon_size * 0.45f, ImColor(Theme::TextGold()));
+    // 预览图：几何体与光源使用真实绘制的透明PNG预览图；缺失时回退到旧版简易图形
+    const unsigned long long previewId = PrefabPreviews::ImGuiTextureIdForPreset(id);
+    const float icon_size = std::min(width * 0.72f, height * 0.46f);
+    const ImVec2 center(p.x + width * 0.5f, p.y + height * 0.33f);
+    if (previewId != 0) {
+        const float pad = US::S(6.0f);
+        const ImVec2 imgMin(center.x - icon_size * 0.5f, center.y - icon_size * 0.5f);
+        const ImVec2 imgMax(center.x + icon_size * 0.5f, center.y + icon_size * 0.5f);
+        Utils::AddRectFilledRounded(draw_list,
+            ImVec2(imgMin.x - pad, imgMin.y - pad), ImVec2(imgMax.x + pad, imgMax.y + pad),
+            Theme::PreviewBg(), US::S(8.0f));
+        draw_list->AddImageRounded((ImTextureID)(intptr_t)previewId, imgMin, imgMax,
+            ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(6.0f));
     } else {
-        ImVec2 a(center.x - icon_size*0.4f, center.y - icon_size*0.25f);
-        ImVec2 b(center.x + icon_size*0.4f, center.y - icon_size*0.25f);
-        ImVec2 c(center.x + icon_size*0.4f, center.y + icon_size*0.3f);
-        ImVec2 d(center.x - icon_size*0.4f, center.y + icon_size*0.3f);
-        draw_list->AddQuadFilled(a, b, c, d, Theme::CardIcon());
+        const auto& presets = Prefabs::AllPresets();
+        bool isLight = (id >= 0 && id < static_cast<int>(presets.size())) && presets[id].category == 2;
+        if (isLight) {
+            draw_list->AddCircleFilled(center, icon_size * 0.45f, ImColor(Theme::TextGold()));
+        } else {
+            ImVec2 a(center.x - icon_size*0.4f, center.y - icon_size*0.25f);
+            ImVec2 b(center.x + icon_size*0.4f, center.y - icon_size*0.25f);
+            ImVec2 c(center.x + icon_size*0.4f, center.y + icon_size*0.3f);
+            ImVec2 d(center.x - icon_size*0.4f, center.y + icon_size*0.3f);
+            draw_list->AddQuadFilled(a, b, c, d, Theme::CardIcon());
+        }
     }
 
     ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + height));

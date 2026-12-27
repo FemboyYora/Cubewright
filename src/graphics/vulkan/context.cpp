@@ -396,11 +396,20 @@ bool CreateDescriptorLayouts() {
     const VkDescriptorType ACCEL = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 
     g->modelUboLayout = mk({{0, UBOD, 1, VF, nullptr}});
-    g->modelTexLayout = mk({{0, CIS, 1, F, nullptr}});
+    // 模型材质贴图集（set1）：map_Kd/map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr
+    g->modelTexLayout = mk({{0, CIS, 1, F, nullptr}, {1, CIS, 1, F, nullptr}, {2, CIS, 1, F, nullptr},
+                            {3, CIS, 1, F, nullptr}, {4, CIS, 1, F, nullptr}, {5, CIS, 1, F, nullptr},
+                            {6, CIS, 1, F, nullptr}, {7, CIS, 1, F, nullptr}});
     g->copyLayout = mk({{0, CIS, 1, F, nullptr}});
-    g->displayLayout = mk({{0, CIS, 1, F, nullptr}});
+    // 统一显示：0场景HDR/累积图像，1Bloom结果（RGBA16F）
+    g->displayLayout = mk({{0, CIS, 1, F, nullptr}, {1, CIS, 1, F, nullptr}});
     g->debugLayout = mk({{0, CIS, 1, F, nullptr}, {1, CIS, 1, F, nullptr}});
     g->hybridLayout = mk({{0, CIS, 1, F, nullptr}, {1, CIS, 1, F, nullptr}});
+    // Bloom计算：0源图像采样，1Bloom结果存储图像（RGBA16F），2Bloom参数UBO
+    g->bloomLayout = mk({{0, CIS, 1, C, nullptr}, {1, SIMG, 1, C, nullptr}, {2, UBO, 1, C, nullptr}});
+    // 后处理栈计算：0场景HDR采样，1深度采样，2运动向量采样，3后处理输出存储图像（RGBA16F），4参数UBO
+    g->postFxLayout = mk({{0, CIS, 1, C, nullptr}, {1, CIS, 1, C, nullptr}, {2, CIS, 1, C, nullptr},
+                          {3, SIMG, 1, C, nullptr}, {4, UBO, 1, C, nullptr}});
 
     // 路径追踪描述符集（与rt_path_trace.slang的绑定约定一致）：
     //   0..6SSBO（TLAS节点/实例/BLAS节点/三角形/UV/材质/灯光），7sampler2DArray纹理数组，
@@ -421,6 +430,10 @@ bool CreateDescriptorLayouts() {
     if (g->supportsRayTracing) pt.push_back({19, ACCEL, 1, C, nullptr});
     // DLSS RR引导缓冲（颜色/漫反射反照率/镜面反照率/法线+粗糙度/线性深度/运动向量/镜面命中距离）
     for (uint32_t i = 20; i <= 26; ++i) pt.push_back({i, SIMG, 1, C, nullptr});
+    // 参与介质体积SSBO（均匀AABB体积：透射率/单次散射入射，丁达尔效应）
+    pt.push_back({27, SSBO, 1, C, nullptr});
+    // 三角形角点切线SSBO（法线/凹凸贴图TBN）
+    pt.push_back({28, SSBO, 1, C, nullptr});
     g->ptLayout = mk(pt);
 
     // À-Trous降噪描述符集：0输入辐射度，1G0法线+粗糙度，2G1viewZ，3G3albedo+命中掩码，
@@ -444,19 +457,21 @@ bool CreateDescriptorLayouts() {
 
     // NRD合成描述符集：0NRD diffuse输出（RGBA16F，YCoCg，已解调），1NRD specular输出（RGBA16F，YCoCg），
     // 2emission/天空（RGBA16F，a=命中掩码），3合成输出（RGBA32F线性辐射度），4G3albedo（RGBA16F，重调制），
-    // 5/6本帧原始NRD噪声输入（降噪强度0..1混合），7合成参数UBO（blend）
+    // 5/6本帧原始NRD噪声输入（降噪强度0..1混合），7合成参数UBO（blend），
+    // 8渐进累积缓冲（RGBA32F，rgb=辐射度和/a=样本数；透射材质主命中绕过NRD时直接输出）
     g->nrdCompLayout = mk({{0, CIS, 1, C, nullptr}, {1, CIS, 1, C, nullptr},
                            {2, CIS, 1, C, nullptr}, {3, SIMG, 1, C, nullptr},
                            {4, CIS, 1, C, nullptr}, {5, CIS, 1, C, nullptr},
-                           {6, CIS, 1, C, nullptr}, {7, UBO, 1, C, nullptr}});
+                           {6, CIS, 1, C, nullptr}, {7, UBO, 1, C, nullptr},
+                           {8, CIS, 1, C, nullptr}});
 
     // 自动曝光亮度采样：0最终HDR图像，164x64对数亮度样本（SSBO），2采样参数（UBO）
     g->exposureLayout = mk({{0, CIS, 1, C, nullptr}, {1, SSBO, 1, C, nullptr},
                             {2, UBO, 1, C, nullptr}});
 
     if (!g->modelUboLayout || !g->modelTexLayout || !g->copyLayout || !g->displayLayout ||
-        !g->debugLayout || !g->hybridLayout || !g->ptLayout || !g->denoiseLayout || !g->primaryLayout ||
-        !g->hybridOccLayout || !g->nrdCompLayout || !g->exposureLayout)
+        !g->debugLayout || !g->hybridLayout || !g->bloomLayout || !g->postFxLayout || !g->ptLayout || !g->denoiseLayout ||
+        !g->primaryLayout || !g->hybridOccLayout || !g->nrdCompLayout || !g->exposureLayout)
         return false;
 
     // 模型管线布局（set0=动态UBO，set1=漫反射贴图）
@@ -499,8 +514,10 @@ bool CreateDescriptorPoolAndSets() {
     g->setDisplay = AllocSetInternal(g->displayLayout);
     g->setDebug = AllocSetInternal(g->debugLayout);
     g->setHybrid = AllocSetInternal(g->hybridLayout);
+    g->setBloom = AllocSetInternal(g->bloomLayout);
+    g->setPostFx = AllocSetInternal(g->postFxLayout);
     g->arenaSet = AllocSetInternal(g->modelUboLayout);
-    return g->setCopy && g->setDisplay && g->setDebug && g->setHybrid && g->arenaSet;
+    return g->setCopy && g->setDisplay && g->setDebug && g->setHybrid && g->setBloom && g->setPostFx && g->arenaSet;
 }
 
 bool CreateArenaAndQuad() {
@@ -583,6 +600,7 @@ void Shutdown() {
         vkDeviceWaitIdle(g->device);
         FlushPendingTextureDeletes();
         DestroyAllAccelerations();
+        DestroyPostProcess();
     }
 
     for (auto& kv : g->buffers) DestroyBufferObj(kv.second);
@@ -636,6 +654,8 @@ void Shutdown() {
         killDSL(g->displayLayout);
         killDSL(g->debugLayout);
         killDSL(g->hybridLayout);
+        killDSL(g->bloomLayout);
+        killDSL(g->postFxLayout);
         killDSL(g->ptLayout);
         killDSL(g->denoiseLayout);
         killDSL(g->primaryLayout);

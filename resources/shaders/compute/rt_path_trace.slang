@@ -4,12 +4,30 @@
 // 绑定约定与include/graphics/rt_gbuffer.h / rt_path_tracer.cpp保持一致。
 
 struct GpuMaterial {
-    float3 diffuse;
+    float3 baseColor;
     float opacity;
     float3 specular;
-    float shininess;
+    float roughness;
     float3 emission;
-    uint diffuseTexture;
+    float metallic;
+    float3 transmission;
+    float ior;
+    float sheen;
+    float sheenRoughness;
+    float clearcoat;
+    float clearcoatRoughness;
+    float anisotropy;
+    float anisotropyRotation;
+    float fur;
+    uint diffuseTexture;   // map_Kd
+    uint specularTexture;  // map_Ks
+    uint normalTexture;    // map_Bump（最高位0x80000000=灰度高程图）
+    uint opacityTexture;   // map_d
+    uint ambientTexture;   // map_Ka
+    uint reflectionTexture;// map_refl
+    uint roughnessTexture; // map_Pr
+    uint emissiveTexture;  // map_Ke
+    uint padEnd;           // 显式补齐到128字节，与C++ RTMaterial(sizeof=128)保持相同stride
 };
 
 struct GpuLight {
@@ -20,6 +38,15 @@ struct GpuLight {
     float4 spot;
     float4 areaRight;
     float4 areaUp;
+};
+
+// 参与介质体积（均匀、轴对齐盒）：用于丁达尔效应/光柱的体积散射。
+// boundsMin.xyz/boundsMax.xyz为世界空间AABB；boundsMin.w=消光系数sigma_t(1/m)；
+// albedo.rgb=散射反照率(颜色)，albedo.w=各向异性g（保留，当前等向散射）。
+struct GpuVolume {
+    float4 boundsMin;
+    float4 boundsMax;
+    float4 albedo;
 };
 
 struct PtParamsUBO {
@@ -36,6 +63,7 @@ struct PtParamsUBO {
     int uMaxDepth;
     int uMaterialCount;
     int uLightCount;
+    int uVolumeCount;
     int uEnableDirectLighting;
     int uEnableRR;
     int uRRStartDepth;
@@ -58,6 +86,8 @@ struct PtParamsUBO {
 [[vk::binding(4, 0)]] StructuredBuffer<float2> gUVs;
 [[vk::binding(5, 0)]] StructuredBuffer<GpuMaterial> gMaterials;
 [[vk::binding(6, 0)]] StructuredBuffer<GpuLight> gLights;
+[[vk::binding(27, 0)]] StructuredBuffer<GpuVolume> gVolumes;
+[[vk::binding(28, 0)]] StructuredBuffer<float4> gTangents;
 [[vk::binding(14, 0)]] StructuredBuffer<float4> gNormals;
 
 [[vk::binding(7, 0)]] Sampler2DArray<float4> uTextures;
@@ -107,6 +137,7 @@ struct PtParamsUBO {
 #define uMaxDepth            U.uMaxDepth
 #define uMaterialCount       U.uMaterialCount
 #define uLightCount          U.uLightCount
+#define uVolumeCount         U.uVolumeCount
 #define uEnableDirectLighting U.uEnableDirectLighting
 #define uEnableRR            U.uEnableRR
 #define uRRStartDepth        U.uRRStartDepth
@@ -173,14 +204,18 @@ struct HitInfo {
     float3 geoNormal;  // 三角形几何面法线（按原始绕序）
     uint material;
     float2 uv;
+    float3 tangent; // 插值世界空间切线（法线贴图TBN）
     uint instance; // TLAS实例下标（gInstances / gInstanceMotion的下标），动态物体运动向量用
 };
 
+// 材质不透明度：opacity因子 × map_Kd的alpha × map_d遮罩(R通道，灰度图定义黑透明白不透明)
 float MaterialAlpha(uint material, float2 uv) {
     if (int(material) >= uMaterialCount) return 1.0;
     const GpuMaterial m = gMaterials[material];
-    if (m.diffuseTexture == 0u) return 1.0;
-    return uTextures.SampleLevel(float3(uv, float(m.diffuseTexture)), 0).a;
+    float alpha = clamp(m.opacity, 0.0, 1.0);
+    if (m.diffuseTexture != 0u) alpha *= uTextures.SampleLevel(float3(uv, float(m.diffuseTexture)), 0).a;
+    if (m.opacityTexture != 0u) alpha *= uTextures.SampleLevel(float3(uv, float(m.opacityTexture)), 0).r;
+    return clamp(alpha, 0.0, 1.0);
 }
 
 #if !HW_RT
@@ -190,6 +225,7 @@ bool TraceScene(float3 ro, float3 rd, float tMax, bool anyHit, bool alphaTest, o
     hit.geoNormal = float3(0.0, 0.0, 0.0);
     hit.material = 0u;
     hit.uv = float2(0.0, 0.0);
+    hit.tangent = float3(0.0, 0.0, 0.0);
     hit.instance = 0u;
     bool found = false;
 
@@ -251,8 +287,12 @@ bool TraceScene(float3 ro, float3 rd, float tMax, bool anyHit, bool alphaTest, o
                             hit.t = t;
                             hit.normal = dot(interpN, interpN) > 1e-12 ? normalize(interpN) : geoN;
                             hit.geoNormal = geoN;
+                            const float3 interpT = gTangents[base].xyz * baryW
+                                                 + gTangents[base + 1u].xyz * baryU
+                                                 + gTangents[base + 2u].xyz * baryV;
                             hit.material = mi;
                             hit.uv = uv;
+                            hit.tangent = interpT;
                             hit.instance = instIdx;
                             if (anyHit) return true;
                             found = true;
@@ -365,6 +405,7 @@ bool QueryScene(float3 ro, float3 rd, float tMax, bool anyHit, out HitInfo hit) 
     hit.geoNormal = float3(0.0, 0.0, 0.0);
     hit.material = 0u;
     hit.uv = float2(0.0, 0.0);
+    hit.tangent = float3(0.0, 0.0, 0.0);
     hit.instance = 0u;
 
     RayDesc ray;
@@ -415,6 +456,9 @@ bool QueryScene(float3 ro, float3 rd, float tMax, bool anyHit, out HitInfo hit) 
                              + gNormals[base + 2u].xyz * bary.y;
         hit.normal = dot(interpN, interpN) > 1e-12 ? normalize(interpN) : geoN;
         hit.geoNormal = geoN;
+        hit.tangent = gTangents[base].xyz * baryW
+                    + gTangents[base + 1u].xyz * bary.x
+                    + gTangents[base + 2u].xyz * bary.y;
         return true;
     }
     return false;
@@ -449,28 +493,205 @@ float3 EnvironmentRadiance(float3 rd) {
     return lerp(uEnvGround, uEnvSky, h);
 }
 
+static const float3 GBUF_LUM = float3(0.2126, 0.7152, 0.0722);
+static const float GBUF_MIN_ROUGHNESS = 1.5 / 512.0;
+static const uint kNormalHeightFlag = 0x80000000u;
+
+float3 SampleMapLayer(uint layer, float2 uv) {
+    if (layer == 0u) return float3(1.0, 1.0, 1.0);
+    return uTextures.SampleLevel(float3(uv, float(layer & 0x7fffffffu)), 0).rgb;
+}
+
 float3 MaterialAlbedo(GpuMaterial mat, float2 uv) {
     if (mat.diffuseTexture != 0u) {
         return max(uTextures.SampleLevel(float3(uv, float(mat.diffuseTexture)), 0).rgb, float3(0.0, 0.0, 0.0));
     }
-    return max(mat.diffuse, float3(0.0, 0.0, 0.0));
+    return max(mat.baseColor, float3(0.0, 0.0, 0.0));
 }
 
-static const float3  GBUF_LUM = float3(0.2126, 0.7152, 0.0722);
-static const float GBUF_MIN_ROUGHNESS = 1.5 / 512.0;
-static const float GBUF_MISS_VIEWZ_SCALE = 2.0;
+// 与光栅端一致的金属度混合（无贴图调制版本）
+float3 MaterialSpecular(GpuMaterial mat, float3 albedo) {
+    return lerp(max(mat.specular, float3(0.0, 0.0, 0.0)), max(albedo, float3(0.0, 0.0, 0.0)),
+                clamp(mat.metallic, 0.0, 1.0));
+}
+
+// 贴图映射调制后的镜面F0：map_Ks（镜面颜色/强度遮罩）× map_refl（反射遮罩）
+float3 MaterialSpecularAt(GpuMaterial mat, float3 albedo, float2 uv) {
+    float3 f0 = MaterialSpecular(mat, albedo);
+    if (mat.specularTexture != 0u) f0 *= max(SampleMapLayer(mat.specularTexture, uv), float3(0.0, 0.0, 0.0));
+    if (mat.reflectionTexture != 0u) f0 *= max(SampleMapLayer(mat.reflectionTexture, uv), float3(0.0, 0.0, 0.0));
+    return max(f0, float3(0.0, 0.0, 0.0));
+}
+
+float MaterialShininess(GpuMaterial mat) {
+    const float r = clamp(mat.roughness, 0.04, 1.0);
+    return clamp(2.0 / (r * r) - 2.0, 1.0, 2048.0);
+}
+
+float ShininessFromRoughness(float rough) {
+    const float r = clamp(rough, 0.04, 1.0);
+    return clamp(2.0 / (r * r) - 2.0, 1.0, 2048.0);
+}
+
+float MaterialTransmissionMax(GpuMaterial mat) {
+    return clamp(max(mat.transmission.r, max(mat.transmission.g, mat.transmission.b)), 0.0, 1.0);
+}
 
 float MaterialRoughness(GpuMaterial mat) {
-    const float n = max(mat.shininess, 1.0);
-    return clamp(sqrt(2.0 / (n + 2.0)), GBUF_MIN_ROUGHNESS, 1.0);
+    return clamp(mat.roughness, GBUF_MIN_ROUGHNESS, 1.0);
 }
 
+// map_Pr粗糙度贴图（取R通道）乘基础粗糙度
+float MaterialRoughnessAt(GpuMaterial mat, float2 uv) {
+    float r = clamp(mat.roughness, 0.04, 1.0);
+    if (mat.roughnessTexture != 0u) {
+        r *= clamp(uTextures.SampleLevel(float3(uv, float(mat.roughnessTexture)), 0).r, 0.02, 1.0);
+    }
+    return clamp(r, GBUF_MIN_ROUGHNESS, 1.0);
+}
+
+// map_Ke自发光贴图乘emission因子
+float3 MaterialEmissionAt(GpuMaterial mat, float2 uv) {
+    float3 e = max(mat.emission, float3(0.0, 0.0, 0.0));
+    if (mat.emissiveTexture != 0u) e *= max(SampleMapLayer(mat.emissiveTexture, uv), float3(0.0, 0.0, 0.0));
+    return e;
+}
+
+// map_Ka环境光/遮蔽贴图（取R通道）：作为漫反射albde的AO近似
+float MaterialAOAt(GpuMaterial mat, float2 uv) {
+    if (mat.ambientTexture == 0u) return 1.0;
+    return clamp(uTextures.SampleLevel(float3(uv, float(mat.ambientTexture)), 0).r, 0.0, 1.0);
+}
+
+// map_Bump：切线空间法线图（RGB→[-1,1]）或灰度高程图（邻域高度差构造法线）；TBN由命中点插值切线构造
+float3 MaterialNormalAt(GpuMaterial mat, float3 N, float3 tangent, float2 uv) {
+    if (mat.normalTexture == 0u) return N;
+    N = normalize(N);
+    float3 T = tangent - N * dot(tangent, N);
+    if (dot(T, T) < 1e-10) {
+        const float3 up = abs(N.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        T = cross(up, N);
+    }
+    T = normalize(T);
+    const float3 B = normalize(cross(N, T));
+    float3 n;
+    if ((mat.normalTexture & kNormalHeightFlag) != 0u) {
+        const float eps = 1.0 / 256.0;
+        const float hC = SampleMapLayer(mat.normalTexture, uv).r;
+        const float hU = SampleMapLayer(mat.normalTexture, uv + float2(eps, 0.0)).r;
+        const float hV = SampleMapLayer(mat.normalTexture, uv + float2(0.0, eps)).r;
+        n = normalize(float3((hC - hU) * 9.0, (hC - hV) * 9.0, 1.0));
+    } else {
+        n = SampleMapLayer(mat.normalTexture, uv) * 2.0 - 1.0;
+        n.z = max(n.z, 0.05);
+        n = normalize(n);
+    }
+    return normalize(T * n.x + B * n.y + N * n.z);
+}
+
+// 视差遮挡映射(POM)：当map_Bump为灰度高程图时，沿切线空间视角方向在高度场内步进，
+// 返回视线实际命中的表面UV；无高度图/视线接近法线方向时直接返回原UV（零额外采样）。
+float2 ParallaxUV(GpuMaterial mat, float3 N, float3 tangent, float2 uv, float3 V) {
+    if ((mat.normalTexture & kNormalHeightFlag) == 0u) return uv;
+    N = normalize(N);
+    float3 T = tangent - N * dot(tangent, N);
+    if (dot(T, T) < 1e-10) {
+        const float3 up = abs(N.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        T = cross(up, N);
+    }
+    T = normalize(T);
+    const float3 B = normalize(cross(N, T));
+    float3 vt = float3(dot(V, T), dot(V, B), dot(V, N));
+    if (vt.z < 0.0) vt = -vt;
+    if (length(vt.xy) < 0.025) return uv;
+    // 高度图以1.0为表面基准、数值越小越凹；0.010UV对应约5cm的视差幅度（当前博物馆UV尺度）
+    const float kHeightScale = 0.010;
+    const float2 shift = clamp(vt.xy / max(vt.z, 0.25), float2(-3.0, -3.0), float2(3.0, 3.0)) * kHeightScale;
+    if (length(shift) < 0.0002) return uv;
+    const uint layer = mat.normalTexture & 0x7FFFFFFFu;
+    const float numLayers = lerp(20.0, 8.0, saturate(vt.z));
+    const float layerDepth = 1.0 / numLayers;
+    const float2 delta = shift / numLayers;
+    float2 curUV = uv;
+    float curLayer = 0.0;
+    float depth = 1.0 - uTextures.SampleLevel(float3(curUV, float(layer)), 0).r;
+    float2 prevUV = curUV;
+    float prevDepth = depth;
+    [loop] for (int i = 0; i < 24; ++i) {
+        if (curLayer >= depth - 0.0004) break;
+        prevUV = curUV;
+        prevDepth = depth;
+        curUV -= delta;
+        curLayer += layerDepth;
+        depth = 1.0 - uTextures.SampleLevel(float3(curUV, float(layer)), 0).r;
+    }
+    // 前后两层线性插值，减轻层间台阶
+    const float afterDepth = depth - curLayer;
+    const float beforeDepth = prevDepth - (curLayer - layerDepth);
+    const float w = saturate(afterDepth / max(afterDepth - beforeDepth, 1e-5));
+    return lerp(prevUV, curUV, w);
+}
+
+struct SurfData {
+    float3 albedo;
+    float3 specular;     // 已乘map_Ks/map_refl的F0
+    float3 emission;
+    float3 transTint;
+    float transparency;
+    float roughness;
+    float ao;
+    float metallic;
+    float transAmt;
+    float ior;
+    float sheenW;
+    float sheenRough;
+    float cc;
+    float ccR;
+    float aniso;
+    float fur;
+    float3 sheenCol;
+};
+
+SurfData MakeSurfData(GpuMaterial mat, float3 N, float3 tangent, float2 uv) {
+    SurfData s;
+    s.albedo = MaterialAlbedo(mat, uv);
+    s.specular = MaterialSpecularAt(mat, s.albedo, uv);
+    s.emission = MaterialEmissionAt(mat, uv);
+    s.transAmt = MaterialTransmissionMax(mat);
+    s.transTint = max(s.albedo, float3(0.02, 0.02, 0.02)) * clamp(mat.transmission, float3(0.02, 0.02, 0.02), float3(1.0, 1.0, 1.0));
+    s.roughness = MaterialRoughnessAt(mat, uv);
+    s.ao = MaterialAOAt(mat, uv);
+    s.metallic = clamp(mat.metallic, 0.0, 1.0);
+    s.ior = clamp(mat.ior, 1.0, 2.5);
+    s.sheenW = clamp(clamp(mat.sheen, 0.0, 1.0) + clamp(mat.fur, 0.0, 1.0) * 0.8, 0.0, 1.5);
+    s.sheenRough = clamp(mat.sheenRoughness, 0.05, 1.0);
+    s.cc = clamp(mat.clearcoat, 0.0, 1.0);
+    s.ccR = clamp(mat.clearcoatRoughness, 0.01, 1.0);
+    s.aniso = clamp(mat.anisotropy, 0.0, 1.0);
+    s.fur = clamp(mat.fur, 0.0, 1.0);
+    s.sheenCol = lerp(float3(1.0, 1.0, 1.0), max(s.albedo, float3(0.0, 0.0, 0.0)), 0.5);
+    return s;
+}
+
+// 清漆/绒面/毛绒对直接光高光的近似合成项（供NEE使用；与间接采样lobe保持一致）
+float3 MaterialDirectSpec(SurfData s, float3 V, float3 N) {
+    const float NoV = saturate(dot(N, V));
+    const float grazing = pow(1.0 - NoV, 5.0);
+    const float3 coat = float3(0.04 + 0.96 * grazing) * s.cc;
+    const float3 sheen = s.sheenCol * s.sheenW * (0.15 + 0.85 * pow(1.0 - NoV, 2.5));
+    return s.specular * lerp(1.0, 1.6, s.aniso) + coat + sheen;
+}
+
+
+static const float GBUF_MISS_VIEWZ_SCALE = 2.0;
+
 uint MaterialID(GpuMaterial mat) {
-    const float lumD = dot(max(mat.diffuse, float3(0.0, 0.0, 0.0)), GBUF_LUM);
+    const float lumD = dot(max(mat.baseColor, float3(0.0, 0.0, 0.0)), GBUF_LUM);
     const float lumS = dot(max(mat.specular, float3(0.0, 0.0, 0.0)), GBUF_LUM);
     const float lumE = dot(max(mat.emission, float3(0.0, 0.0, 0.0)), GBUF_LUM);
     if (lumE > 0.05 && lumE > 2.0 * max(lumD, lumS)) return 3u;
-    if (mat.opacity < 0.999) return 2u;
+    // 透射材质（玻璃/亚克力）单独归为ID 2：NRD合成端对该类像素直接输出渐进累积结果
+    if (MaterialTransmissionMax(mat) > 0.02) return 2u;
     if (lumS > 0.1 && lumD < 0.05) return 1u;
     return 0u;
 }
@@ -623,11 +844,60 @@ float SpecularLobe(float3 wi, float3 R, float nExp) {
     return (nExp + 1.0) * INV_TWO_PI * pow(max(dot(wi, R), 0.0), nExp);
 }
 
+// 按“预估贡献”加权的光源选择：多灯场景（尤其点光/聚光混合）不再等概率命中弱灯，
+// 显著降低NEE方差；选中后按实际选择概率selectionPdf做重要性补偿。
+float LightSelectionWeight(const GpuLight L) {
+    const float lum = dot(max(L.colorIntensity.rgb, float3(0.0, 0.0, 0.0)), GBUF_LUM);
+    if (lum <= 1e-10) return 0.0;
+    const int type = int(L.positionType.w);
+    if (type == 3) {
+        // 面光：总功率随面积增长（限幅避免超大面光独占采样预算）
+        const float area = 4.0 * max(L.areaRight.w, 0.0) * max(L.areaUp.w, 0.0);
+        return lum * clamp(area, 0.05, 2.0);
+    }
+    // 聚光/点光/方向光：直接按辐射亮度加权（窄锥聚光对其锥内点仍然是主贡献，不能再按锥角折减，
+    // 否则如丁达尔暗室这类仅由窄聚光照明的体积样本几乎选不中聚光，方差极大）
+    return lum;
+}
+
+int PickLight(inout uint rng, out float selectionPdf) {
+    selectionPdf = 1.0;
+    if (uLightCount <= 0) return -1;
+    float total = 0.0;
+    for (int i = 0; i < uLightCount; ++i) {
+        total += LightSelectionWeight(gLights[i]);
+    }
+    if (total <= 1e-10) return -1;
+    const float r = Rand(rng) * total;
+    float acc = 0.0;
+    int chosen = -1;
+    float chosenW = 0.0;
+    for (int i = 0; i < uLightCount; ++i) {
+        const float w = LightSelectionWeight(gLights[i]);
+        acc += w;
+        if (r <= acc) {
+            if (w > 0.0) { chosen = i; chosenW = w; }
+            break;
+        }
+    }
+    if (chosen < 0) {
+        for (int i = uLightCount - 1; i >= 0; --i) {
+            const float w = LightSelectionWeight(gLights[i]);
+            if (w > 0.0) { chosen = i; chosenW = w; break; }
+        }
+    }
+    if (chosen < 0) return -1;
+    selectionPdf = max(chosenW / total, 1e-8);
+    return chosen;
+}
+
 float3 SampleDirectLight(float3 hitPos, float3 N, float3 Ng, float3 V, float3 R, float nExp,
                          float3 albedo, float3 specular, int lobeMode, inout uint rng) {
     if (uEnableDirectLighting == 0 || uLightCount <= 0) return float3(0.0, 0.0, 0.0);
 
-    const int idx = min(int(Rand(rng) * float(uLightCount)), uLightCount - 1);
+    float selectionPdf = 1.0;
+    const int idx = PickLight(rng, selectionPdf);
+    if (idx < 0) return float3(0.0, 0.0, 0.0);
     const GpuLight L = gLights[idx];
     const int type = int(L.positionType.w);
 
@@ -709,9 +979,155 @@ float3 SampleDirectLight(float3 hitPos, float3 N, float3 Ng, float3 V, float3 R,
     float3 f = float3(0.0, 0.0, 0.0);
     if (lobeMode != 2) f += albedo * INV_PI;
     if (lobeMode != 1) f += specular * SpecularLobe(wi, R, nExp);
-    const float selectionPdf = 1.0 / float(uLightCount);
     const float totalPdf = max(lightPdf * selectionPdf, 1e-8);
     return (f * Le) * (ndl / totalPdf);
+}
+
+// ---------------- 参与介质（均匀AABB体积）：透射率 + 单次散射入射 ----------------
+// 介质透射率：把射线[0,tMax]穿过各体积的消光按exp(-sigma_t * 重叠长度) 相乘（体积互不重叠时为精确解）。
+float3 MediaTransmittance(float3 ro, float3 rd, float tMax) {
+    float tr = 1.0;
+    if (uVolumeCount <= 0 || tMax <= 0.0) return float3(1.0, 1.0, 1.0);
+    const float3 invDir = SafeInvDir(rd);
+    for (int vi = 0; vi < uVolumeCount; ++vi) {
+        const GpuVolume V = gVolumes[vi];
+        const float3 t0 = (V.boundsMin.xyz - ro) * invDir;
+        const float3 t1 = (V.boundsMax.xyz - ro) * invDir;
+        const float3 tsm = min(t0, t1);
+        const float3 tbg = max(t0, t1);
+        const float tn = max(max(tsm.x, tsm.y), max(tsm.z, 0.0));
+        const float tf = min(min(tbg.x, tbg.y), min(tbg.z, tMax));
+        if (tf <= tn) continue;
+        const float sigmaT = max(V.boundsMin.w, 0.0);
+        if (sigmaT > 1e-8) tr *= exp(-sigmaT * (tf - tn));
+    }
+    return float3(tr, tr, tr);
+}
+
+// 体积内一点p沿wi方向到达某光源的入射光（含阴影可见性、光源选择概率与介质沿阴影射线的透射衰减）。
+float3 VolumeDirectLight(float3 p, inout uint rng) {
+    if (uEnableDirectLighting == 0 || uLightCount <= 0) return float3(0.0, 0.0, 0.0);
+    float selectionPdf = 1.0;
+    const int idx = PickLight(rng, selectionPdf);
+    if (idx < 0) return float3(0.0, 0.0, 0.0);
+    const GpuLight L = gLights[idx];
+    const int type = int(L.positionType.w);
+
+    float3 wi = float3(0.0, 0.0, 0.0);
+    float3 Le = float3(0.0, 0.0, 0.0);
+    float lightDist = uTMax;
+    float lightPdf = 1.0;
+    bool valid = false;
+
+    if (type == 0) {
+        const float3 d = L.direction.xyz;
+        const float dl = length(d);
+        if (dl > 1e-8) {
+            wi = -d / dl;
+            Le = L.colorIntensity.rgb;
+            valid = true;
+        }
+    } else if (type == 1 || type == 2) {
+        const float3 toLight = L.positionType.xyz - p;
+        const float d2 = dot(toLight, toLight);
+        if (d2 > 1e-8) {
+            const float d = sqrt(d2);
+            wi = toLight / d;
+            const float atten = 1.0 / max(L.attenuation.x + L.attenuation.y * d + L.attenuation.z * d2, 1e-4);
+            float spotFactor = 1.0;
+            if (type == 2) {
+                const float3 sd = L.direction.xyz;
+                const float sdl = length(sd);
+                if (sdl > 1e-8) {
+                    const float theta = dot(wi, -sd / sdl);
+                    const float eps = max(L.spot.x - L.spot.y, 1e-4);
+                    spotFactor = clamp((theta - L.spot.y) / eps, 0.0, 1.0);
+                } else {
+                    spotFactor = 0.0;
+                }
+            }
+            if (spotFactor > 0.0) {
+                Le = L.colorIntensity.rgb * (atten * spotFactor);
+                lightDist = d;
+                valid = true;
+            }
+        }
+    } else if (type == 3) {
+        const float3 right = L.areaRight.xyz;
+        const float3 up = L.areaUp.xyz;
+        const float hw = L.areaRight.w;
+        const float hh = L.areaUp.w;
+        const float area = 4.0 * hw * hh;
+        if (area > 1e-8) {
+            const float2 ruv = float2(Rand(rng), Rand(rng)) * 2.0 - 1.0;
+            const float3 q = L.positionType.xyz + right * (ruv.x * hw) + up * (ruv.y * hh);
+            const float3 toLight = q - p;
+            const float d2 = dot(toLight, toLight);
+            if (d2 > 1e-8) {
+                const float d = sqrt(d2);
+                wi = toLight / d;
+                const float3 nL = cross(right, up);
+                const float nl = length(nL);
+                const float cosL = nl > 1e-8 ? abs(dot(nL / nl, wi)) : 1.0;
+                if (cosL > 1e-4) {
+                    Le = L.colorIntensity.rgb;
+                    lightDist = d;
+                    lightPdf = d2 / (area * cosL);
+                    valid = true;
+                }
+            }
+        }
+    }
+    if (!valid) return float3(0.0, 0.0, 0.0);
+
+    const float3 shadowOrigin = p + wi * (SURFACE_BIAS * 2.0);
+    const float shadowMax = lightDist - max(SURFACE_BIAS * 4.0, lightDist * 1e-4);
+    if (shadowMax <= 1e-4 || OccludedScene(shadowOrigin, wi, shadowMax)) return float3(0.0, 0.0, 0.0);
+    // 沿阴影射线的介质消光（光源位于雾中时产生柔和衰减）
+    const float3 shadowT = MediaTransmittance(shadowOrigin, wi, shadowMax);
+    return (Le * shadowT) / max(lightPdf * selectionPdf, 1e-8);
+}
+
+// 沿射线[0,tMax]在体积内的单次散射积分（等向相位1/4π）：
+// 段内均匀取一个散射点x，贡献 ≈ sigma_s * 段长 * avg(T(0→x) * T(x→光源)) * Le * 1/(4π)。
+// 多体积相互重叠时按独立相加近似（本演示场景各体积互不重叠）。
+float3 VolumeInscatter(float3 ro, float3 rd, float tMax, inout uint rng) {
+    float3 result = float3(0.0, 0.0, 0.0);
+    if (uVolumeCount <= 0 || tMax <= 0.0) return result;
+    const float3 invDir = SafeInvDir(rd);
+    for (int vi = 0; vi < uVolumeCount; ++vi) {
+        const GpuVolume V = gVolumes[vi];
+        const float3 t0 = (V.boundsMin.xyz - ro) * invDir;
+        const float3 t1 = (V.boundsMax.xyz - ro) * invDir;
+        const float3 tsm = min(t0, t1);
+        const float3 tbg = max(t0, t1);
+        const float tn = max(max(tsm.x, tsm.y), max(tsm.z, 0.0));
+        const float tf = min(min(tbg.x, tbg.y), min(tbg.z, tMax));
+        if (tf <= tn) continue;
+        const float sigmaT = max(V.boundsMin.w, 0.0);
+        if (sigmaT <= 1e-8) continue;
+        const float3 albedo = clamp(V.albedo.rgb, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+        const float3 sigmaS = float3(sigmaT * albedo.r, sigmaT * albedo.g, sigmaT * albedo.b);
+        if (sigmaS.r + sigmaS.g + sigmaS.b <= 1e-10) continue;
+
+        const float segLen = tf - tn;
+        // 段内3层分层取样（等距分层+层内抖动）估计单散射积分，降低掠过光柱长段的萤火虫方差
+        const int kVolSamples = 3;
+        float3 leSum = float3(0.0, 0.0, 0.0);
+        for (int si = 0; si < kVolSamples; ++si) {
+            const float u = (float(si) + Rand(rng)) / float(kVolSamples);
+            const float ts = lerp(tn, tf, clamp(u, 0.0, 1.0));
+            const float3 p = ro + rd * ts;
+            leSum += VolumeDirectLight(p, rng);
+        }
+        const float3 leVis = leSum / float(kVolSamples);
+        // 段内取样点处的平均到达透射率avg_{x∈[0,L]}(exp(-sigma_t x)) = (1-exp(-sigma_t L))/(sigma_t L)
+        const float trAvg = (1.0 - exp(-sigmaT * segLen)) / max(sigmaT * segLen, 1e-6);
+        const float phase = 1.0 / (4.0 * PI);
+        result += sigmaS * (segLen * trAvg * phase) * leVis;
+    }
+    // 限制单样本体积入射的极端尖峰（萤火虫），其余通道由累积与降噪平滑
+    return min(result, float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
 }
 
 struct SplitPathResult {
@@ -723,7 +1139,194 @@ struct SplitPathResult {
     float3 diffuse;
     float3 specular;
     float3 emission;
+    float3 volume;        // 参与介质体积散射入射（不按albedo解调，走NRD镜面通道）
+    bool  transmissive;   // 主命中是否为透射材质（玻璃/亚克力：NRD合成端绕过降噪直接取累积结果）
 };
+
+// ---------------- 高级材质BSDF辅助（漫反射 + 基础镜面 + 清漆 + 绒面/毛绒 + 透射折射） ----------------
+float Pow5(float x) {
+    const float x2 = x * x;
+    return x2 * x2 * x;
+}
+
+float3 CosineSample(float3 n, inout uint rng) {
+    const float u1 = Rand(rng);
+    const float u2 = Rand(rng);
+    const float r = sqrt(u1);
+    const float phi = TWO_PI * u2;
+    float3 t, b;
+    BuildONB(n, t, b);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1)));
+}
+
+// 在法线周围做粗糙扰动（清漆/磨砂玻璃反射方向）
+float3 RoughNormal(float3 n, float roughness, inout uint rng) {
+    const float a = clamp(roughness, 0.005, 1.0);
+    const float cone = a * a * 0.85 + 0.015;
+    const float u1 = Rand(rng);
+    const float u2 = Rand(rng);
+    const float r = sqrt(u1) * cone;
+    const float phi = TWO_PI * u2;
+    float3 t, b;
+    BuildONB(n, t, b);
+    return normalize(n + t * (r * cos(phi)) + b * (r * sin(phi)));
+}
+
+// 沿反射方向R采样Blinn幂律高光瓣（各向异性时按强度进一步收窄，等效拉长高光）
+float3 SampleBlinnLobe(float3 R, float nExp, float aniso, inout uint rng) {
+    const float ne = max(nExp * (1.0 + clamp(aniso, 0.0, 1.0) * 2.5), 1.0);
+    const float u1 = Rand(rng);
+    const float u2 = Rand(rng);
+    const float cosA = pow(u1, 1.0 / (ne + 1.0));
+    const float sinA = sqrt(max(0.0, 1.0 - cosA * cosA));
+    const float phi = TWO_PI * u2;
+    float3 t, b;
+    BuildONB(R, t, b);
+    return normalize(t * (sinA * cos(phi)) + b * (sinA * sin(phi)) + R * cosA);
+}
+
+float3 RefractDir(float3 I, float3 N, float eta) {
+    const float cosI = -dot(N, I);
+    const float k = 1.0 - eta * eta * (1.0 - cosI * cosI);
+    if (k < 0.0) return float3(0.0, 0.0, 0.0);
+    return normalize(eta * I + (eta * cosI - sqrt(k)) * N);
+}
+
+struct BSDFSample {
+    float3 wi;
+    float3 f;      // 乘cos/pdf后的路径吞吐权重
+    bool isDiffuse;
+};
+
+// 对不透明表面按lobe权重采样：mode 0=全部(漫反射/基础镜面/清漆/绒面毛绒)，1=仅漫反射，2=仅镜面组合。
+// 每个lobe各自按其pdf生成方向并乘以f*cos/pdf，避免手工混合pdf不一致导致的能量偏差。
+BSDFSample SampleOpaqueBSDF(SurfData s, float3 N, float3 V, float3 R,
+                            float nExp, int mode, inout uint rng) {
+    BSDFSample bs;
+    bs.wi = N;
+    bs.f = float3(0.0, 0.0, 0.0);
+    bs.isDiffuse = true;
+
+    const float3 albedoD = max(s.albedo, float3(0.0, 0.0, 0.0)) * s.ao * (1.0 - s.metallic) * (1.0 - s.transAmt);
+    const float3 F0 = s.specular;
+    const float cc = s.cc;
+    const float fur = s.fur;
+    const float sheenW = s.sheenW;
+    const float3 sheenCol = s.sheenCol;
+    const float NoV = saturate(dot(N, V));
+    const float graze = pow(1.0 - NoV, 3.0);
+
+    const float wD = dot(albedoD, GBUF_LUM);
+    const float wBase = dot(F0, GBUF_LUM);
+    const float wCoat = cc * 0.35;
+    const float wSheen = sheenW * dot(sheenCol, GBUF_LUM) * 0.22;
+    const float wSpec = wBase + wCoat + wSheen;
+    const float wTot = max(wD + wSpec, 1e-6);
+
+    int lobe = 0; // 0 diffuse 1 base specular 2 clearcoat 3 sheen/fur
+    if (mode == 1) {
+        lobe = 0;
+    } else if (mode == 2) {
+        if (wSpec <= 1e-5) lobe = 1;
+        else {
+            const float r = Rand(rng) * wSpec;
+            if (r < wBase) lobe = 1;
+            else if (r < wBase + wCoat) lobe = 2;
+            else lobe = 3;
+        }
+    } else {
+        const float r = Rand(rng) * wTot;
+        if (r < wD) lobe = 0;
+        else {
+            const float rs = r - wD;
+            if (rs < wBase) lobe = 1;
+            else if (rs < wBase + wCoat) lobe = 2;
+            else lobe = 3;
+        }
+    }
+
+    if (lobe == 0) {
+        bs.wi = CosineSample(N, rng);
+        bs.f = albedoD;
+        bs.isDiffuse = true;
+        return bs;
+    }
+    bs.isDiffuse = false;
+    if (lobe == 1) {
+        bs.wi = SampleBlinnLobe(R, nExp, s.aniso, rng);
+        const float cosT = dot(N, bs.wi);
+        if (cosT <= 1e-5) { bs.f = float3(0.0, 0.0, 0.0); return bs; }
+        bs.f = F0 * cosT * lerp(1.0, 1.45, s.aniso);
+        return bs;
+    }
+    if (lobe == 2) {
+        const float3 nC = RoughNormal(N, s.ccR, rng);
+        bs.wi = reflect(-V, nC);
+        if (dot(N, bs.wi) <= 1e-5) { bs.f = float3(0.0, 0.0, 0.0); return bs; }
+        const float Fc = 0.04 + 0.96 * Pow5(1.0 - saturate(dot(V, bs.wi)));
+        const float c = cc * Fc * lerp(1.0, 2.2, cc);
+        bs.f = float3(c, c, c);
+        return bs;
+    }
+    bs.wi = CosineSample(N, rng);
+    const float sr = s.sheenRough;
+    const float NoL = saturate(dot(N, bs.wi));
+    const float lobePow = lerp(2.8, 0.6, sr);
+    bs.f = sheenCol * (sheenW * (0.25 + 1.35 * graze) * pow(NoL, lobePow) * lerp(0.75, 1.35, sr));
+    return bs;
+}
+
+struct GlassSample {
+    float3 wi;
+    float3 f;
+    float3 originOffset;
+    bool reflected;
+};
+
+// 玻璃/透射材质：电介质菲涅尔事件选择（反射或折射）、粗糙度扰动向、穿入时按透射色染色。
+// rawN为几何外法线（按三角形绕序），rd为入射方向；Ng为按入射方向摆正后的法线。
+GlassSample SampleGlass(SurfData s, float3 rawN, float3 Ng, float3 rd, inout uint rng) {
+    GlassSample g;
+    g.wi = Ng;
+    g.f = float3(0.0, 0.0, 0.0);
+    g.originOffset = Ng * SURFACE_BIAS;
+    const float ior = clamp(s.ior, 1.0, 2.5);
+    const bool entering = dot(rawN, rd) < 0.0;
+    const float3 Nf = Ng;
+    const float rough = clamp(s.roughness, 0.0, 1.0);
+    const float3 nPert = (rough > 0.02 && entering) ? RoughNormal(Nf, rough, rng) : Nf;
+
+    // 电介质F0×(map_Ks×map_refl反射遮罩)
+    const float f0Base = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    const float mask = clamp(max(s.specular.r, max(s.specular.g, s.specular.b)), 0.0, 2.0);
+    const float f0 = clamp(f0Base * mask, 0.0, 0.98);
+    const float cosI = saturate(dot(-rd, nPert));
+    const float F = clamp(f0 + (1.0 - f0) * Pow5(1.0 - cosI), 0.0, 1.0);
+    const float q = clamp(F, 0.05, 0.95);
+
+    if (Rand(rng) < q) {
+        g.wi = reflect(rd, nPert);
+        if (dot(g.wi, Ng) < 0.0) g.wi = reflect(rd, Ng);
+        g.f = float3(F / q, F / q, F / q) * float3(mask, mask, mask);
+        g.originOffset = Ng * SURFACE_BIAS;
+        g.reflected = true;
+        return g;
+    }
+    const float eta = entering ? (1.0 / ior) : ior;
+    float3 refr = RefractDir(rd, nPert, eta);
+    if (dot(refr, refr) < 1e-6) {
+        g.wi = reflect(rd, Ng);
+        g.f = float3(1.0 / (1.0 - q), 1.0 / (1.0 - q), 1.0 / (1.0 - q));
+        g.originOffset = Ng * SURFACE_BIAS;
+        g.reflected = true;
+        return g;
+    }
+    g.wi = refr;
+    g.f = ((1.0 - F) / (1.0 - q)) * (entering ? s.transTint : float3(1.0, 1.0, 1.0));
+    g.originOffset = -Ng * SURFACE_BIAS;
+    g.reflected = false;
+    return g;
+}
 
 SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample, int2 pixel,
                           out PrimaryHit primary) {
@@ -736,6 +1339,8 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
     res.diffuse = float3(0.0, 0.0, 0.0);
     res.specular = float3(0.0, 0.0, 0.0);
     res.emission = float3(0.0, 0.0, 0.0);
+    res.volume = float3(0.0, 0.0, 0.0);
+    res.transmissive = false;
 
     primary.hit = false;
     primary.t = uTMax;
@@ -749,194 +1354,225 @@ SplitPathResult TracePath(float3 ro, float3 rd, inout uint rng, bool firstSample
 
     HitInfo hit0;
     if (!IntersectScene(ro, rd, uTMax, hit0)) {
+        // 天空方向：环境辐射经主段介质透射衰减，叠加主段体积单次散射
+        const float3 tMiss = MediaTransmittance(ro, rd, uTMax);
+        const float3 vMiss = VolumeInscatter(ro, rd, uTMax, rng);
         res.sky = true;
-        res.emission = max(EnvironmentRadiance(rd), float3(0.0, 0.0, 0.0));
+        res.emission = max(EnvironmentRadiance(rd) * tMiss + vMiss, float3(0.0, 0.0, 0.0));
         return res;
     }
 
+    // 主射线段（相机→首命中）的介质透射与体积散射：
+    // 表面辐射整体乘Tprimary衰减；体积散射独立累加到res.volume（volRadiance）。
+    const float3 Tprimary = MediaTransmittance(ro, rd, hit0.t);
+    float3 volRadiance = VolumeInscatter(ro, rd, hit0.t, rng);
+
     const float3 hitPos = ro + rd * hit0.t;
-    if (uMaterialCount <= 0) return res;
+    if (uMaterialCount <= 0) { res.volume = volRadiance; return res; }
     const uint mi = (int(hit0.material) < uMaterialCount) ? hit0.material : 0u;
     const GpuMaterial mat = gMaterials[mi];
-    const float3 albedo = MaterialAlbedo(mat, hit0.uv);
-    const float3 specular = max(mat.specular, float3(0.0, 0.0, 0.0));
-    res.emission = max(mat.emission, float3(0.0, 0.0, 0.0));
 
     float3 N, Ng;
     OrientHitNormals(hit0.normal, hit0.geoNormal, rd, N, Ng);
+    // 视差遮挡映射（灰度高程图）+ 法线/凹凸贴图：先按视角偏移UV，再在偏移后的UV处采样其余贴图与法线
+    const float2 uv0 = ParallaxUV(mat, N, hit0.tangent, hit0.uv, -rd);
+    N = MaterialNormalAt(mat, N, hit0.tangent, uv0);
+    const SurfData surf0 = MakeSurfData(mat, N, hit0.tangent, uv0);
+    const float3 albedo = surf0.albedo;
+    const float3 specular = surf0.specular;
+    const float transAmt = surf0.transAmt;
+    res.emission = surf0.emission;
+    // 原始外法线（未按入射摆正）：玻璃穿透方向判定（进入/离开）
+    float3 rawN = normalize(hit0.normal);
+    if (dot(rawN, hit0.geoNormal) < 0.0) rawN = -rawN;
 
     if (firstSample) {
         primary.hit = true;
         primary.t = hit0.t;
         primary.position = hitPos;
         primary.normal = N;
-        primary.albedo = albedo;
-        primary.roughness = MaterialRoughness(mat);
+        // 透射材质没有漫反射反照率：diffuse引导置零，能量全部归入镜面通道（map_Ka遮蔽也反映到引导反照率）
+        primary.albedo = (transAmt > 0.02) ? albedo * (1.0 - transAmt) : albedo * surf0.ao * (1.0 - surf0.metallic);
+        primary.roughness = surf0.roughness;
         primary.materialID = MaterialID(mat);
         primary.instance = hit0.instance;
-        primary.specular = clamp(specular, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+        primary.specular = clamp(transAmt > 0.02 ? lerp(float3(0.04, 0.04, 0.04), specular, transAmt) : specular,
+                                 float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
     }
 
-    const float lumD = dot(albedo, GBUF_LUM);
-    const float lumS = dot(specular, GBUF_LUM);
-    if (lumD + lumS <= 1e-8) return res;
-
+    const int depthLimit = clamp(uMaxDepth, 1, 64);
     const float3 V = -rd;
-    const float nExp = max(mat.shininess, 1.0);
+    const float nExp = ShininessFromRoughness(surf0.roughness);
     const float3 R = reflect(-V, N);
     const float primaryViewZ = mul(uWorldToView, float4(hitPos, 1.0)).z;
 
-    const float pDiffuse = GetClampedDiffuseProbability(albedo, specular);
-    float rnd;
-    if (firstSample) rnd = frac(Bayer4x4(pixel) + Weyl1D(uFrameIndex));
-    else rnd = Rand(rng);
-    const bool isDiffuse = rnd < pDiffuse;
-    const float selectProb = isDiffuse ? pDiffuse : (1.0 - pDiffuse);
-    if (selectProb <= 1e-6) return res;
-    res.lobeSelected = true;
-    res.isDiffuse = isDiffuse;
-
     float3 radiance = float3(0.0, 0.0, 0.0);
+    float3 wi = N;
+    float3 throughput = float3(0.0, 0.0, 0.0);
+    float selectProb = 1.0;
+    float3 originOffset = Ng * SURFACE_BIAS;
 
-    radiance += SampleDirectLight(hitPos, N, Ng, V, R, nExp, albedo, specular,
-                                  isDiffuse ? 1 : 2, rng);
-
-    const int depthLimit = clamp(uMaxDepth, 1, 64);
-    if (depthLimit <= 1) {
-        const float3 chan = radiance / selectProb;
+    if (transAmt > 0.02) {
+        // 玻璃/透射首命中：不参与NRD漫反射/镜面通道拆分，整体记为镜面传输
+        res.lobeSelected = true;
+        res.isDiffuse = false;
+        // 仅清透材质（亚克力等低粗糙度透射）绕过NRD；磨砂玻璃仍是粗糙透射，交回NRD时域降噪
+        res.transmissive = (surf0.roughness < 0.12);
+        selectProb = 1.0;
+        const GlassSample gs = SampleGlass(surf0, rawN, Ng, rd, rng);
+        wi = gs.wi;
+        throughput = gs.f;
+        originOffset = gs.originOffset;
+        res.rawSpecHitDist = 0.0;
         res.normHitDist = 1.0;
-        if (isDiffuse) res.diffuse = chan; else res.specular = chan;
+    } else {
+        const float3 albedoD = max(albedo, float3(0.0, 0.0, 0.0)) * surf0.ao * (1.0 - clamp(mat.metallic, 0.0, 1.0));
+        const float lumD = dot(albedoD, GBUF_LUM);
+        const float3 directSpec = MaterialDirectSpec(surf0, V, N);
+        const float lumS = dot(directSpec, GBUF_LUM);
+        const float pDiffuse = (lumD + lumS <= 1e-8) ? 1.0
+            : ((lumD / (lumD + lumS) < NRD_LOBE_TOLERANCE) ? 0.0
+               : ((lumD / (lumD + lumS) > 1.0 - NRD_LOBE_TOLERANCE) ? 1.0
+                  : clamp(lumD / (lumD + lumS), NRD_LOBE_MIN_PROB, NRD_LOBE_MAX_PROB)));
+
+        float rnd;
+        if (firstSample) rnd = frac(Bayer4x4(pixel) + Weyl1D(uFrameIndex));
+        else rnd = Rand(rng);
+        const bool isDiffuse = rnd < pDiffuse;
+        selectProb = isDiffuse ? pDiffuse : (1.0 - pDiffuse);
+        if (selectProb <= 1e-6) {
+            // 表面瓣未被采样到：仍保留体积散射贡献（走镜面通道）
+            res.lobeSelected = (volRadiance.r + volRadiance.g + volRadiance.b) > 0.0;
+            res.isDiffuse = false;
+            res.normHitDist = 1.0;
+            res.rawSpecHitDist = 65504.0;
+            res.volume = volRadiance;
+            return res;
+        }
+        res.lobeSelected = true;
+        res.isDiffuse = isDiffuse;
+
+        // 显式直接光：仅累加到当前选中的lobe（与NRD分解保持一致）
+        radiance += SampleDirectLight(hitPos, N, Ng, V, R, nExp,
+                                      isDiffuse ? albedoD : float3(0.0, 0.0, 0.0),
+                                      isDiffuse ? float3(0.0, 0.0, 0.0) : directSpec,
+                                      isDiffuse ? 1 : 2, rng);
+
+        if (depthLimit > 1) {
+            const BSDFSample bs = SampleOpaqueBSDF(surf0, N, V, R, nExp, isDiffuse ? 1 : 2, rng);
+            wi = bs.wi;
+            throughput = bs.f;
+            const float wx = max(throughput.r, max(throughput.g, throughput.b));
+            if (!(wx > 1e-6) || AnyBad(throughput)) {
+                const float3 chan0 = (radiance * Tprimary) / selectProb;
+                res.normHitDist = 1.0;
+                if (isDiffuse) res.diffuse = chan0; else res.specular = chan0;
+                res.rawSpecHitDist = isDiffuse ? 0.0 : 65504.0;
+                res.volume = volRadiance;
+                return res;
+            }
+        }
+    }
+
+    if (depthLimit <= 1 || max(throughput.r, max(throughput.g, throughput.b)) <= 1e-6) {
+        const float3 chan = (radiance * Tprimary) / selectProb;
+        res.normHitDist = 1.0;
+        if (res.isDiffuse) res.diffuse = chan; else res.specular = chan;
+        res.volume = volRadiance;
         return res;
     }
 
-    float3 wi;
-    float3 throughput;
-    if (isDiffuse) {
-        const float u1 = Rand(rng);
-        const float u2 = Rand(rng);
-        const float r = sqrt(u1);
-        const float phi = TWO_PI * u2;
-        float3 T, B;
-        BuildONB(N, T, B);
-        wi = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(max(0.0, 1.0 - u1)));
-        throughput = albedo;
-    } else {
-        const float u1 = Rand(rng);
-        const float u2 = Rand(rng);
-        const float cosA = pow(u1, 1.0 / (nExp + 1.0));
-        const float sinA = sqrt(max(0.0, 1.0 - cosA * cosA));
-        const float phi = TWO_PI * u2;
-        float3 T, B;
-        BuildONB(R, T, B);
-        wi = normalize(T * (sinA * cos(phi)) + B * (sinA * sin(phi)) + R * cosA);
-        const float cosTheta = dot(N, wi);
-        if (cosTheta <= 1e-6) {
-            const float3 chan = radiance / selectProb;
-            res.normHitDist = 0.0;
-            res.specular = chan;
-            return res;
-        }
-        throughput = specular * cosTheta;
-    }
-
-    if (uEnableRR != 0 && uRRStartDepth <= 0) {
+    // 首段后的俄罗斯轮盘：保持吞吐期望不变
+    if (uEnableRR != 0 && uRRStartDepth <= 0 && transAmt <= 0.02) {
         const float pSurvive = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
         if (Rand(rng) >= pSurvive) {
-            const float3 chan = radiance / selectProb;
+            const float3 chan = (radiance * Tprimary) / selectProb;
             res.normHitDist = 1.0;
-            if (isDiffuse) res.diffuse = chan; else res.specular = chan;
+            if (res.isDiffuse) res.diffuse = chan; else res.specular = chan;
+            res.rawSpecHitDist = res.isDiffuse ? 0.0 : 65504.0;
+            res.volume = volRadiance;
             return res;
         }
         throughput /= pSurvive;
     }
 
     float rawHitDist = NRD_BOUNCE_HITDIST_MISS;
-    ro = hitPos + Ng * SURFACE_BIAS;
+    ro = hitPos + originOffset;
     rd = wi;
 
     for (int depth = 1; depth < depthLimit; ++depth) {
         HitInfo h2;
         if (!IntersectScene(ro, rd, uTMax, h2)) {
-            radiance += throughput * EnvironmentRadiance(rd);
+            // 逃逸段：体积散射 + 环境辐射（均按本段透射率衰减）
+            const float3 tMiss = MediaTransmittance(ro, rd, uTMax);
+            volRadiance += throughput * VolumeInscatter(ro, rd, uTMax, rng);
+            radiance += throughput * tMiss * EnvironmentRadiance(rd);
             break;
         }
-        if (depth == 1) rawHitDist = h2.t;
+        // 本段（上一命中点/相机→当前命中点）的介质透射与体积散射
+        const float3 tSeg = MediaTransmittance(ro, rd, h2.t);
+        volRadiance += throughput * VolumeInscatter(ro, rd, h2.t, rng);
+        throughput *= tSeg;
+        if (max(throughput.r, max(throughput.g, throughput.b)) < 1e-6 || AnyBad(throughput)) break;
+        if (depth == 1 && !res.isDiffuse) rawHitDist = h2.t;
 
         const float3 hp = ro + rd * h2.t;
         uint mi2 = h2.material;
         if (int(mi2) >= uMaterialCount) mi2 = 0u;
         const GpuMaterial matNext = gMaterials[mi2];
-        const float3 emissionNext = max(matNext.emission, float3(0.0, 0.0, 0.0));
-        const float3 albedo2 = MaterialAlbedo(matNext, h2.uv);
-        const float3 specular2 = max(matNext.specular, float3(0.0, 0.0, 0.0));
-
-        radiance += throughput * emissionNext;
-
         float3 N2, Ng2;
         OrientHitNormals(h2.normal, h2.geoNormal, rd, N2, Ng2);
         const float3 V2 = -rd;
-        const float nExp2 = max(matNext.shininess, 1.0);
-        const float3 R2 = reflect(-V2, N2);
+        const float2 uv2 = ParallaxUV(matNext, N2, h2.tangent, h2.uv, V2);
+        const float3 emissionNext = MaterialEmissionAt(matNext, uv2);
+        radiance += throughput * emissionNext;
 
-        radiance += throughput * SampleDirectLight(hp, N2, Ng2, V2, R2, nExp2, albedo2, specular2, 0, rng);
+        N2 = MaterialNormalAt(matNext, N2, h2.tangent, uv2);
+        const SurfData surf2 = MakeSurfData(matNext, N2, h2.tangent, uv2);
+        const float trans2 = surf2.transAmt;
+
+        if (trans2 > 0.02) {
+            // 后续命中玻璃：沿折射/反射继续传输，不产生NEE（透射焦散由路径采样自然形成）
+            float3 rawN2 = normalize(h2.normal);
+            if (dot(rawN2, h2.geoNormal) < 0.0) rawN2 = -rawN2;
+            const GlassSample gs2 = SampleGlass(surf2, rawN2, Ng2, rd, rng);
+            throughput *= gs2.f;
+            if (max(throughput.r, max(throughput.g, throughput.b)) < 1e-5 || AnyBad(throughput)) break;
+            ro = hp + gs2.originOffset;
+            rd = gs2.wi;
+            continue;
+        }
+
+        const float nExp2 = ShininessFromRoughness(surf2.roughness);
+        const float3 R2 = reflect(-V2, N2);
+        const float3 albedoD2 = max(surf2.albedo, float3(0.0, 0.0, 0.0)) * surf2.ao * (1.0 - clamp(matNext.metallic, 0.0, 1.0));
+        const float3 directSpec2 = MaterialDirectSpec(surf2, V2, N2);
+
+        radiance += throughput * SampleDirectLight(hp, N2, Ng2, V2, R2, nExp2, albedoD2, directSpec2, 0, rng);
 
         if (depth + 1 >= depthLimit) break;
 
-        const float lumD2 = dot(albedo2, GBUF_LUM);
-        const float lumS2 = dot(specular2, GBUF_LUM);
-        if (lumD2 + lumS2 <= 1e-8) break;
-
-        const float pD2 = lumD2 / (lumD2 + lumS2);
-        const float pS2 = 1.0 - pD2;
-
-        float3 wi2;
-        if (Rand(rng) >= pS2) {
-            const float u1 = Rand(rng);
-            const float u2 = Rand(rng);
-            const float r = sqrt(u1);
-            const float phi = TWO_PI * u2;
-            float3 T, B;
-            BuildONB(N2, T, B);
-            wi2 = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + N2 * sqrt(max(0.0, 1.0 - u1)));
-        } else {
-            const float u1 = Rand(rng);
-            const float u2 = Rand(rng);
-            const float cosA = pow(u1, 1.0 / (nExp2 + 1.0));
-            const float sinA = sqrt(max(0.0, 1.0 - cosA * cosA));
-            const float phi = TWO_PI * u2;
-            float3 T, B;
-            BuildONB(R2, T, B);
-            wi2 = normalize(T * (sinA * cos(phi)) + B * (sinA * sin(phi)) + R2 * cosA);
-        }
-
-        const float cosTheta2 = dot(N2, wi2);
-        if (cosTheta2 <= 1e-6) break;
-
-        const float lobeS2 = SpecularLobe(wi2, R2, nExp2);
-        const float pdfD2 = cosTheta2 * INV_PI;
-        const float pdf2 = max(pD2 * pdfD2 + pS2 * lobeS2, 1e-8);
-        const float3 f2 = albedo2 * INV_PI + specular2 * lobeS2;
-        throughput *= f2 * (cosTheta2 / pdf2);
+        const BSDFSample bs2 = SampleOpaqueBSDF(surf2, N2, V2, R2, nExp2, 0, rng);
+        throughput *= bs2.f;
+        if (max(throughput.r, max(throughput.g, throughput.b)) < 1e-5 || AnyBad(throughput)) break;
 
         if (uEnableRR != 0 && depth >= uRRStartDepth) {
-            const float pSurvive = clamp(
-                max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+            const float pSurvive = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
             if (Rand(rng) >= pSurvive) break;
             throughput /= pSurvive;
         }
 
-        if (max(throughput.r, max(throughput.g, throughput.b)) < 1e-5) break;
-
         ro = hp + Ng2 * SURFACE_BIAS;
-        rd = wi2;
+        rd = bs2.wi;
     }
 
-    const float3 channelRadiance = radiance / selectProb;
-    const float roughnessForHit = isDiffuse ? 1.0 : MaterialRoughness(mat);
+    const float3 channelRadiance = (radiance * Tprimary) / selectProb;
+    const float roughnessForHit = res.isDiffuse ? 1.0 : surf0.roughness;
     res.normHitDist = NormHitDist(rawHitDist, primaryViewZ, roughnessForHit);
-    res.rawSpecHitDist = isDiffuse ? 0.0
-                                   : (rawHitDist >= NRD_BOUNCE_HITDIST_MISS * 0.5 ? 65504.0 : rawHitDist);
-    if (isDiffuse) res.diffuse = channelRadiance; else res.specular = channelRadiance;
+    res.rawSpecHitDist = res.isDiffuse ? 0.0
+                                       : (rawHitDist >= NRD_BOUNCE_HITDIST_MISS * 0.5 ? 65504.0 : rawHitDist);
+    if (res.isDiffuse) res.diffuse = channelRadiance; else res.specular = channelRadiance;
+    res.volume = volRadiance;
     return res;
 }
 
@@ -979,32 +1615,39 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 // 避免零法线/零反照率在平坦天空上产生网络伪影
                 albedoGuide = float3(0.5, 0.5, 0.5);
             }
-            gDlssDiffuseAlbedo[pixel] = float4(clamp(albedoGuide, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), 1.0);
+            gDlssDiffuseAlbedo[pixel] = float4(clamp(albedoGuide, float3(0.02, 0.02, 0.02), float3(1.0, 1.0, 1.0)), 1.0);
             gDlssSpecularAlbedo[pixel] = float4(primary.hit ? primary.specular : float3(0.5, 0.5, 0.5), 1.0);
             gDlssSpecHitDist[pixel] = max(sp.rawSpecHitDist, 0.0);
 
             float4 diffOut = float4(0.0, 0.0, 0.0, 0.0);
             float4 specOut = float4(0.0, 0.0, 0.0, 0.0);
             if (sp.lobeSelected) {
-                float3 ch = sp.isDiffuse ? sp.diffuse : sp.specular;
-                if (AnyBad(ch)) ch = float3(0.0, 0.0, 0.0);
-                ch = clamp(ch, float3(0.0, 0.0, 0.0), float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
-                if (sp.isDiffuse) {
+                float3 diffCh = sp.isDiffuse ? sp.diffuse : float3(0.0, 0.0, 0.0);
+                float3 specCh = sp.isDiffuse ? float3(0.0, 0.0, 0.0) : sp.specular;
+                // 体积散射不做albedo解调：统一并入镜面通道（NRD合成端对镜面通道不乘回albedo）
+                specCh += sp.volume;
+                if (AnyBad(diffCh)) diffCh = float3(0.0, 0.0, 0.0);
+                if (AnyBad(specCh)) specCh = float3(0.0, 0.0, 0.0);
+                diffCh = clamp(diffCh, float3(0.0, 0.0, 0.0), float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
+                specCh = clamp(specCh, float3(0.0, 0.0, 0.0), float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
+                if (diffCh.r + diffCh.g + diffCh.b > 0.0) {
                     const float3 demod = max(primary.albedo, float3(NRD_ALBEDO_DEMOD_MIN, NRD_ALBEDO_DEMOD_MIN, NRD_ALBEDO_DEMOD_MIN));
-                    diffOut = PackNrdRadianceHitDist(ch / demod, sp.normHitDist);
-                } else {
-                    specOut = PackNrdRadianceHitDist(ch, sp.normHitDist);
+                    diffOut = PackNrdRadianceHitDist(diffCh / demod, sp.normHitDist);
+                }
+                if (specCh.r + specCh.g + specCh.b > 0.0) {
+                    specOut = PackNrdRadianceHitDist(specCh, sp.normHitDist);
                 }
             }
             gNrdDiffuse[pixel] = diffOut;
             gNrdSpecular[pixel] = specOut;
             float3 em = sp.emission;
             if (AnyBad(em)) em = float3(0.0, 0.0, 0.0);
+            // a通道命中类型标记：0=天空/未命中，0.5=不透明命中，1.0=透射材质主命中（合成端绕过NRD）
             gNrdEmission[pixel] = float4(clamp(em, float3(0.0, 0.0, 0.0), float3(EMISSION_CLAMP, EMISSION_CLAMP, EMISSION_CLAMP)),
-                                         sp.sky ? 0.0 : 1.0);
+                                         sp.sky ? 0.0 : (sp.transmissive ? 1.0 : 0.5));
         }
 
-        float3 color = sp.diffuse + sp.specular + sp.emission;
+        float3 color = sp.diffuse + sp.specular + sp.volume + sp.emission;
         if (AnyBad(color)) color = float3(0.0, 0.0, 0.0);
         color = clamp(color, float3(0.0, 0.0, 0.0), float3(RADIANCE_CLAMP, RADIANCE_CLAMP, RADIANCE_CLAMP));
         sampleSum += color;

@@ -107,6 +107,19 @@ void parsing_arguments(int argc, char* argv[]) {
         if(arg == "-debug1") DEBUG_INFO_LV = 1; // 调试信息详细等级:1
         if(arg == "-debug2") DEBUG_INFO_LV = 2; // 调试信息详细等级:2
         if(arg == "-nolod") DEBUG_LOD_ENABLED = false; // 关闭LOD（性能对比用）
+        // 自动化：-scene <id>直接进入场景；-cam x y z yaw pitch覆盖相机；
+        // -frames <N>加载完成后等待N帧；-shot <png路径> 截图保存后退出
+        if (arg == "-scene" && i + 1 < argc) CLI_SCENE_ID = argv[++i];
+        if (arg == "-shot" && i + 1 < argc) CLI_SHOT_PATH = argv[++i];
+        if (arg == "-frames" && i + 1 < argc) CLI_SHOT_FRAMES = std::max(1, std::atoi(argv[++i]));
+        if (arg == "-cam" && i + 5 < argc) {
+            CLI_CAM_POS = vec3(std::strtof(argv[i + 1], nullptr), std::strtof(argv[i + 2], nullptr),
+                               std::strtof(argv[i + 3], nullptr));
+            CLI_CAM_YAW = std::strtof(argv[i + 4], nullptr);
+            CLI_CAM_PITCH = std::strtof(argv[i + 5], nullptr);
+            CLI_HAS_CAM = true;
+            i += 5;
+        }
     }
 }
 // 程序核心初始化（GLFW、线程池等）

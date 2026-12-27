@@ -73,11 +73,21 @@ uint64_t ComputeSceneSignature() {
             // 材质字段与纹理内容（预制体基础颜色/自发光等编辑）变化也需重建光追快照，
             // 否则路径追踪读取的RTMaterial副本与纹理数组仍是旧值。
             if (const MaterialPtr& mat = mesh.GetMaterial()) {
-                hash = HashBytes(hash, &mat->diffuse, sizeof(mat->diffuse));
+                hash = HashBytes(hash, &mat->baseColor, sizeof(mat->baseColor));
                 hash = HashBytes(hash, &mat->specular, sizeof(mat->specular));
                 hash = HashBytes(hash, &mat->emission, sizeof(mat->emission));
-                hash = HashBytes(hash, &mat->shininess, sizeof(mat->shininess));
+                hash = HashBytes(hash, &mat->roughness, sizeof(mat->roughness));
+                hash = HashBytes(hash, &mat->metallic, sizeof(mat->metallic));
                 hash = HashBytes(hash, &mat->opacity, sizeof(mat->opacity));
+                hash = HashBytes(hash, &mat->transmission, sizeof(mat->transmission));
+                hash = HashBytes(hash, &mat->ior, sizeof(mat->ior));
+                hash = HashBytes(hash, &mat->sheen, sizeof(mat->sheen));
+                hash = HashBytes(hash, &mat->sheenRoughness, sizeof(mat->sheenRoughness));
+                hash = HashBytes(hash, &mat->clearcoat, sizeof(mat->clearcoat));
+                hash = HashBytes(hash, &mat->clearcoatRoughness, sizeof(mat->clearcoatRoughness));
+                hash = HashBytes(hash, &mat->anisotropy, sizeof(mat->anisotropy));
+                hash = HashBytes(hash, &mat->anisotropyRotation, sizeof(mat->anisotropyRotation));
+                hash = HashBytes(hash, &mat->fur, sizeof(mat->fur));
             }
             for (const TexturePtr& tex : mesh.m_textures) {
                 const uint64_t texId = tex ? static_cast<uint64_t>(tex->ID.load()) : 0;
@@ -152,7 +162,13 @@ void GeometryUpdater::Update(bool immediate) {
     if (m_job && m_job->done.load(std::memory_order_acquire)) {
         auto job = m_job;
         m_job.reset();
-        if (job->ok && !job->cancelled) {
+        if (job->ok && !job->cancelled && m_observedSignature != job->signature) {
+            // 任务构建期间场景已再次变化（如刚卸载/导入模型）：丢弃过期结果，
+            // 避免把已删除模型或旧状态的大型BVH上传到GPU浪费主线程时间；下一帧按最新签名重建。
+            if (DEBUG_INFO_LV > 0) {
+                std::cout << "[RT] 场景几何重建完成但签名已过期，丢弃结果并重建" << std::endl;
+            }
+        } else if (job->ok && !job->cancelled) {
             const auto uploadStart = Clock::now();
             m_geometry = std::move(job->geometry);
             m_tlas = std::move(job->tlas);

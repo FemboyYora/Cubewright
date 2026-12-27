@@ -4,6 +4,9 @@
 #include "utils/paths.h"
 
 #include <cstdlib>
+#ifdef _WIN32
+#include <shellapi.h>
+#endif
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -130,6 +133,55 @@ std::string ResourcePath(const std::string& relativePath) {
     if (root.empty() || root == "." ) return rel;
     if (root.back() == '/') return root + rel;
     return root + "/" + rel;
+}
+
+bool OpenDirectory(const std::string& dir) {
+    if (dir.empty()) return false;
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(dir), ec);
+    if (ec || p.empty()) p = fs::path(dir);
+    ec.clear();
+    if (!fs::is_directory(p, ec) || ec) return false;
+#ifdef _WIN32
+    const std::wstring wpath = p.wstring();
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
+#elif defined(__APPLE__)
+    const std::string cmd = "open \"" + p.string() + "\"";
+    return std::system(cmd.c_str()) == 0;
+#else
+    const std::string cmd = "xdg-open \"" + p.string() + "\" >/dev/null 2>&1 &";
+    return std::system(cmd.c_str()) == 0;
+#endif
+}
+
+bool MoveToRecycleBin(const std::string& path) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(path), ec);
+    if (ec || p.empty()) p = fs::absolute(fs::path(path), ec).lexically_normal();
+    ec.clear();
+    if (!fs::exists(p, ec) || ec) return false;
+    const bool isDir = fs::is_directory(p, ec);
+#ifdef _WIN32
+    // SHFileOperation需要双NUL结尾的宽字符路径；目录末尾加反斜杠避免部分系统下误判
+    std::wstring from = StringConvertor::U8_to_Wstring(p.generic_string());
+    for (wchar_t& ch : from) if (ch == L'/') ch = L'\\';
+    if (isDir && (from.empty() || from.back() != L'\\')) from.push_back(L'\\');
+    from.push_back(L'\0');
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    const int ret = SHFileOperationW(&op);
+    if (ret != 0 || op.fAnyOperationsAborted) return false;
+    ec.clear();
+    return !fs::exists(p, ec);
+#else
+    // 非Windows平台暂以直接删除作为回退（目标平台为Windows）
+    const std::uintmax_t removed = fs::remove_all(p, ec);
+    return !ec && removed > 0;
+#endif
 }
 
 } // namespace Cubewright::Paths

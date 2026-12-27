@@ -5,6 +5,7 @@
 #include "ui/presetlib/presetlist_area.h"
 #include "ui/theme.h"
 #include "prefabs/preset_registry.h"
+#include "ui/prefab_material_ui.h"
 
 namespace Cubewright::UI {
 
@@ -41,7 +42,7 @@ void ParalistArea::Render() {
     ImGui::BeginChild("ParamsArea", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.8), true);
     TransformSection();
     ColorSection();
-    // 着色器设置/物理材质/高级设置：PBR与物理尚未实现，暂不展示
+    MaterialSection();
     ImGui::EndChild();
 
     ActionButtons();
@@ -147,13 +148,27 @@ void ParalistArea::ColorSection() {
             ImGui::Spacing();
             ImGui::Text(L("preset.intensity").c_str());
             ImGui::SetNextItemWidth(-1);
-            ImGui::SliderFloat("##Intensity", &s_Params.intensity, 10.0f, 100.0f, "%.1f");
+            ImGui::SliderFloat("##Intensity", &s_Params.intensity, 10.0f, 500.0f, "%.1f");
             if (entry->type == Prefabs::PresetType::AreaLight) {
                 ImGui::Text(L("preset.half_size").c_str());
                 ImGui::SetNextItemWidth(-1);
                 ImGui::DragFloat2("##LightSize", &s_Params.lightSize.x, 0.1f, 0.1f, 10.0f, "%.1f");
             }
+            ImGui::Spacing();
+            PrefabUI::DrawLightExtraControls(s_Params, entry->type);
         }
+        ImGui::Separator();
+        ImGui::Spacing();
+    }
+}
+
+// 几何体材质参数组：快速材质预设 + 反射/折射/透光/清漆/绒面/毛绒等细节滑条
+void ParalistArea::MaterialSection() {
+    const Prefabs::PresetEntry* entry = CurrentEntry();
+    if (!entry || entry->category != 1) return;
+    if (ImGui::CollapsingHeader(L("preset.material_title").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Spacing();
+        PrefabUI::DrawPrimitiveMaterialControls(s_Params);
         ImGui::Separator();
         ImGui::Spacing();
     }

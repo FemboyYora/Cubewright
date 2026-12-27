@@ -17,6 +17,9 @@ void MapLightData(const json& j, T& data) {
     if (j.contains("type")) data.type = j["type"].get<string>();
     if (j.contains("icon_path")) data.iconPath = j["icon_path"].get<string>();
     if (j.contains("description")) data.description = j["description"].get<string>();
+    if constexpr (!std::is_same_v<T, SkL>) {
+        if (j.contains("intensity")) data.intensity = j["intensity"].get<float>();
+    }
 
     if (j.contains("position")) {
         const auto& pos = j["position"];
@@ -94,14 +97,30 @@ void MapLightData(const json& j, T& data) {
         if (j.contains("horizonBlend")) data.horizonBlend = j["horizonBlend"].get<float>();
         if (j.contains("groundReflection")) data.groundReflection = j["groundReflection"].get<float>();
         if (j.contains("cloudOpacity")) data.cloudOpacity = j["cloudOpacity"].get<float>();
+    } else if constexpr (std::is_same_v<T, AL>) {
+        if (j.contains("color") && j["color"].is_array() && j["color"].size() >= 3) {
+            data.color = vec3(j["color"][0].get<float>(), j["color"][1].get<float>(), j["color"][2].get<float>());
+        } else if (j.contains("diffuse") && j["diffuse"].is_array() && j["diffuse"].size() >= 3) {
+            data.color = vec3(j["diffuse"][0].get<float>(), j["diffuse"][1].get<float>(), j["diffuse"][2].get<float>());
+        }
+        if (j.contains("right") && j["right"].is_array() && j["right"].size() >= 3) {
+            data.right = vec3(j["right"][0].get<float>(), j["right"][1].get<float>(), j["right"][2].get<float>());
+        }
+        if (j.contains("up") && j["up"].is_array() && j["up"].size() >= 3) {
+            data.up = vec3(j["up"][0].get<float>(), j["up"][1].get<float>(), j["up"][2].get<float>());
+        }
+        if (j.contains("halfSize") && j["halfSize"].is_array() && j["halfSize"].size() >= 2) {
+            data.halfSize = vec2(j["halfSize"][0].get<float>(), j["halfSize"][1].get<float>());
+        } else if (j.contains("size") && j["size"].is_array() && j["size"].size() >= 2) {
+            data.halfSize = vec2(j["size"][0].get<float>() * 0.5f, j["size"][1].get<float>() * 0.5f);
+        }
     }
 }
 
 } // namespace
 
-LightLoadResult LoadLightsFromConfig(const string& configPath) {
+LightLoadResult LoadLightsFromJson(const json& config) {
     LightLoadResult result;
-    const json config = Utils::JsonConfig::GetFileData(configPath);
     if (!config.is_array()) {
         std::cerr << "错误：无效的灯光配置文件格式" << std::endl;
         return result;
@@ -125,6 +144,10 @@ LightLoadResult LoadLightsFromConfig(const string& configPath) {
             auto* light = new SkL();
             MapLightData(item, *light);
             result.skyLights.push_back(light);
+        } else if (type == "prefab.area_light") {
+            auto* light = new AL();
+            MapLightData(item, *light);
+            result.areaLights.push_back(light);
         } else if (!type.empty()) {
             std::cerr << "警告：未处理的光源类型: " << type << std::endl;
         }

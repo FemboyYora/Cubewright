@@ -22,9 +22,10 @@ public:
     void Init();
     void NormalDraw(bool is_mainloop_draw, int lod = 0);
     void DrawCall(Camera* camera, bool is_mainloop_draw = true);
-    // 从场景立即移除并登记延迟销毁：当前帧已录制的预览绘制仍引用其顶点/索引缓冲，
-    // 真正delete延迟到下一帧帧首（VK::BeginFrame等待上一帧围栏后）或场景清理WaitIdle后。
-    void Delete();
+    // 卸载模型：从场景立即移除并登记延迟销毁（模型存档仍保留，可再通过“加载该模型”重新载入）。
+    // 当前帧已录制的预览绘制仍引用其顶点/索引缓冲，真正delete延迟到下一帧帧首
+    // （VK::BeginFrame等待上一帧围栏后）或场景清理WaitIdle后。
+    void Unload();
 
     // LOD配置与选级（在加载时由ModelLoader设置ratios）
     LODConfig m_LODConfig;
@@ -75,6 +76,9 @@ public:
     string GetType() const;
     string GetVshPath() const;
     string GetFshPath() const;
+    string GetPath() const;          // 模型文件完整路径（打开文件夹/预览定位用）
+    string GetDescription() const;   // 模型描述（详情页展示用）
+    string GetIconPath() const;      // 模型图标/预览图路径（可能为空）
 
 private:
     // 模型的基本属性(不可见)
@@ -106,6 +110,8 @@ private:
     const void UpdateModelMatrix();
 
 };
-// 真正释放所有已登记延迟销毁的模型（必须在GPU已完成上一帧后调用：帧首BeginFrame之后/WaitIdle之后）
-void ProcessDeferredModelDeletes();
+// 真正释放所有已登记延迟销毁的已卸载模型（必须在GPU已完成上一帧后调用：帧首BeginFrame之后/WaitIdle之后）
+void ProcessDeferredModelUnloads();
+// 是否仍有已登记、等待延迟销毁的已卸载模型（卸载进度界面用于判断卸载是否完成）
+bool HasPendingModelUnloads();
 }   // namespace Cubewright

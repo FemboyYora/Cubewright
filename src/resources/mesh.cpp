@@ -4,7 +4,6 @@
 #include "resources/texture.h"
 #include "resources/material.h"
 #include "resources/place_holder.h"
-#include "prefabs/prefab_factory.h"
 #include "graphics/lod.h"
 #include "graphics/vk.h"
 
@@ -45,6 +44,13 @@ void Mesh::UploadGL() {
     UploadGeometry(Vertices, m_Indices, m_VBO, m_EBO);
     for (auto& lod : m_LODs)
         UploadGeometry(lod.Vertices, lod.Indices, lod.VBO, lod.EBO);
+}
+
+size_t Mesh::UploadByteSize() const {
+    size_t bytes = Vertices.size() * sizeof(Vertex) + m_Indices.size() * sizeof(unsigned);
+    for (const auto& lod : m_LODs)
+        bytes += lod.Vertices.size() * sizeof(Vertex) + lod.Indices.size() * sizeof(unsigned);
+    return bytes;
 }
 
 // CPU阶段生成简化网格（可在IO工作线程调用，无任何GPU操作）
@@ -144,38 +150,73 @@ void Mesh::Draw(Shader* shader, int lodLevel) const {
         }
     }
 
-    // 选择漫反射贴图（Vulkan着色器只需texture_diffuse1）
-    VK::TexHandle diffuse = 0;
-    for (const auto& tex : m_textures) {
-        if (!tex || !tex->m_Valid.load(std::memory_order_acquire)) continue;
-        if (tex->Type.rfind("texture_diffuse", 0) == 0) {
-            diffuse = static_cast<VK::TexHandle>(tex->ID.load());
-            break;
-        }
+    // 多贴图映射：优先取统一材质上挂载的map_Kd/map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr；
+    // 没有map_Kd时回退网格自带的texture_diffuse（兼容未经过材质加载器的手工材质/预制体）。
+    auto mapHandle = [](const TexturePtr& tex) -> VK::TexHandle {
+        return (tex && tex->m_Valid.load(std::memory_order_acquire)) ? static_cast<VK::TexHandle>(tex->ID.load()) : 0;
+    };
+    VK::ModelTextureSet texSet{};
+    if (m_Material) {
+        texSet.diffuse = mapHandle(m_Material->baseColorMap);
+        texSet.specular = mapHandle(m_Material->specularMap);
+        texSet.normal = mapHandle(m_Material->normalMap);
+        texSet.opacity = mapHandle(m_Material->opacityMap);
+        texSet.ambient = mapHandle(m_Material->ambientMap);
+        texSet.reflection = mapHandle(m_Material->reflectionMap);
+        texSet.roughness = mapHandle(m_Material->roughnessMap);
+        texSet.emissive = mapHandle(m_Material->emissiveMap);
     }
-    if (diffuse == 0) {
+    if (texSet.diffuse == 0) {
         for (const auto& tex : m_textures) {
             if (!tex || !tex->m_Valid.load(std::memory_order_acquire)) continue;
-            diffuse = static_cast<VK::TexHandle>(tex->ID.load());
-            break;
+            if (tex->Type.rfind("texture_diffuse", 0) == 0) {
+                texSet.diffuse = static_cast<VK::TexHandle>(tex->ID.load());
+                break;
+            }
         }
     }
-    // 无任何贴图的材质（例如只写了Kd底色的树叶材质Leaf_Small）：用材质底色生成1x1纯色贴图，
-    // 否则会绑定白色兜底纹理导致光栅化下树叶显示为白色（路径追踪使用材质底色，故正常为绿色）。
-    if (diffuse == 0 && m_Material) {
-        if (!m_FallbackTexture) {
-            const vec3 color = glm::clamp(m_Material->diffuse, vec3(0.0f), vec3(1.0f));
-            const float alpha = glm::clamp(m_Material->opacity, 0.0f, 1.0f);
-            m_FallbackTexture = Prefabs::CreateSolidTexture(color, alpha);
-        }
-        if (m_FallbackTexture) diffuse = static_cast<VK::TexHandle>(m_FallbackTexture->ID.load());
+    const bool hasBaseColorTexture = texSet.diffuse != 0;
+    // 把统一材质参数写入当前模型的UBO阴影缓冲（RecordModelDraw按网格复制到动态UBO，
+    // 使同一模型下不同材质的网格各自读取正确的材质参数）。
+    if (shader) {
+        const vec3 baseFactor = hasBaseColorTexture || !m_Material
+                                    ? vec3(1.0f) : glm::clamp(m_Material->baseColor, vec3(0.0f), vec3(1.0f));
+        const vec3 specular = m_Material ? m_Material->specular : vec3(0.5f);
+        const vec3 emission = m_Material ? m_Material->emission : vec3(0.0f);
+        const float roughness = m_Material ? std::clamp(m_Material->roughness, 0.04f, 1.0f) : 0.5f;
+        const float metallic = m_Material ? std::clamp(m_Material->metallic, 0.0f, 1.0f) : 0.0f;
+        const float opacity = m_Material ? std::clamp(m_Material->opacity, 0.0f, 1.0f) : 1.0f;
+        shader->SetVec3("matBaseColor", baseFactor);
+        shader->SetVec3("matSpecular", specular);
+        shader->SetVec3("matEmission", emission);
+        shader->SetFloat("matRoughness", roughness);
+        shader->SetFloat("matMetallic", metallic);
+        shader->SetFloat("matOpacity", opacity);
+        const vec3 trans = m_Material ? glm::clamp(m_Material->transmission, vec3(0.0f), vec3(1.0f)) : vec3(0.0f);
+        shader->SetVec3("matTransmission", trans);
+        shader->SetFloat("matIor", m_Material ? std::clamp(m_Material->ior, 1.0f, 2.5f) : 1.5f);
+        shader->SetFloat("matSheen", m_Material ? std::clamp(m_Material->sheen, 0.0f, 1.0f) : 0.0f);
+        shader->SetFloat("matSheenRoughness", m_Material ? std::clamp(m_Material->sheenRoughness, 0.05f, 1.0f) : 0.5f);
+        shader->SetFloat("matClearcoat", m_Material ? std::clamp(m_Material->clearcoat, 0.0f, 1.0f) : 0.0f);
+        shader->SetFloat("matClearcoatRoughness", m_Material ? std::clamp(m_Material->clearcoatRoughness, 0.01f, 1.0f) : 0.04f);
+        shader->SetFloat("matAnisotropy", m_Material ? std::clamp(m_Material->anisotropy, 0.0f, 1.0f) : 0.0f);
+        shader->SetFloat("matFur", m_Material ? std::clamp(m_Material->fur, 0.0f, 1.0f) : 0.0f);
+        // 贴图映射开关：缺省绑定的白色贴图无法区分"未启用"与"纹理本身为白色"，用显式flag门控
+        shader->SetFloat("matHasSpecularMap", texSet.specular ? 1.0f : 0.0f);
+        shader->SetFloat("matHasNormalMap", texSet.normal ? 1.0f : 0.0f);
+        shader->SetFloat("matHasOpacityMap", texSet.opacity ? 1.0f : 0.0f);
+        shader->SetFloat("matHasAmbientMap", texSet.ambient ? 1.0f : 0.0f);
+        shader->SetFloat("matHasReflectionMap", texSet.reflection ? 1.0f : 0.0f);
+        shader->SetFloat("matHasRoughnessMap", texSet.roughness ? 1.0f : 0.0f);
+        shader->SetFloat("matNormalIsHeight", (m_Material && m_Material->normalMapIsHeight) ? 1.0f : 0.0f);
+        shader->SetFloat("matHasEmissiveMap", texSet.emissive ? 1.0f : 0.0f);
     }
 
     VK::RecordModelDraw(shader,
                         static_cast<VK::BufHandle>(vbo),
                         static_cast<VK::BufHandle>(ebo),
                         indexCount,
-                        diffuse);
+                        texSet);
     extern unsigned int DEBUG_INFO_LV;
     LODStats::Record(lodLevel, indexCount / 3);
 }
@@ -188,7 +229,6 @@ Mesh::Mesh(Mesh&& other) noexcept
       m_VBO(other.m_VBO), m_EBO(other.m_EBO),
       m_indexCount(other.m_indexCount),
       m_Material(other.m_Material),
-      m_FallbackTexture(std::move(other.m_FallbackTexture)),
       m_LODs(std::move(other.m_LODs))
 {
     other.m_VBO = other.m_EBO = 0;
@@ -207,7 +247,6 @@ Mesh& Mesh::operator=(Mesh&& other) noexcept {
         m_EBO = other.m_EBO;
         m_indexCount = other.m_indexCount;
         m_Material = other.m_Material;
-        m_FallbackTexture = std::move(other.m_FallbackTexture);
         m_LODs = std::move(other.m_LODs);
 
         other.m_VBO = other.m_EBO = 0;
@@ -224,7 +263,6 @@ Mesh& Mesh::operator<<(const Mesh& other) {
     m_textures = other.m_textures;
     m_indexCount = other.m_indexCount;
     m_Material = other.m_Material;
-    m_FallbackTexture = other.m_FallbackTexture;
 
     // 重新生成Vulkan缓冲资源
     m_VBO = 0;

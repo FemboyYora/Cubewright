@@ -4,6 +4,7 @@
 #include "prefabs/preset_registry.h"
 #include "prefabs/prefab_factory.h"
 #include "scenes/scene_library.h"
+#include "scenes/scene_archive.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "resources/material.h"
@@ -123,7 +124,15 @@ bool UpdateInstance(size_t index, const PresetParams& params) {
         old.emission != next.emission ||
         old.emissionStrength != next.emissionStrength ||
         old.intensity != next.intensity ||
-        old.lightSize != next.lightSize;
+        old.lightSize != next.lightSize ||
+        old.metallic != next.metallic ||
+        old.roughness != next.roughness ||
+        old.specular != next.specular ||
+        old.transmission != next.transmission ||
+        old.ior != next.ior ||
+        old.clearcoat != next.clearcoat ||
+        old.sheen != next.sheen ||
+        old.fur != next.fur;
     if (!ApplyParams(inst.handle, next, visualChanged)) return false;
     inst.params = next;
     s_Dirty = true;
@@ -198,6 +207,21 @@ static bool RegisterPlacedInstance(const PresetEntry& entry, const PresetParams&
     return true;
 }
 
+static PrimitiveMaterialParams MakePrimitiveMaterial(const PresetParams& p) {
+    PrimitiveMaterialParams mp;
+    mp.baseColor = vec3(p.baseColor);
+    mp.opacity = p.baseColor.a;
+    mp.metallic = p.metallic;
+    mp.roughness = p.roughness;
+    mp.specular = vec3(p.specular);
+    mp.transmission = vec3(p.transmission);
+    mp.ior = p.ior;
+    mp.clearcoat = p.clearcoat;
+    mp.sheen = p.sheen;
+    mp.fur = p.fur;
+    return mp;
+}
+
 bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera,
                  ::Cubewright::Model* preloadedModel, bool asyncCustomModel) {
     auto* scene = Scenes::Library().Current();
@@ -219,9 +243,9 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             TexturePtr tex = nullptr;
             // 继承场景中第一个模型的着色器，使预制体光照与场景一致
             ::Cubewright::Model* shaderSource = ModelRegistry::All().empty() ? nullptr : ModelRegistry::All()[0];
+            const PrimitiveMaterialParams mp = MakePrimitiveMaterial(p);
             auto* model = SpawnPrimitive(entry.primitive, pos, p.rotation, p.scale,
-                                         vec3(p.baseColor), p.baseColor.a, emission, &tex,
-                                         shaderSource);
+                                         mp, emission, &tex, shaderSource);
             if (!model) return false;
             std::cout << "[Preset] 放置 " << entry.id
                       << " 颜色(" << p.baseColor.r << "," << p.baseColor.g << "," << p.baseColor.b
@@ -260,11 +284,11 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->specular = vec3(0.3f);
             light->intensity = intenScale;
-            light->constant = 1.0f;
-            light->linear = 0.09f;
-            light->quadratic = 0.032f;
-            light->cutOff = 15.0f;
-            light->outerCutOff = 25.0f;
+            light->constant = p.lightConstant;
+            light->linear = p.lightLinear;
+            light->quadratic = p.lightQuadratic;
+            light->cutOff = p.spotCutOff;
+            light->outerCutOff = p.spotOuterCutOff;
             light->Init();
             scene->AddSpotLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
@@ -280,9 +304,9 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->specular = vec3(0.3f);
             light->intensity = intenScale;
-            light->constant = 1.0f;
-            light->linear = 0.09f;
-            light->quadratic = 0.032f;
+            light->constant = p.lightConstant;
+            light->linear = p.lightLinear;
+            light->quadratic = p.lightQuadratic;
             light->Init();
             scene->AddPointLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
@@ -381,15 +405,26 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
             // 拖拽位置/旋转/缩放时走updateVisual=false，保持每帧轻量实时更新。
             if (updateVisual) {
                 if (handle.solidTexture) {
-                    UpdateSolidTexture(handle.solidTexture, vec3(p.baseColor), p.baseColor.a);
+                    UpdateSolidTexture(handle.solidTexture, vec3(p.baseColor), 1.0f);
                 }
                 for (auto& mesh : model->GetMeshes()) {
                     mesh.UpdateEmitColor(emission);
                     // 同步材质参数：光栅化读取顶点自发光/纯色贴图；路径追踪快照读取材质副本
                     if (auto mat = mesh.GetMaterial()) {
+                        const PrimitiveMaterialParams mp = MakePrimitiveMaterial(p);
                         mat->emission = emission;
-                        mat->diffuse = vec3(p.baseColor);
-                        mat->opacity = p.baseColor.a;
+                        mat->baseColor = mp.baseColor;
+                        mat->opacity = mp.opacity;
+                        mat->metallic = glm::clamp(mp.metallic, 0.0f, 1.0f);
+                        mat->roughness = glm::clamp(mp.roughness, 0.04f, 1.0f);
+                        mat->specular = glm::clamp(mp.specular, vec3(0.0f), vec3(1.0f));
+                        mat->transmission = glm::clamp(mp.transmission, vec3(0.0f), vec3(1.0f));
+                        mat->ior = glm::clamp(mp.ior, 1.0f, 2.5f);
+                        mat->clearcoat = glm::clamp(mp.clearcoat, 0.0f, 1.0f);
+                        mat->clearcoatRoughness = glm::clamp(mp.clearcoatRoughness, 0.01f, 1.0f);
+                        mat->sheen = glm::clamp(mp.sheen, 0.0f, 1.0f);
+                        mat->sheenRoughness = glm::clamp(mp.sheenRoughness, 0.05f, 1.0f);
+                        mat->fur = glm::clamp(mp.fur, 0.0f, 1.0f);
                     }
                 }
             }
@@ -413,6 +448,11 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
             light->ambient = vec3(0.05f) * intenScale;
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->intensity = intenScale;
+            light->constant = p.lightConstant;
+            light->linear = p.lightLinear;
+            light->quadratic = p.lightQuadratic;
+            light->cutOff = p.spotCutOff;
+            light->outerCutOff = p.spotOuterCutOff;
             return true;
         }
         case PresetType::PointLight: {
@@ -423,6 +463,9 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
             light->ambient = vec3(0.05f) * intenScale;
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->intensity = intenScale;
+            light->constant = p.lightConstant;
+            light->linear = p.lightLinear;
+            light->quadratic = p.lightQuadratic;
             return true;
         }
         case PresetType::AreaLight: {
@@ -442,7 +485,7 @@ bool DeleteInstance(size_t index) {
     if (index >= s_Instances.size()) return false;
     auto& inst = s_Instances[index];
     if (inst.handle.type == PresetType::Primitive || inst.handle.type == PresetType::CustomModel) {
-        if (inst.handle.object) static_cast<::Cubewright::Model*>(inst.handle.object)->Delete();
+        if (inst.handle.object) static_cast<::Cubewright::Model*>(inst.handle.object)->Unload();
     } else {
         auto* scene = Scenes::Library().Current();
         if (scene && inst.handle.object) scene->RemoveLight(inst.handle.object);
@@ -524,6 +567,19 @@ static json ParamsToJson(const PresetParams& p) {
         {"emissionStrength", p.emissionStrength},
         {"intensity", p.intensity},
         {"lightSize", {p.lightSize.x, p.lightSize.y}},
+        {"lightConstant", p.lightConstant},
+        {"lightLinear", p.lightLinear},
+        {"lightQuadratic", p.lightQuadratic},
+        {"spotCutOff", p.spotCutOff},
+        {"spotOuterCutOff", p.spotOuterCutOff},
+        {"metallic", p.metallic},
+        {"roughness", p.roughness},
+        {"specular", p.specular},
+        {"transmission", p.transmission},
+        {"ior", p.ior},
+        {"clearcoat", p.clearcoat},
+        {"sheen", p.sheen},
+        {"fur", p.fur},
     };
 }
 static PresetParams ParamsFromJson(const json& j) {
@@ -547,80 +603,166 @@ static PresetParams ParamsFromJson(const json& j) {
     if (j.contains("lightSize") && j["lightSize"].is_array() && j["lightSize"].size() >= 2) {
         p.lightSize = vec2(j["lightSize"][0].get<float>(), j["lightSize"][1].get<float>());
     }
+    auto getF = [&j](const char* key, float def) -> float {
+        return (j.contains(key) && j[key].is_number()) ? j[key].get<float>() : def;
+    };
+    p.lightConstant = getF("lightConstant", p.lightConstant);
+    p.lightLinear = getF("lightLinear", p.lightLinear);
+    p.lightQuadratic = getF("lightQuadratic", p.lightQuadratic);
+    p.spotCutOff = getF("spotCutOff", p.spotCutOff);
+    p.spotOuterCutOff = getF("spotOuterCutOff", p.spotOuterCutOff);
+    p.metallic = getF("metallic", p.metallic);
+    p.roughness = getF("roughness", p.roughness);
+    p.specular = getF("specular", p.specular);
+    p.transmission = getF("transmission", p.transmission);
+    p.ior = getF("ior", p.ior);
+    p.clearcoat = getF("clearcoat", p.clearcoat);
+    p.sheen = getF("sheen", p.sheen);
+    p.fur = getF("fur", p.fur);
     return p;
 }
 
+// 读/写场景存档文件（保存编辑器状态用）
+static bool ReadArchiveJsonFile(const fs::path& path, json& out) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return false;
+    try { ifs >> out; return true; } catch (...) { return false; }
+}
+static bool WriteArchiveJsonFile(const fs::path& path, const json& j) {
+    std::error_code ec;
+    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    std::ofstream ofs(path);
+    if (!ofs.is_open()) return false;
+    ofs << j.dump(2) << "\n";
+    return ofs.good();
+}
+
+// 场景编辑状态持久化：保存当前所有模型变换 + 预制体实例到场景文件（<sceneDir>/<目录名>.cwscene）
+//   - models[]中对应实例的transform写回（段落可为$ref拆分文件，此时写回被引用文件）
+//   - prefabs[]写为当前放置的预制体实例列表
+//   - 同步更新内存中的SceneArchive，便于“重置场景”从已保存状态重新加载
 bool SaveSceneState(const string& sceneDir) {
     if (sceneDir.empty()) return false;
-    json out;
-    out["models"] = json::array();
+    Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDirMutable(sceneDir);
+    if (!archive || !archive->raw.is_object()) {
+        std::cerr << "[Preset] 保存失败: 未找到场景存档 (" << sceneDir << ")" << std::endl;
+        return false;
+    }
+    auto fail = [](const string& msg) {
+        std::cerr << "[Preset] 保存失败: " << msg << std::endl;
+        return false;
+    };
+
+    // 收集运行时状态
+    json runtimeTransforms = json::object(); // id -> {position, rotation, scale}
+    std::unordered_set<string> loadedIds;    // 当前运行时存在的模型（未卸载）：写入models[].loaded
     for (auto* m : ModelRegistry::All()) {
-        // 预制体实例（几何/自定义模型）由prefabs段单独保存，不能再写入基础models段造成重复/错位
         if (!m || m->IsPrefabInstance()) continue;
-        vec3 pos = m->GetPosition(), rot = m->GetRotation(), scl = m->GetScale();
-        out["models"].push_back(json{
-            {"id", m->GetID()},
+        loadedIds.insert(m->GetID());
+        const vec3 pos = m->GetPosition(), rot = m->GetRotation(), scl = m->GetScale();
+        runtimeTransforms[m->GetID()] = json{
             {"position", {pos.x, pos.y, pos.z}},
             {"rotation", {rot.x, rot.y, rot.z}},
             {"scale", {scl.x, scl.y, scl.z}},
-        });
+        };
     }
-    out["prefabs"] = json::array();
+    json prefabs = json::array();
     for (const auto& inst : s_Instances) {
-        out["prefabs"].push_back(json{
+        prefabs.push_back(json{
             {"id", inst.id}, {"name", inst.name}, {"type", inst.typeName},
             {"presetIndex", inst.presetIndex},
             {"params", ParamsToJson(inst.params)},
         });
     }
-    const fs::path dataDir = fs::path(sceneDir) / "data";
-    std::error_code ec;
-    fs::create_directories(dataDir, ec); // 确保data目录存在
-    const fs::path path = dataDir / "editor_state.json";
-    std::ofstream ofs(path);
-    if (!ofs.is_open()) {
-        std::cerr << "[Preset] 保存失败: " << path << std::endl;
-        return false;
+
+    // 写回磁盘：先更新副本，成功后再替换内存raw/archive
+    json root = archive->raw;
+    const fs::path manifestPath(Scenes::SceneFilePath(sceneDir));
+
+    // ---- models段落 ----
+    if (!root.contains("models")) return fail("场景文件缺少 models 段落");
+    auto applyModels = [&](json& arr) -> bool {
+        if (!arr.is_array()) return false;
+        for (auto& mj : arr) {
+            if (!mj.is_object()) continue;
+            const string id = mj.value("id", "");
+            // 卸载状态持久化：loaded=false表示该模型当前处于已卸载状态（下次加载场景时跳过）
+            mj["loaded"] = (loadedIds.find(id) != loadedIds.end());
+            if (!runtimeTransforms.contains(id)) continue;
+            mj["transform"] = runtimeTransforms[id];
+        }
+        return true;
+    };
+    if (root["models"].is_array()) {
+        if (!applyModels(root["models"])) return fail("models 段落不是数组");
+    } else if (root["models"].is_object() && root["models"].contains("$ref") && root["models"]["$ref"].is_string()) {
+        const string rel = root["models"]["$ref"].get<string>();
+        const fs::path refPath = fs::path(sceneDir) / rel;
+        json arr;
+        if (!ReadArchiveJsonFile(refPath, arr) || !applyModels(arr)) return fail("无法更新 $ref 模型段落: " + rel);
+        if (!WriteArchiveJsonFile(refPath, arr)) return fail("无法写入: " + refPath.generic_string());
+    } else {
+        return fail("models 段落格式无效");
     }
-    ofs << out.dump(2);
-    ofs.close();
+
+    // ---- prefabs段落（编辑器放置的预制体实例）----
+    if (root.contains("prefabs") && root["prefabs"].is_object() && root["prefabs"].contains("$ref") &&
+        root["prefabs"]["$ref"].is_string()) {
+        const string rel = root["prefabs"]["$ref"].get<string>();
+        const fs::path refPath = fs::path(sceneDir) / rel;
+        if (!WriteArchiveJsonFile(refPath, prefabs)) return fail("无法写入 $prefabs 文件: " + rel);
+    } else {
+        root["prefabs"] = prefabs;
+    }
+    {
+        string saveErr;
+        if (!Scenes::SaveSceneFile(sceneDir, root, saveErr)) {
+            return fail(saveErr.empty() ? "无法写入场景文件" : saveErr);
+        }
+    }
+
+    // 同步内存存档（含每模型loaded状态，便于“重置场景/重载当前场景”直接使用更新后的存档）
+    size_t unloadedCount = 0;
+    for (auto& am : archive->models) {
+        am.loaded = (loadedIds.find(am.id) != loadedIds.end());
+        if (!am.loaded) ++unloadedCount;
+        if (!runtimeTransforms.contains(am.id)) continue;
+        const auto& t = runtimeTransforms[am.id];
+        const auto& p = t["position"]; const auto& r = t["rotation"]; const auto& sc = t["scale"];
+        am.position = vec3(p[0].get<float>(), p[1].get<float>(), p[2].get<float>());
+        am.rotation = vec3(r[0].get<float>(), r[1].get<float>(), r[2].get<float>());
+        am.scale = vec3(sc[0].get<float>(), sc[1].get<float>(), sc[2].get<float>());
+    }
+    archive->prefabs = prefabs;
+    archive->raw = root;
+
     s_Dirty = false;
-    std::cout << "[Preset] 场景状态已保存: " << path << " (" << s_Instances.size() << " 个预制体)" << std::endl;
+    std::cout << "[Preset] 场景已保存: " << manifestPath.generic_string()
+              << " (models " << runtimeTransforms.size() << " 已加载, " << unloadedCount
+              << " 已卸载，预制体 " << s_Instances.size() << " 个)" << std::endl;
     return true;
 }
 
-// 收集场景存档中“自定义模型预制体”的预加载任务：
+// 收集场景存档中“自定义模型预制体”的预加载任务（场景文件prefabs[]）：
 // 与场景模型一起在加载阶段异步加载，恢复预制体实例时直接取用预加载结果。
 std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir) {
     std::vector<CustomPrefabPreload> out;
     if (sceneDir.empty()) return out;
-    fs::path path = fs::path(sceneDir) / "data" / "editor_state.json";
-    if (!fs::exists(path)) {
-        const fs::path legacy = fs::path(sceneDir) / "editor_state.json";
-        if (fs::exists(legacy)) path = legacy;
-    }
-    if (!fs::exists(path)) return out;
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) return out;
-    json j;
-    try { ifs >> j; } catch (...) { return out; }
-    if (!j.contains("prefabs") || !j["prefabs"].is_array()) return out;
+    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+    if (!archive || !archive->prefabs.is_array()) return out;
 
-    // 继承场景模型着色器（取models.json首个模型配置的着色器路径）
+    // 继承场景模型着色器（取场景文件models[]首个模型）
     Utils::ModelConfig shaderSrc;
-    const fs::path modelsJson = fs::path(sceneDir) / "models" / "models.json";
-    if (fs::exists(modelsJson)) {
-        auto cfgs = Utils::JsonConfig::LoadModelConfig(modelsJson.generic_string());
-        if (!cfgs.empty()) {
-            if (!cfgs[0].vsh_path.empty()) shaderSrc.vsh_path = cfgs[0].vsh_path;
-            if (!cfgs[0].fsh_path.empty()) shaderSrc.fsh_path = cfgs[0].fsh_path;
-        }
+    if (!archive->models.empty()) {
+        if (!archive->models[0].vertexShader.empty()) shaderSrc.vsh_path = archive->models[0].vertexShader;
+        if (!archive->models[0].fragmentShader.empty()) shaderSrc.fsh_path = archive->models[0].fragmentShader;
     }
 
     const auto& presets = AllPresets();
-    const auto& prefabs = j["prefabs"];
+    const auto& prefabs = archive->prefabs;
     for (size_t pi = 0; pi < prefabs.size(); ++pi) {
         const auto& pj = prefabs[pi];
+        if (!pj.is_object()) continue;
         const int idx = pj.value("presetIndex", -1);
         if (idx < 0 || idx >= static_cast<int>(presets.size())) continue;
         const PresetEntry& entry = presets[idx];
@@ -649,47 +791,25 @@ std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir
     return out;
 }
 
+// 载入场景编辑状态：恢复场景文件models[]的变换，并按prefabs[]重建预制体实例
 bool LoadSceneState(const string& sceneDir) {
     if (sceneDir.empty()) return false;
-    fs::path path = fs::path(sceneDir) / "data" / "editor_state.json";
-    // 兼容旧位置：若data/下没有但根目录有，使用旧路径
-    if (!fs::exists(path)) {
-        const fs::path legacy = fs::path(sceneDir) / "editor_state.json";
-        if (fs::exists(legacy)) path = legacy;
-    }
-    if (!fs::exists(path)) return false;
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) return false;
-    json j;
-    try { ifs >> j; } catch (...) { return false; }
+    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+    if (!archive) return false;
 
-    // 相机视角始终由场景data/camera.json决定（加载阶段已由ResetCameraForScene应用）；
-    // 场景编辑存档只恢复模型/预制体摆放，不再从存档覆盖相机。
-    // 历史版本的editor_state.json可能仍包含camera字段，这里直接忽略以保持兼容。
-
-    // 恢复模型变换（按id匹配）
-    if (j.contains("models") && j["models"].is_array()) {
-        for (const auto& mj : j["models"]) {
-            const string id = mj.value("id", "");
-            for (auto* m : ModelRegistry::All()) {
-                // 跳过预制体实例：旧存档的models段可能混入其记录，应由prefabs段恢复
-                if (!m || m->IsPrefabInstance() || m->GetID() != id) continue;
-                auto getV3 = [&mj](const char* key, vec3 def) -> vec3 {
-                    if (!mj.contains(key) || !mj[key].is_array() || mj[key].size() < 3) return def;
-                    return vec3(mj[key][0].get<float>(), mj[key][1].get<float>(), mj[key][2].get<float>());
-                };
-                m->SetTransform(getV3("position", m->GetPosition()),
-                                getV3("rotation", m->GetRotation()),
-                                getV3("scale", m->GetScale()));
-                break;
-            }
+    // 恢复模型变换（场景文件models[]即场景的已保存状态）
+    for (const auto& am : archive->models) {
+        for (auto* m : ModelRegistry::All()) {
+            if (!m || m->IsPrefabInstance() || m->GetID() != am.id) continue;
+            m->SetTransform(am.position, am.rotation, am.scale);
+            break;
         }
     }
 
     // 重建预制体实例
-    if (j.contains("prefabs") && j["prefabs"].is_array()) {
+    if (archive->prefabs.is_array()) {
         const auto& presets = AllPresets();
-        const auto& prefabs = j["prefabs"];
+        const auto& prefabs = archive->prefabs;
         for (size_t pi = 0; pi < prefabs.size(); ++pi) {
             const auto& pj = prefabs[pi];
             const int idx = pj.value("presetIndex", -1);
@@ -707,12 +827,9 @@ bool LoadSceneState(const string& sceneDir) {
                 auto& inst = s_Instances.back();
                 inst.name = pj.value("name", inst.name);
                 inst.id = pj.value("id", inst.id);
-                // 旧存档可能没有lightDirection：把重建后的实际方向回写，
-                // 下次保存即带上固定方向，彻底摆脱对相机朝向的依赖
                 if (inst.handle.object && PresetType::DirLight <= inst.handle.type &&
                     inst.handle.type <= PresetType::AreaLight) {
                     vec3 dir(0.0f);
-                    // 各光源类型布局不同，按类型取
                     switch (inst.handle.type) {
                         case PresetType::DirLight:   dir = static_cast<DL*>(inst.handle.object)->direction; break;
                         case PresetType::SpotLight:  dir = static_cast<SL*>(inst.handle.object)->direction; break;
@@ -726,46 +843,18 @@ bool LoadSceneState(const string& sceneDir) {
         }
     }
     s_Dirty = false;
-    std::cout << "[Preset] 场景状态已恢复: " << path << std::endl;
+    std::cout << "[Preset] 场景状态已恢复: " << Scenes::SceneFilePath(sceneDir) << std::endl;
     return true;
 }
 
+// 读取场景文件defaults.camera并重置相机到初始视角
 bool ResetCameraForScene(const string& sceneDir, Camera* camera) {
     if (sceneDir.empty() || !camera) return false;
-    // 优先读scene_info.json的scene_config.camera路径，缺省data/camera.json
-    string rel = "data/camera.json";
-    std::ifstream info(fs::path(sceneDir) / "scene_info.json");
-    if (info.is_open()) {
-        try {
-            nlohmann::json ij; info >> ij;
-            if (ij.contains("scene_config") && ij["scene_config"].contains("camera"))
-                rel = ij["scene_config"]["camera"].get<string>();
-        } catch (...) { /* 回退默认路径*/ }
-    }
-    const fs::path path = fs::path(sceneDir) / rel;
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) return false;
-    nlohmann::json j;
-    try { ifs >> j; } catch (...) { return false; }
-
-    vec3 pos = camera->Position;
-    if (j.contains("position") && j["position"].is_array() && j["position"].size() >= 3) {
-        pos = vec3(j["position"][0].get<float>(), j["position"][1].get<float>(), j["position"][2].get<float>());
-    }
-    float yaw = camera->rotation.yaw, pitch = camera->rotation.pitch;
-    if (j.contains("rotation") && j["rotation"].is_array() && j["rotation"].size() >= 2) {
-        yaw = j["rotation"][0].get<float>();
-        pitch = j["rotation"][1].get<float>();
-    }
-    camera->ResetTo(pos, yaw, pitch);
-
-    // 可选属性：移动速度/鼠标灵敏度/FOV
-    if (j.contains("attributes")) {
-        const auto& a = j["attributes"];
-        if (a.contains("movement_speed")) camera->attribute.movementSpeed = a["movement_speed"].get<float>();
-        if (a.contains("mouse_senstivity")) camera->attribute.mouseSensvty = a["mouse_senstivity"].get<float>();
-        // FOV统一由“设置-图像”中的视野滑块控制，场景默认视角配置中的fov不再覆盖
-    }
+    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+    if (!archive || !archive->camera.present) return false;
+    camera->ResetTo(archive->camera.position, archive->camera.yaw, archive->camera.pitch);
+    camera->attribute.movementSpeed = archive->camera.movementSpeed;
+    camera->attribute.mouseSensvty = archive->camera.mouseSensitivity;
     return true;
 }
 

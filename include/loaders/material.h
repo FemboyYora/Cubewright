@@ -10,7 +10,9 @@ class Loaders::Material {
 public:
     string Directory;
     void ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync);
-    MaterialPtr CreateMaterial(aiMaterial* aiMat);
+    MaterialPtr CreateMaterial(aiMaterial* aiMat, const TexPtrArray* textures = nullptr);
+    // 扫描OBJ引用的MTL，读取注释形式的扩展PBR键（# CW_Xc/Xcr/Xcc/Xccr/Xan/Xanr/Xfur/Tf/Ni）
+    static void LoadMtlExtensions(const string& assetPath);
 
     // 一批异步加载贴图的共享上下文：全部完成后把结果写回output
     struct AsyncTextureBatch {

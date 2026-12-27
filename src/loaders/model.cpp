@@ -71,6 +71,9 @@ void ML::LoadModel(const string& path) {
 
     Directory = path.substr(0, path.find_last_of('/'));
 
+    // 读取OBJ所引用MTL中的扩展PBR注释键（绒面/清漆/各向异性/毛绒）
+    MaL::LoadMtlExtensions(path);
+
     // 处理节点时更新进度
     const int totalNodes = CountNodes(scene->mRootNode);
     int processedNodes = 0;
@@ -226,7 +229,7 @@ Mesh ML::ProcMesh(aiMesh* mesh, const aiScene* scene) {
     MaterialPtr material = nullptr;
     if (mesh->mMaterialIndex >= 0) {
         aiMaterial* aiMat = scene->mMaterials[mesh->mMaterialIndex];
-        material = MaL::CreateMaterial(aiMat);
+        material = MaL::CreateMaterial(aiMat, &textures);
     }
     
     return Mesh(vertices, indices, textures, material);
@@ -263,6 +266,15 @@ void ML::LoadAsync(ModelLoadCallback cb) {
             m_owner->SetLoadingMarker() = false; cb();
             if(DEBUG_INFO_LV > 1) std::cout << "[模型加载器] 主线程回调结束" << std::endl;
         }, true);
+    });
+}
+
+// 仅IO阶段异步加载：解析模型与CPU几何构建后回调（主线程根据状态分帧上传网格GPU缓冲）
+void ML::LoadAsyncIO(std::function<void()> onIoDone) {
+    RL::EnqueueIOJob([this, onIoDone = std::move(onIoDone)]() mutable {
+        if (DEBUG_INFO_LV > 1) std::cout << "\n---[模型加载器] 使用异步IO模式加载模型..." << std::endl;
+        this->LoadModel(Rawpath);
+        if (onIoDone) onIoDone();
     });
 }
 
