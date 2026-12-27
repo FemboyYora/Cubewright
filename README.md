@@ -11,7 +11,6 @@
 [![Slang](https://img.shields.io/badge/Shaders-Slang-6366f1?style=flat-square)](#)
 [![NRD](https://img.shields.io/badge/Denoise-NRD%20REBLUR-76B900?style=flat-square&logo=nvidia&logoColor=white)](#)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](#)
-[![Version](https://img.shields.io/badge/Version-1.3.1%20Beta-f97316?style=flat-square)](#更新日志)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
 作者：**FemboyYora（男娘沫兮花落喵）** · 仓库：[github.com/FemboyYora/Cubewright](https://github.com/FemboyYora/Cubewright)
