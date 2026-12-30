@@ -29,6 +29,8 @@ public:
     static void ClearSelection();
     // 当前选中的模型名（空表示未选中；三维视口高亮线框用）
     static const string& GetSelectedModel();
+    // 骨骼动画与表情控件（模型详情与角色预制体详情共用）
+    static void AnimationCtrls(Model* model);
 
     // 标记FBO是否已初始化
     static bool s_FBO_Inited;

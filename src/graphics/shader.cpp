@@ -15,16 +15,13 @@ struct ModelPipelineCacheEntry {
 std::mutex g_ModelPipelineMutex;
 std::unordered_map<string, ModelPipelineCacheEntry> g_ModelPipelineCache;
 
-// 把Slang路径（.../resources/shaders/<stage>/<name>.slang）映射为SPIR-V/反射表路径：
-//   .../resources/shaders/spv/<stage>/<name>.<vert|frag>.<spv|refl>
+// 把运行时着色器标识路径（.../resources/shaders/<stage>/<name>.slang）映射为同目录下的
+// 预编译产物：.../resources/shaders/<stage>/<name>.<vert|frag>.<spv|refl>
+// （Slang源码位于src/shaders，resources/shaders仅存放编译产物）。
 string SpvPathFor(const string& slangPath, const char* stageExt, const char* suffix) {
     string out = slangPath;
     // 统一为'/'分隔
     for (char& c : out) if (c == '\\') c = '/';
-    const string marker = "resources/shaders/";
-    const size_t pos = out.find(marker);
-    if (pos != string::npos)
-        out = out.substr(0, pos + marker.size()) + "spv/" + out.substr(pos + marker.size());
     const size_t dot = out.find_last_of('.');
     const size_t slash = out.find_last_of('/');
     if (dot != string::npos && (slash == string::npos || dot > slash))

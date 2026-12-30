@@ -120,6 +120,9 @@ public:
     static VK::DisplaySetup MakeDisplaySetup();
 
     static bool IsReady();
+    // 当前是否确实使用硬件光追内核（设置开启+设备支持+内核创建成功）：
+    // 用于几何更新器判断是否可以跳过仅供软件BVH使用的CPU TinyBVH节点构建。
+    static bool HardwareAccelerationUsable();
     // AI降噪（DLSS RR / FSR RR）是否可用：需设备具备AI硬件加速且工程集成对应厂商运行库。
     // 当前构建未集成NVIDIA NGX（DLSS RR）与AMD FidelityFX（FSR RR）后端，恒为false，
     // 设置界面据此将“AI降噪”选项置灰，路径追踪回退NRD REBLUR / À-Trous。

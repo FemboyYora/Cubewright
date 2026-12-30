@@ -5,6 +5,9 @@
 
 namespace Cubewright::VK {
 
+namespace { float g_SceneClearColor[3] = {0.1f, 0.1f, 0.1f}; }
+void SetSceneClearColor(float r, float g, float b) { g_SceneClearColor[0] = r; g_SceneClearColor[1] = g; g_SceneClearColor[2] = b; }
+
 // 离屏目标管理
 namespace {
 bool CreateTargetResources(RenderTarget& t, int w, int h) {
@@ -83,9 +86,9 @@ void BeginSceneRaster(int width, int height) {
         t.depthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     }
     VkClearValue clear{};
-    clear.color.float32[0] = 0.1f;
-    clear.color.float32[1] = 0.1f;
-    clear.color.float32[2] = 0.1f;
+    clear.color.float32[0] = g_SceneClearColor[0];
+    clear.color.float32[1] = g_SceneClearColor[1];
+    clear.color.float32[2] = g_SceneClearColor[2];
     clear.color.float32[3] = 1.0f;
     BeginRendering(cmd, t.colorView, t.depthView, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
                    clear, true, true);
@@ -171,7 +174,8 @@ Shader* GetActiveShader() {
     return g ? g->activeShader : nullptr;
 }
 
-void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t indexCount, const ModelTextureSet& textures) {
+void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t indexCount,
+                     const ModelTextureSet& textures, const void* skinRows, uint32_t skinBoneCount) {
     if (!g || !g->frameActive || !g->passActive) return;
     Shader* s = g->activeShader ? g->activeShader : shader;
     if (!s || !s->IsValid()) return;
@@ -183,10 +187,10 @@ void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t inde
     const void* uboData = s->GetUboData();
     if (!uboData || uboSize == 0) return;
 
-    VkDeviceSize align = static_cast<VkDeviceSize>(g->devProps.limits.minUniformBufferOffsetAlignment);
-    if (align == 0) align = 64;
-    const VkDeviceSize off = (g->arenaOffset + align - 1) & ~(align - 1);
-    if (off + uboSize > g->arenaSize) {
+    VkDeviceSize uboAlign = static_cast<VkDeviceSize>(g->devProps.limits.minUniformBufferOffsetAlignment);
+    if (uboAlign == 0) uboAlign = 64;
+    const VkDeviceSize uboOff = (g->arenaOffset + uboAlign - 1) & ~(uboAlign - 1);
+    if (uboOff + uboSize > g->arenaSize) {
         static bool warned = false;
         if (!warned) {
             warned = true;
@@ -194,17 +198,45 @@ void RecordModelDraw(Shader* shader, BufHandle vbH, BufHandle ibH, uint32_t inde
         }
         return;
     }
-    memcpy(static_cast<uint8_t*>(g->arenaMapped) + off, uboData, uboSize);
-    g->arenaOffset = off + uboSize;
+    memcpy(static_cast<uint8_t*>(g->arenaMapped) + uboOff, uboData, uboSize);
+    g->arenaOffset = uboOff + uboSize;
+
+    // 蒙皮行数据：每骨骼8个vec4（3行点变换矩阵+ 3行法线矩阵+填充），不足时使用单位骨骼
+    VkDeviceSize skinAlign = static_cast<VkDeviceSize>(g->devProps.limits.minStorageBufferOffsetAlignment);
+    if (skinAlign == 0) skinAlign = 256;
+    const VkDeviceSize skinOff = (g->arenaOffset + skinAlign - 1) & ~(skinAlign - 1);
+    const VkDeviceSize skinBytes = (skinRows && skinBoneCount > 0)
+                                       ? static_cast<VkDeviceSize>(skinBoneCount) * 8ull * 16ull
+                                       : 8ull * 16ull;
+    if (skinOff + skinBytes > g->arenaSize) {
+        static bool warnedSkin = false;
+        if (!warnedSkin) {
+            warnedSkin = true;
+            std::cerr << "[VK] 模型蒙皮 Arena 溢出，部分模型绘制被跳过" << std::endl;
+        }
+        return;
+    }
+    if (skinRows && skinBoneCount > 0) {
+        memcpy(static_cast<uint8_t*>(g->arenaMapped) + skinOff, skinRows, static_cast<size_t>(skinBytes));
+    } else {
+        // 单位骨骼：点矩阵与法线矩阵均为单位阵（8个vec4）
+        float ident[8][4] = {
+            {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1},
+            {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}
+        };
+        memcpy(static_cast<uint8_t*>(g->arenaMapped) + skinOff, ident, sizeof(ident));
+    }
+    g->arenaOffset = skinOff + skinBytes;
 
     VkDescriptorSet texSet = GetOrCreateTextureSet(textures);
     if (texSet == VK_NULL_HANDLE) return;
 
     VkCommandBuffer cmd = g->cmd;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->GetPipeline());
-    uint32_t dyn = static_cast<uint32_t>(off);
+    // set0包含binding0(动态UBO) 与binding1(动态SSBO)，动态偏移顺序按绑定号排列
+    uint32_t dyn[2] = {static_cast<uint32_t>(uboOff), static_cast<uint32_t>(skinOff)};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->modelPipeLayout, 0, 1,
-                            &g->arenaSet, 1, &dyn);
+                            &g->arenaSet, 2, dyn);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->modelPipeLayout, 1, 1,
                             &texSet, 0, nullptr);
     VkDeviceSize vboff = 0;

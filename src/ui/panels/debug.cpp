@@ -186,7 +186,7 @@ void DebugPanel::RenderSelectionGizmo(Camera* camera) {
     const float aspect = vp->Size.x / vp->Size.y;
     const mat4 viewProj = camera->GetProjectionMat(aspect) * camera->GetViewMat();
 
-    // 投影并绘制一个世界空间立方体线框（color 为高亮色；深色描边提升在亮背景下的可见度）
+    // 投影并绘制一个世界空间立方体线框（color为高亮色；深色描边提升在亮背景下的可见度）
     auto drawWorldBox = [&](const vec3 corners[8], ImU32 color) {
         ImVec2 screen[8];
         for (int i = 0; i < 8; ++i) {

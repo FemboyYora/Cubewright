@@ -5,6 +5,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <vector>
 #include "resources/fwd.h"
 
 namespace Cubewright {
@@ -31,6 +33,7 @@ struct alignas(8) RTVec2 {
 // 光追材质表条目：与统一Material字段一一对应（16字节对齐，128字节打包进SSBO）。
 // 贴图层索引约定：0=无贴图（采样层0白色兜底）；normalTexture最高位为1表示灰度高程/凹凸图。
 constexpr uint32_t kRTNormalHeightFlag = 0x80000000u;
+constexpr uint32_t kRTNormalHeightAlphaFlag = 0x40000000u; // 法线图RGB + alpha通道高程（POM）
 struct alignas(16) RTMaterial {
     vec3 baseColor{0.8f};
     float opacity = 1.0f;
@@ -56,12 +59,44 @@ struct alignas(16) RTMaterial {
     uint32_t reflectionTexture = 0;// map_refl
     uint32_t roughnessTexture = 0; // map_Pr
     uint32_t emissiveTexture = 0;  // map_Ke
+    uint32_t flags = 0;            // bit0: baseColor作为贴图乘色tint（模型setColor覆盖）；显式填充至128字节
 };
+static_assert(sizeof(RTMaterial) == 128, "RTMaterial 必须为128字节以匹配GPU GpuMaterial布局");
 
 struct RTBounds {
     vec3 min{0.0f};
     vec3 max{0.0f};
     bool valid = false;
+};
+
+// 单个模型烘焙结果缓存块：把几何快照中与单个模型相关的三角形数据独立保存，
+// 场景中模型结构（网格/材质/顺序）未变且该模型动画版本/矩阵未变时可在相邻快照间直接复用，
+// 动画播放时只重新烘焙发生变化的模型，静态实例零重算。
+struct GeometryModelCacheBlock {
+    const void* modelKey = nullptr;
+    mat4 modelMatrix{1.0f};
+    uint64_t animVersion = 0;
+    uint64_t topologyHash = 0; // 网格数据地址/规模/材质绑定等结构哈希（不含动画版本与模型矩阵）
+    std::vector<RTVec4> vertices;   // 每三角形3个角点世界坐标（绝对位置，w=0）
+    std::vector<RTVec4> normals;
+    std::vector<RTVec4> tangents;
+    std::vector<RTVec2> uvs;
+    std::vector<uint32_t> materials; // 每三角形场景材质索引
+    // 硬件光追路径的派生数据（SceneTLAS硬件直拷路径直接复用）：
+    std::vector<RTVec4> packedTris; // 每三角形3个RTVec4：v0/e1/e2（e1.w=材质索引位模式）
+    std::vector<float> hwVerts;     // 每三角形9个float：v0,v1,v2展开
+    RTBounds bounds;
+    size_t skippedTriangles = 0;
+    size_t meshCount = 0; // 贡献了有效三角形的网格数
+
+    size_t TriangleCount() const { return materials.size(); }
+};
+
+// 增量快照缓存：按输入models数组逐项对齐（含无三角形模型/空模型项），供下一帧Build复用。
+struct GeometrySnapshotCache {
+    std::vector<uint64_t> topologyHashes;
+    std::vector<const void*> modelKeys;
+    std::vector<std::shared_ptr<const GeometryModelCacheBlock>> blocks;
 };
 
 // 每个模型（实例）在全局三角形表中的一段连续区间与自身世界包围盒，供TLAS构建使用。
@@ -74,6 +109,8 @@ struct GeometryInstance {
     // 可用M_prev*inverse(M_cur)把当前命中点还原到上一帧世界坐标，得到正确的运动向量。
     const void* modelKey = nullptr;
     mat4 modelMatrix{1.0f};
+    // 本实例对应的烘焙缓存块（硬件光追路径直接复用packedTris/hwVerts）
+    std::shared_ptr<const GeometryModelCacheBlock> cacheBlock;
 };
 
 struct GeometryStats {
@@ -93,9 +130,18 @@ class GeometrySnapshot {
 public:
     GeometrySnapshot() = default;
 
-    // 从已完成加载的模型重建快照：使用LOD0基础网格，按模型当前模型矩阵变换到世界空间。
+    // 从已完成加载的模型重建快照：使用LOD0网格（含蒙皮/morph CPU评估结果），按模型当前模型矩阵变换到世界空间。
+    // prevTriangleVertices/prevInstances为上一次快照的三角形角点世界坐标/实例信息：
+    // 当实例身份与三角形区间匹配时，逐角点记录上一帧世界坐标供路径追踪计算逐顶点运动向量（蒙皮/morph/刚体统一）。
     // 不触碰Vulkan/GPU资源，可在工作线程或主线程调用；调用期间模型数据必须保持只读。
-    void Build(const std::vector<::Cubewright::Model*>& models);
+    // cache为上一次构建的增量缓存（可为空）；outCache非空时输出本次构建的新缓存。
+    // 仅当全部模型顺序/网格结构/材质绑定未变时才复用未变化模型的缓存块；
+    // 任一结构变化自动回退全量重建（保证材质索引与实例区间正确）。
+    void Build(const std::vector<::Cubewright::Model*>& models,
+               const std::vector<RTVec4>* prevTriangleVertices = nullptr,
+               const std::vector<GeometryInstance>* prevInstances = nullptr,
+               const GeometrySnapshotCache* cache = nullptr,
+               std::shared_ptr<const GeometrySnapshotCache>* outCache = nullptr);
     void Clear();
 
     bool IsEmpty() const { return m_triangleMaterialIndices.empty(); }
@@ -114,6 +160,8 @@ public:
     const std::vector<RTVec4>& GetTriangleNormals() const { return m_triangleNormals; }
     // 每个三角形3个角点的世界空间切线（xyz=切线，对应法线贴图TBN）
     const std::vector<RTVec4>& GetTriangleTangents() const { return m_triangleTangents; }
+    // 每个三角形3个角点的上一帧世界坐标（逐顶点运动向量；与三角形列表等长同序）
+    const std::vector<RTVec4>& GetTrianglePrevPositions() const { return m_trianglePrevPositions; }
     // 去重后的漫反射纹理表（仅保持shared_ptr存活，GL上传由主线程完成）。
     const std::vector<TexturePtr>& GetTextures() const { return m_textures; }
     const std::vector<RTMaterial>& GetMaterials() const { return m_materials; }
@@ -126,6 +174,7 @@ private:
     std::vector<RTVec4> m_triangleVertices;
     std::vector<RTVec4> m_triangleNormals;
     std::vector<RTVec4> m_triangleTangents;
+    std::vector<RTVec4> m_trianglePrevPositions;
     std::vector<uint32_t> m_triangleMaterialIndices;
     std::vector<RTVec2> m_triangleUVs;
     std::vector<GeometryInstance> m_instances;

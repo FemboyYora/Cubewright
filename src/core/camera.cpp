@@ -125,11 +125,15 @@ void Camera::TeleportTo(const vec3& position, float height_offset) {
     RT::FrameContext::Get().NotifyCameraCut("相机传送");
 }
 
-void Camera::ResetTo(const vec3& position, float yaw, float pitch) {
+void Camera::SetPose(const vec3& position, float yaw, float pitch) {
     Position = position;
     rotation.yaw = yaw;
     rotation.pitch = pitch;
     UpdateCameraVec();
+}
+
+void Camera::ResetTo(const vec3& position, float yaw, float pitch) {
+    SetPose(position, yaw, pitch);
     RT::FrameContext::Get().NotifyCameraCut("相机重置");
 }
 }

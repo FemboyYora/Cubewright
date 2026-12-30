@@ -44,6 +44,7 @@ const char* DeviceName();
 const char* VersionString();
 void OnFramebufferResize();          // 交换链失效时下次BeginFrame重建
 void SetVSync(bool vsync);
+void SetSceneClearColor(float r, float g, float b); // 场景光栅通道清屏底色（默认0.1灰）
 // 原生Vulkan句柄（NGX/DLSS RR等外部Vulkan中间件初始化用）
 VkInstance Instance();
 VkPhysicalDevice PhysicalDevice();
@@ -120,7 +121,10 @@ struct ModelTextureSet {
     TexHandle emissive = 0;   // binding 7: map_Ke
 };
 // 在当前通道内记录一次网格绘制（shader提供管线与UBO描述符，纹理集为统一材质的多贴图映射）
-void RecordModelDraw(Shader* shader, BufHandle vb, BufHandle ib, uint32_t indexCount, const ModelTextureSet& textures);
+// skinRows/skinBoneCount：可选蒙皮矩阵行数据（每骨骼8个vec4，共count*128字节），经set0 binding1的
+// 动态存储缓冲传入顶点着色器；为空时绑定单位骨骼（非蒙皮模型保持原样）。
+void RecordModelDraw(Shader* shader, BufHandle vb, BufHandle ib, uint32_t indexCount, const ModelTextureSet& textures,
+                     const void* skinRows = nullptr, uint32_t skinBoneCount = 0);
 // 当前激活的模型着色器（Shader::Use()设置；预览渲染等场景以它覆盖传入的shader）
 void SetActiveShader(Shader* shader);
 Shader* GetActiveShader();
@@ -189,13 +193,20 @@ bool SupportsRayTracing();
 
 using AccelHandle = uint32_t;
 // 用世界空间三角形数据（每三角形9个float：v0,v1,v2，三角形顺序与gTris/路径追踪槽位一致）
-// 在GPU上构建两级加速结构：
+// 在GPU上构建两级加速结构并持久保留顶点/实例/scratch缓冲（ALLOW_UPDATE）：
 //   -每个实例一个BLAS（实例区间由instanceTriOffset/instanceTriCount给出，顺序与TLAS实例号一致）
-//   -一个TLAS（实例自定义索引=实例号，几何标记为非不透明以支持着色器alpha裁切）
-// 内部同步提交并等待构建完成（即时命令缓冲），成功返回非0句柄。顶点/临时缓冲构建后即释放。
+//   -一个TLAS（实例自定义索引=实例号，几何标记为不透明，由着色器按alpha裁切）
+// 内部同步提交并等待构建完成（即时命令缓冲），成功返回非0句柄。
 AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triangleCount,
                                     const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
                                     uint32_t instanceCount);
+// 拓扑一致时对已有加速结构做refit（UPDATE模式）：只重算顶点发生变化的实例BLAS并同步更新TLAS，
+// 静态实例BLAS保持不动；数据写入持久顶点缓冲的原设备地址。
+// 返回true表示更新成功；拓扑（实例数/三角形区间）不一致、句柄无效或提交失败时返回false，
+// 调用方应销毁旧句柄并重新调用CreateSceneAcceleration做完整构建。
+bool UpdateSceneAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
+                             const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
+                             uint32_t instanceCount);
 void DestroyAcceleration(AccelHandle h);
 bool IsAccelerationValid(AccelHandle h);
 void UpdateAccelerationStructure(VkDescriptorSet set, uint32_t binding, AccelHandle h);
@@ -210,5 +221,7 @@ bool CreateModelPipeline(const std::string& vertSpv, const std::string& fragSpv,
 VkDescriptorSetLayout ModelUniformSetLayout();
 VkDescriptorSetLayout ModelTextureSetLayout();
 VkSampler LinearRepeatSampler();
+VkSampler LinearClampSampler();
+VkSampler NearestClampSampler();
 
 } // namespace Cubewright::VK

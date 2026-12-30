@@ -1,8 +1,9 @@
 // src/scenes/scene_archive.cpp
 // 场景存档解析：读取 <目录名>.cwscene（cubewright.cwscene/1）并做字段级校验。
-// 所有错误/警告均携带 文件 + JSON路径（如"$.models[0].path"），便于直接定位坏数据。
+// 所有错误/警告均携带 文件+ JSON路径（如"$.models[0].path"），便于直接定位坏数据。
 #include "pch.h"
 #include "scenes/scene_archive.h"
+#include "utils/defines.h"
 
 namespace fs = std::filesystem;
 
@@ -305,12 +306,11 @@ void ParseMeta(Ctx& c, const json& root, SceneArchive& a) {
         return;
     }
     const json& m = root["meta"];
-    CheckKeys(c, m, "$.meta", {"name", "description", "author", "version", "tags", "icon", "preview"});
+    CheckKeys(c, m, "$.meta", {"name", "description", "author", "version", "tags", "preview"});
     if (ReadString(c, m, "name", a.meta.name, "$.meta", true)) {}
     ReadString(c, m, "description", a.meta.description, "$.meta", false);
     ReadString(c, m, "author", a.meta.author, "$.meta", false);
     ReadString(c, m, "version", a.meta.version, "$.meta", false);
-    ReadString(c, m, "icon", a.meta.icon, "$.meta", false);
     ReadString(c, m, "preview", a.meta.preview, "$.meta", false);
     if (m.contains("tags")) {
         if (!m["tags"].is_array()) {
@@ -397,7 +397,7 @@ void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDi
             c.err(base, std::string("应为对象，实际为 ") + TypeName(o));
             continue;
         }
-        CheckKeys(c, o, base, {"id", "name", "type", "path", "icon_path", "description", "shaders",
+        CheckKeys(c, o, base, {"id", "name", "type", "path", "prefab", "icon_path", "description", "shaders",
                                "transform", "loaded", "lod", "tags"});
         ArchiveModel m;
         if (!ReadString(c, o, "id", m.id, base, true)) continue;
@@ -405,13 +405,29 @@ void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDi
         ReadString(c, o, "name", m.name, base, false, m.id);
         ReadString(c, o, "type", m.type, base, false, "model.scene");
         ReadString(c, o, "description", m.description, base, false);
-        std::string rel;
-        if (!ValidateRelPath(c, o, "path", rel, base, true)) continue;
-        m.path = rel;
-        // 模型文件必须存在（错误定位到JSON路径，而不是等到异步加载阶段才失败）
-        std::error_code ec;
-        if (!fs::exists(fs::path(sceneDir) / rel, ec)) {
-            c.err(base + ".path", "模型文件不存在: " + rel);
+        ReadString(c, o, "prefab", m.prefab, base, false);
+        if (!m.prefab.empty()) {
+            // 引用共享预制体模型：路径由resources/prefabs/<prefab>/config.json提供
+            if (m.prefab.find_first_of("/\\") != std::string::npos || m.prefab.find("..") != std::string::npos) {
+                c.err(base + ".prefab", "预制体名非法（不能包含路径分隔符或 ..）: \"" + m.prefab + "\"");
+                continue;
+            }
+            std::error_code ec;
+            if (!fs::is_directory(fs::path(PREFAB_PATH) / m.prefab, ec)) {
+                c.warn(base + ".prefab", "预制体不存在，已跳过该模型: " + m.prefab);
+                continue;
+            }
+            m.path.clear();
+        } else {
+            std::string rel;
+            if (!ValidateRelPath(c, o, "path", rel, base, true)) continue;
+            m.path = rel;
+            // 模型文件不存在时只警告并跳过该模型：删掉某个模型文件夹不应让整个场景从场景列表消失
+            std::error_code ec;
+            if (!fs::exists(fs::path(sceneDir) / rel, ec)) {
+                c.warn(base + ".path", "模型文件不存在，已跳过该模型: " + rel);
+                continue;
+            }
         }
         std::string iconRel;
         if (ValidateRelPath(c, o, "icon_path", iconRel, base, false)) m.iconPath = iconRel;
@@ -711,15 +727,17 @@ void ParsePrefabs(Ctx& c, const json& arr, SceneArchive& a) {
                 } else if (!prefabIds.insert(id).second) {
                     c.err(base + ".id", "id \"" + id + "\" 重复（同一场景内预制体实例 id 必须唯一）");
                 } else {
-                    const bool firstOk = (id[0] >= 'a' && id[0] <= 'z');
+                    // 预制体实例id：字母开头，字母/数字/下划线/点（兼容历史大写id，如Horzie预设生成的id）
+                    const bool firstOk = (id[0] >= 'a' && id[0] <= 'z') || (id[0] >= 'A' && id[0] <= 'Z');
                     bool restOk = true;
                     for (size_t k = 1; k < id.size(); ++k) {
                         const char ch = id[k];
-                        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.')) {
+                        const bool alnum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+                        if (!(alnum || ch == '_' || ch == '.')) {
                             restOk = false; break;
                         }
                     }
-                    if (!firstOk || !restOk) c.err(base + ".id", "id \"" + id + "\" 非法：需以小写字母开头，仅允许小写字母/数字/下划线/点");
+                    if (!firstOk || !restOk) c.err(base + ".id", "id \"" + id + "\" 非法：需以字母开头，仅允许字母/数字/下划线/点");
                 }
             }
         }
@@ -742,7 +760,7 @@ void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
         if (ValidateRelPath(c, s, "entry", rel, "$.scripts", true)) {
             std::error_code ec;
             if (!fs::exists(fs::path(a.sceneDir) / rel, ec)) {
-                c.err("$.scripts.entry", "脚本文件不存在: " + rel);
+                c.warn("$.scripts.entry", "脚本文件不存在，已跳过该脚本: " + rel);
             }
         }
     }
@@ -762,7 +780,7 @@ void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
                 if (ValidateRelPath(c, tmp, "m", rel, mbase, true)) {
                     std::error_code ec;
                     if (!fs::exists(fs::path(a.sceneDir) / rel, ec))
-                        c.err(mbase, "脚本文件不存在: " + rel);
+                        c.warn(mbase, "脚本文件不存在，已跳过该脚本: " + rel);
                 }
             }
         }
@@ -940,7 +958,7 @@ std::shared_ptr<SceneArchive> SceneArchive::Load(const string& sceneDir) {
     a->meta.id = a->sceneId;
     a->meta.name = a->sceneId;
 
-    // 读取 <目录名>.cwscene（缺失/解析失败由errors给出：文件 + JSON路径）
+    // 读取 <目录名>.cwscene（缺失/解析失败由errors给出：文件+ JSON路径）
     ParseManifest(*a, sceneDir);
     a->valid = a->errors.empty();
     return a;

@@ -28,4 +28,10 @@ bool OpenDirectory(const std::string& dir);
 // 成功后原路径不再存在；失败返回false。
 bool MoveToRecycleBin(const std::string& path);
 
+// 在系统文件资源管理器中定位并选中指定文件（Windows: explorer /select）。
+bool ShowInExplorer(const std::string& filePath);
+
+// 用系统默认关联程序打开指定文件。
+bool OpenFile(const std::string& filePath);
+
 } // namespace Cubewright::Paths

@@ -1,5 +1,5 @@
 // src/ui/prefab_previews.cpp
-// 预制体预览图资源的懒加载与 ImGui 纹理ID缓存（内置几何体/光源 + 自定义模型缩略图）。
+// 预制体预览图资源的懒加载与ImGui纹理ID缓存（内置几何体/光源+自定义模型缩略图）。
 #include "pch.h"
 #include "ui/prefab_previews.h"
 #include "loaders/texture.h"
@@ -10,7 +10,7 @@
 namespace Cubewright::UI::PrefabPreviews {
 
 namespace {
-// 与 AllPresets() 内置顺序一致：0立方体 1球体 2三棱锥 3方向光 4聚光 5点光 6面光
+// 与AllPresets() 内置顺序一致：0立方体1球体2三棱锥3方向光4聚光5点光6面光
 constexpr int kPreviewCount = 7;
 const char* const kPreviewFiles[kPreviewCount] = {
     "cube.png", "sphere.png", "tetrahedron.png",
@@ -67,7 +67,7 @@ unsigned long long LoadPreview(int index) {
     return ToImGuiId(s_Textures[index]);
 }
 
-// 自定义模型：优先 json 的 icon_path；缺失时回退模型同目录 preview.png / icon.png
+// 自定义模型：优先json的icon_path；缺失时回退模型同目录preview.png
 unsigned long long LoadCustomModelPreview(const string& iconPath, const string& modelPath) {
     if (!iconPath.empty()) {
         if (auto id = LoadPreviewFile(iconPath)) return id;
@@ -76,7 +76,6 @@ unsigned long long LoadCustomModelPreview(const string& iconPath, const string& 
         const fs::path dir = fs::path(modelPath).parent_path();
         if (!dir.empty()) {
             if (auto id = LoadPreviewFile((dir / "preview.png").generic_string())) return id;
-            if (auto id = LoadPreviewFile((dir / "icon.png").generic_string())) return id;
         }
     }
     return 0;
@@ -121,7 +120,7 @@ unsigned long long ImGuiTextureIdForInstance(const Prefabs::PlacedInstance& inst
                 presets[inst.presetIndex].type == Prefabs::PresetType::CustomModel) {
                 if (auto id = ImGuiTextureIdForPreset(inst.presetIndex)) return id;
             }
-            // 兜底：从容器的模型对象路径定位目录 preview.png
+            // 兜底：从容器的模型对象路径定位目录preview.png
             if (inst.handle.object) {
                 if (auto* model = static_cast<Model*>(inst.handle.object)) {
                     return LoadCustomModelPreview(model->GetIconPath(), model->GetPath());

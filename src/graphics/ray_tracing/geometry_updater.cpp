@@ -25,6 +25,8 @@ struct GeometryRebuildJob {
     std::atomic<bool> done{false};
     bool ok = false;
     bool cancelled = false;
+    bool buildCpuBvh = true;
+    std::shared_ptr<const GeometrySnapshotCache> geoCache;
     uint64_t signature = 0;
     double geometryMs = 0.0;
     double tlasMs = 0.0;
@@ -56,8 +58,14 @@ uint64_t ComputeSceneSignature() {
         const uintptr_t ptr = reinterpret_cast<uintptr_t>(model);
         hash = HashBytes(hash, &ptr, sizeof(ptr));
         if (!model) continue;
+        const bool visible = model->IsVisible();
+        hash = HashBytes(hash, &visible, sizeof(visible));
+        const uint64_t visualRev = model->GetVisualRevision();
+        hash = HashBytes(hash, &visualRev, sizeof(visualRev));
         const mat4& m = model->GetModelMatrix();
         hash = HashBytes(hash, &m, sizeof(m));
+        const uint64_t animVersion = model->GetAnimationVersion();
+        hash = HashBytes(hash, &animVersion, sizeof(animVersion));
         const auto& meshes = model->GetMeshes();
         const size_t meshCount = meshes.size();
         hash = HashBytes(hash, &meshCount, sizeof(meshCount));
@@ -88,6 +96,8 @@ uint64_t ComputeSceneSignature() {
                 hash = HashBytes(hash, &mat->anisotropy, sizeof(mat->anisotropy));
                 hash = HashBytes(hash, &mat->anisotropyRotation, sizeof(mat->anisotropyRotation));
                 hash = HashBytes(hash, &mat->fur, sizeof(mat->fur));
+                const bool tintOverride = mat->baseColorOverride;
+                hash = HashBytes(hash, &tintOverride, sizeof(tintOverride));
             }
             for (const TexturePtr& tex : mesh.m_textures) {
                 const uint64_t texId = tex ? static_cast<uint64_t>(tex->ID.load()) : 0;
@@ -96,6 +106,18 @@ uint64_t ComputeSceneSignature() {
                 hash = HashBytes(hash, &texVer, sizeof(texVer));
             }
         }
+    }
+    return hash;
+}
+// 可见性/材质覆盖修订号：这些变化需要即时生效（跳过防抖），且不依赖动画连续模式
+uint64_t ComputeVisualRevision() {
+    uint64_t hash = 1469598103934665603ull;
+    for (::Cubewright::Model* model : ModelRegistry::All()) {
+        const uintptr_t ptr = reinterpret_cast<uintptr_t>(model);
+        hash = HashBytes(hash, &ptr, sizeof(ptr));
+        if (!model) continue;
+        const uint64_t rev = model->GetVisualRevision();
+        hash = HashBytes(hash, &rev, sizeof(rev));
     }
     return hash;
 }
@@ -108,8 +130,13 @@ GeometryUpdater::~GeometryUpdater() {
 // 阻塞入口：整理场景几何，构建TLAS/BLAS并上传GPU缓冲（全部在主线程）
 void GeometryUpdater::BuildBlocking() {
     m_buffer.Release();
-    m_geometry.Build(ModelRegistry::All());
-    m_tlas.Build(m_geometry);
+    std::shared_ptr<const GeometrySnapshotCache> geoCache;
+    m_geometry.Build(ModelRegistry::All(), nullptr, nullptr, nullptr, &geoCache);
+    m_geoCache = std::move(geoCache);
+    // 硬件光追可用时不需要CPU TinyBVH节点（节省动画每帧的CPU构建时间）
+    const bool buildCpuBvh = !PathTracer::HardwareAccelerationUsable();
+    m_tlas.Build(m_geometry, buildCpuBvh);
+    m_builtCpuBvh = buildCpuBvh;
     Upload();
 }
 
@@ -131,6 +158,7 @@ bool GeometryUpdater::Upload() {
     m_sceneSignature = sig;
     m_observedSignature = sig;
     m_observedChangeTime = now;
+    m_visualRevision = ComputeVisualRevision();
     m_hasSignature = true;
     return m_buffer.IsValid();
 }
@@ -147,14 +175,25 @@ bool GeometryUpdater::TickForLoad() {
 }
 
 // 每帧主线程调用：完成在途动态重建任务，或在签名变化稳定后发起新任务
-void GeometryUpdater::Update(bool immediate) {
+void GeometryUpdater::Update(bool immediate, bool continuous) {
     if (!m_hasSignature) return; // 首次场景加载尚未完成（由加载状态机安装并上传快照）
+    m_continuous = continuous;
     const auto now = Clock::now();
     const uint64_t sig = ComputeSceneSignature();
+    const uint64_t visualRev = ComputeVisualRevision();
+    const bool visualChanged = (visualRev != m_visualRevision);
+    m_visualRevision = visualRev;
 
-    // 记录最近一次变化时间（用于防抖）
+    // 记录最近一次变化时间（用于防抖）；可见性/材质覆盖变化跳过防抖立即重建
     if (sig != m_observedSignature) {
         m_observedSignature = sig;
+        m_observedChangeTime = visualChanged ? (now - kDynamicDebounce) : now;
+    }
+    // 硬件光追/软件BVH模式切换：CPU节点需求变化，强制重建快照（即使场景签名未变）
+    const bool buildCpuBvh = !PathTracer::HardwareAccelerationUsable();
+    if (buildCpuBvh != m_builtCpuBvh && !m_job) {
+        m_observedSignature = sig;
+        m_sceneSignature = ~sig;
         m_observedChangeTime = now;
     }
 
@@ -162,9 +201,10 @@ void GeometryUpdater::Update(bool immediate) {
     if (m_job && m_job->done.load(std::memory_order_acquire)) {
         auto job = m_job;
         m_job.reset();
-        if (job->ok && !job->cancelled && m_observedSignature != job->signature) {
-            // 任务构建期间场景已再次变化（如刚卸载/导入模型）：丢弃过期结果，
-            // 避免把已删除模型或旧状态的大型BVH上传到GPU浪费主线程时间；下一帧按最新签名重建。
+        // 动画连续更新时接受稍旧一帧的结果（否则每帧签名都变化会导致结果永远被丢弃）；
+        // 非动画场景中若构建期间场景又变化（如刚卸载/导入模型），仍丢弃过期结果避免上传旧状态。
+        const bool staleAllowed = m_continuous;
+        if (job->ok && !job->cancelled && m_observedSignature != job->signature && !staleAllowed) {
             if (DEBUG_INFO_LV > 0) {
                 std::cout << "[RT] 场景几何重建完成但签名已过期，丢弃结果并重建" << std::endl;
             }
@@ -172,6 +212,7 @@ void GeometryUpdater::Update(bool immediate) {
             const auto uploadStart = Clock::now();
             m_geometry = std::move(job->geometry);
             m_tlas = std::move(job->tlas);
+            m_geoCache = std::move(job->geoCache);
             // 不在此处显式RequestReset：PathTracer通过TLAS代际变化自行判定——
             // 仅实例刚体变换（拖动/旋转/缩放）时保留NRD历史并用实例级运动向量重投影；
             // 实例增删/几何拓扑变化时才全屏重置累积与历史。
@@ -180,8 +221,9 @@ void GeometryUpdater::Update(bool immediate) {
                 Clock::now() - uploadStart).count();
             // 快照对应的是任务捕获时的签名；若期间又有变化，下一帧会继续触发重建
             m_sceneSignature = job->signature;
+            m_builtCpuBvh = job->buildCpuBvh;
             ++m_dynamicUpdateCount;
-            if (DEBUG_INFO_LV > 0) {
+            if (DEBUG_INFO_LV > 0 && (!m_continuous || (m_dynamicUpdateCount % 30u) == 0u)) {
                 const double latencyMs = std::chrono::duration<double, std::milli>(
                     uploadStart - job->started).count();
                 const TLASStats& st = m_tlas.GetStats();
@@ -207,25 +249,29 @@ void GeometryUpdater::Update(bool immediate) {
             now - m_observedChangeTime);
         // 编辑面板拖动几何预制体时跳过防抖：让场景几何每帧跟手重建。
         // 普通场景变化仍用100ms防抖，避免连续变换反复重建。
-        if (!immediate && !RT_INTERACTIVE_EDIT && elapsed < kDynamicDebounce) return;
+        if (!immediate && !m_continuous && !RT_INTERACTIVE_EDIT && elapsed < kDynamicDebounce) return;
 
         auto job = std::make_shared<GeometryRebuildJob>();
         job->signature = m_observedSignature;
+        job->buildCpuBvh = buildCpuBvh;
         job->started = Clock::now();
         std::vector<::Cubewright::Model*> models = ModelRegistry::All();
+        const auto prevGeoCache = m_geoCache;
         m_job = job;
 
         if (DEBUG_INFO_LV > 1) {
             std::cout << "[RT] 场景签名变化：投递 IO 重建任务（模型 " << models.size()
                       << "）" << std::endl;
         }
-        RL::EnqueueIOJob([job, models = std::move(models)]() {
+        RL::EnqueueIOJob([job, models = std::move(models), prevGeoCache]() {
             try {
                 const auto t0 = Clock::now();
-                job->geometry.Build(models);
+                std::shared_ptr<const GeometrySnapshotCache> newGeoCache;
+                job->geometry.Build(models, nullptr, nullptr, prevGeoCache.get(), &newGeoCache);
+                job->geoCache = std::move(newGeoCache);
                 job->geometryMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 const auto t1 = Clock::now();
-                job->tlas.Build(job->geometry);
+                job->tlas.Build(job->geometry, job->buildCpuBvh);
                 job->tlasMs = std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
                 job->ok = job->tlas.IsReady();
             } catch (const std::exception& e) {
@@ -255,9 +301,12 @@ void GeometryUpdater::Reset() {
     m_tlas.Clear();
     m_geometry.Clear();
     m_hasSignature = false;
+    m_builtCpuBvh = true;
     m_sceneSignature = 0;
     m_observedSignature = 0;
+    m_visualRevision = 0;
     m_dynamicUpdateCount = 0;
+    m_geoCache.reset();
 }
 
 } // namespace Cubewright::RT

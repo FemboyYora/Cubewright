@@ -22,7 +22,7 @@ namespace Cubewright::UI {
 
 // 与model_table.cpp的卡片间距常量保持一致
 constexpr float CARD_SPACING_X = 8.0f;
-constexpr float CARD_SPACING_Y = 16.0f;
+constexpr float CARD_SPACING_Y = 12.0f;
 
 static int s_SelectedIndex = -1; // -1=列表页，>=0=二级详情页
 
@@ -105,7 +105,7 @@ static void PresetInstanceCard(const Prefabs::PlacedInstance& inst, int index, f
     // 名字处理：与ModelCard相同的截断逻辑，确保不超出卡片
     std::string displayName = inst.name;
     ImVec2 text_size = ImGui::CalcTextSize(displayName.c_str());
-    const float maxTextWidth = width - US::S(30.0f);
+    const float maxTextWidth = width - US::S(20.0f);
     if (text_size.x > maxTextWidth) {
         int numChars = (int)displayName.length();
         while (numChars > 3 && ImGui::CalcTextSize((displayName.substr(0, numChars) + "...").c_str()).x > maxTextWidth) {
@@ -116,7 +116,7 @@ static void PresetInstanceCard(const Prefabs::PlacedInstance& inst, int index, f
     }
     const float text_pos_x = p.x + (width - text_size.x) * 0.5f;
     const float text_pos_y = p.y + height - text_size.y - US::S(25.0f);
-    const float txPad = US::S(10.0f), tyPad = US::S(5.0f);
+    const float txPad = US::S(8.0f), tyPad = US::S(5.0f);
     Utils::AddRectFilledRounded(dl,
         ImVec2(text_pos_x - txPad, text_pos_y - tyPad),
         ImVec2(text_pos_x + text_size.x + txPad, text_pos_y + text_size.y + tyPad),
@@ -135,14 +135,14 @@ static void PresetInstanceCard(const Prefabs::PlacedInstance& inst, int index, f
 static void DrawInstancesList() {
     const auto& instances = Prefabs::GetInstances();
     if (instances.empty()) {
-        ImGui::Text(L("edit.no_models").c_str());
+        ImGui::TextDisabled("%s", L("edit.no_prefabs").c_str());
         return;
     }
 
-    // 搜索+过滤（与模型列表一致）
+    // 搜索+过滤（仅匹配预制体名称）
     static char searchFilter[128] = "";
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.7f);
-    ImGui::InputTextWithHint("##Search", (string(ICON_FA_SEARCH " ") + L("edit.search_model")).c_str(), searchFilter, IM_ARRAYSIZE(searchFilter));
+    ImGui::InputTextWithHint("##Search", (string(ICON_FA_SEARCH " ") + L("edit.search_preset")).c_str(), searchFilter, IM_ARRAYSIZE(searchFilter));
 
     const string keyword = Utils::ToLower(string(searchFilter));
     std::vector<int> filtered;
@@ -153,25 +153,25 @@ static void DrawInstancesList() {
         }
     }
     if (filtered.empty()) {
-        ImGui::TextDisabled("%s", L("edit.no_model_found").c_str());
+        ImGui::TextDisabled("%s", L("edit.no_preset_found").c_str());
         return;
     }
 
-    ImGui::Text(L("edit.available_models").c_str());
+    ImGui::Text("%s", L("edit.available_presets").c_str());
     ImGui::Spacing();
 
     // 网格布局-使用表格确保正确的从左到右排列（与RenderModelList完全一致）
     if (ImGui::BeginChild("PresetInstanceGrid", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, US::S(CARD_SPACING_X, CARD_SPACING_Y));
-
-        if (ImGui::BeginTable("PresetInstances", 3,
+        const int cols = CardGridColumns(ImGui::GetContentRegionAvail().x, 132.0f, 2, 8);
+        if (ImGui::BeginTable("PresetInstances", cols,
                 ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
             for (size_t i = 0; i < filtered.size(); i++) {
-                if (i % 3 == 0) ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(static_cast<int>(i % 3));
+                if (i % static_cast<size_t>(cols) == 0) ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(static_cast<int>(i % static_cast<size_t>(cols)));
 
                 const float cardWidth = ImGui::GetContentRegionAvail().x;
-                const float cardHeight = cardWidth * 1.2f;
+                const float cardHeight = cardWidth * 1.15f;
                 PresetInstanceCard(instances[filtered[i]], filtered[i], cardWidth, cardHeight);
             }
             ImGui::EndTable();
@@ -237,7 +237,7 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     ImGui::TextDisabled(L("edit.type_label").c_str(), inst.typeName.c_str());
     ImGui::TextDisabled(L("edit.name_label").c_str(), inst.name.c_str());
 
-    // 描述 + 打开文件夹：自定义模型指向模型所在目录，内置几何体/光源指向预设资源目录
+    // 描述+打开文件夹：自定义模型指向模型所在目录，内置几何体/光源指向预设资源目录
     const auto& presets = Prefabs::AllPresets();
     const Prefabs::PresetEntry* presetEntry =
         (inst.presetIndex >= 0 && inst.presetIndex < static_cast<int>(presets.size()))
@@ -366,7 +366,7 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     ImGui::SliderFloat(L("edit.emission_strength").c_str(), &p.emissionStrength, 0.0f, 5.0f, "%.1f");
     if (ImGui::IsItemEdited()) changed = true;
     if (inst.type == Prefabs::PresetType::Primitive) {
-        // 几何体材质：快速预设（金属/玻璃/毛绒/清漆/镜面/哑光）+ 反射/折射/透光等细节滑条
+        // 几何体材质：快速预设（金属/玻璃/毛绒/清漆/镜面/哑光）+反射/折射/透光等细节滑条
         ImGui::Spacing();
         ImGui::Separator();
         if (ImGui::CollapsingHeader(L("preset.material_title").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -383,6 +383,13 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
         if (PrefabUI::DrawLightExtraControls(p, inst.type)) changed = true;
     }
     if (changed) Prefabs::UpdateInstance(index, p); // 参数改动实时生效（拖动时每帧应用）
+
+    // 角色预制体：复用模型详情的“骨骼动画与表情”控件（有动画或morph时才显示）
+    if (inst.type == Prefabs::PresetType::CustomModel && inst.handle.object) {
+        if (auto* model = static_cast<Model*>(inst.handle.object)) {
+            CMTP::AnimationCtrls(model);
+        }
+    }
 
     // 操作按钮组（与模型列表ModelActions一致，全宽单行）
     ImGui::Spacing();

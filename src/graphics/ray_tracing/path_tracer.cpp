@@ -39,12 +39,12 @@ constexpr int kTextureArrayMaxSize = 1024; // 纹理数组每层边长上限（�
 constexpr int kTextureArrayHighLayerThreshold = 48;
 constexpr int kTextureArrayLowSize = 512;
 
-const std::string kPathTraceSpv = Paths::ResourcePath("shaders/spv/compute/rt_path_trace.comp.spv");
+const std::string kPathTraceSpv = Paths::ResourcePath("shaders/compute/rt_path_trace.comp.spv");
 // 硬件光追变体（-DHW_RT=1）：同一源码，求交改走VK_KHR_ray_query（RT Core遍历GPU构建的BLAS/TLAS）
-const std::string kPathTraceHwSpv = Paths::ResourcePath("shaders/spv/compute/rt_path_trace_hw.comp.spv");
-const std::string kDenoiseSpv = Paths::ResourcePath("shaders/spv/compute/rt_denoise.comp.spv");
-const std::string kNrdCompositeSpv = Paths::ResourcePath("shaders/spv/compute/rt_nrd_composite.comp.spv");
-const std::string kExposureSpv = Paths::ResourcePath("shaders/spv/compute/rt_exposure.comp.spv");
+const std::string kPathTraceHwSpv = Paths::ResourcePath("shaders/compute/rt_path_trace_hw.comp.spv");
+const std::string kDenoiseSpv = Paths::ResourcePath("shaders/compute/rt_denoise.comp.spv");
+const std::string kNrdCompositeSpv = Paths::ResourcePath("shaders/compute/rt_nrd_composite.comp.spv");
+const std::string kExposureSpv = Paths::ResourcePath("shaders/compute/rt_exposure.comp.spv");
 constexpr int kExposureGrid = 64;                                  // 自动曝光采样网格64x64
 constexpr int kExposureSampleCount = kExposureGrid * kExposureGrid; // 4096个log2亮度样本
 constexpr float kExposureAdaptTau = 0.35f;                         // 自动曝光适应时间常数（秒）
@@ -85,8 +85,9 @@ struct PtUbo {
     mat4 worldToClip;       // 当前帧非抖动world->clip
     mat4 worldToClipPrev;   // 上一帧非抖动world->clip
     uint32_t frameIndex;    // 单调递增渲染帧号（NRD frameIndex+lobe选择的逐帧Weyl抖动）
+    uint32_t reprojectAccum; // 1=按逐像素运动向量重投影上一帧累积历史（动画/刚体几何更新且相机静止）
 };
-static_assert(sizeof(PtUbo) == 408, "PtUbo 大小必须与 rt_path_trace 反射 (408 字节) 一致");
+static_assert(sizeof(PtUbo) == 412, "PtUbo 大小必须与 rt_path_trace 反射 (412 字节) 一致");
 
 // 降噪UBO（32字节，偏移与rt_denoise.comp.refl一致）
 struct DenoiseUbo {
@@ -128,11 +129,14 @@ struct PathTracerState {
     VkDescriptorSet nrdCompSet = VK_NULL_HANDLE;
     VkDescriptorSet exposureSet = VK_NULL_HANDLE;
 
-    VK::ImgHandle accumImg = 0;            // rgba32f HDR累积（rgb=辐射度总和,a=样本数）
+    VK::ImgHandle accumImgs[2] = {0, 0};   // rgba32f HDR累积双缓冲（rgb=辐射度总和,a=样本数；当前/上一帧）
+    VK::ImgHandle accumMeta[2] = {0, 0};   // r32f主命中视图空间Z元数据双缓冲（天空哨兵；动画重投影遮挡校验）
+    int accumIndex = 0;                    // 当前帧写入的累积缓冲下标（1-accumIndex为上一帧）
     // 主射线G-buffer（布局见graphics/ray_tracing/gbuffer.h，每帧覆写）
     VK::ImgHandle gbufNormalRoughness = 0; // G0:R10G10B10A2_UNORM法线/线性粗糙度/材质ID（NRD兼容编码）
     VK::ImgHandle gbufViewZ = 0;           // G1:R32F线性viewZ（天空-2*denoisingRange）
-    VK::ImgHandle gbufMotion = 0;          // G2:RGBA16F2.5D运动向量（像素MV+viewZ差）
+    VK::ImgHandle gbufMotion = 0;          // G2:RGBA16F屏幕空间运动向量（像素MV+viewZ差；后处理运动模糊用）
+    VK::ImgHandle gbufNrdMotion = 0;       // NRD专用RGBA16F世界空间运动向量（Xprev-X；静态几何为0）
     VK::ImgHandle gbufAlbedo = 0;          // G3:RGBA16F线性albedo+主命中掩码
     // NRD噪声输入（每帧首样本覆写；布局见graphics/ray_tracing/gbuffer.h）
     VK::ImgHandle nrdDiffuse = 0;          // RGBA16F:YCoCg(漫反射辐射度)+归一化hitT（未选中写0）
@@ -708,10 +712,14 @@ void DestroyResources() {
     auto delImg = [](VK::ImgHandle& img) {
         if (img) { VK::DestroyFloatImage(img); img = 0; }
     };
-    delImg(g.accumImg);
+    delImg(g.accumImgs[0]);
+    delImg(g.accumImgs[1]);
+    delImg(g.accumMeta[0]);
+    delImg(g.accumMeta[1]);
     delImg(g.gbufNormalRoughness);
     delImg(g.gbufViewZ);
     delImg(g.gbufMotion);
+    delImg(g.gbufNrdMotion);
     delImg(g.gbufAlbedo);
     delImg(g.nrdDiffuse);
     delImg(g.nrdSpecular);
@@ -732,6 +740,7 @@ void DestroyResources() {
     g.width = 0;
     g.height = 0;
     g.sampleCount = 0;
+    g.accumIndex = 0;
     g.nrdHistoryActive = false;
     g.dlssHistoryActive = false;
     g.dlssFailLogged = false;
@@ -811,8 +820,9 @@ void EnsureResources(int width, int height) {
         g.exposureSamplesBuf = VK::CreateStorageBuffer(init.data(), init.size() * sizeof(float));
     }
 
-    if (width != g.width || height != g.height || !g.accumImg ||
-        !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufAlbedo ||
+    if (width != g.width || height != g.height || !g.accumImgs[0] || !g.accumImgs[1] ||
+        !g.accumMeta[0] || !g.accumMeta[1] ||
+        !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufNrdMotion || !g.gbufAlbedo ||
         !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
         !g.nrdOutDiff || !g.nrdOutSpec || !g.nrdCompositeImg ||
         !g.denoiseImg[0] || !g.denoiseImg[1] ||
@@ -825,10 +835,14 @@ void EnsureResources(int width, int height) {
             DlssRrDenoiser::ReleaseFeature();
         }
         DestroyResources();
-        g.accumImg = VK::CreateFloatImage(width, height);
+        g.accumImgs[0] = VK::CreateFloatImage(width, height);
+        g.accumImgs[1] = VK::CreateFloatImage(width, height);
+        g.accumMeta[0] = VK::CreateStorageImage(width, height, VK_FORMAT_R32_SFLOAT);
+        g.accumMeta[1] = VK::CreateStorageImage(width, height, VK_FORMAT_R32_SFLOAT);
         g.gbufNormalRoughness = VK::CreateStorageImage(width, height, kGBufNormalRoughnessFormat);
         g.gbufViewZ = VK::CreateStorageImage(width, height, kGBufViewZFormat);
         g.gbufMotion = VK::CreateStorageImage(width, height, kGBufMotionFormat);
+        g.gbufNrdMotion = VK::CreateStorageImage(width, height, kGBufMotionFormat);
         g.gbufAlbedo = VK::CreateStorageImage(width, height, kGBufAlbedoFormat);
         g.nrdDiffuse = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
         g.nrdSpecular = VK::CreateStorageImage(width, height, kNrdRadianceHitDistFormat);
@@ -850,7 +864,8 @@ void EnsureResources(int width, int height) {
         g.width = width;
         g.height = height;
         // 新分配的累积图像内容未定义，下一帧sampleIndex=0会重置（着色器以uSampleIndex==0清空）
-        if (!g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufAlbedo ||
+        if (!g.accumImgs[0] || !g.accumImgs[1] || !g.accumMeta[0] || !g.accumMeta[1] ||
+            !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufNrdMotion || !g.gbufAlbedo ||
             !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
             !g.nrdOutDiff || !g.nrdOutSpec || !g.nrdCompositeImg) {
             std::cerr << "[RT] 主射线 G-buffer / NRD 输入输出创建失败（需 storage image 支持："
@@ -938,6 +953,11 @@ bool PathTracer::IsReady() {
 
 void PathTracer::RequestReset() {
     Settings().resetRequested = true;
+}
+
+bool PathTracer::HardwareAccelerationUsable() {
+    return VK::SupportsRayTracing() && Settings().hardwareAcceleration &&
+           g.computeHw.pipeline != VK_NULL_HANDLE;
 }
 
 bool PathTracer::IsTextureUpdatePending() {
@@ -1056,7 +1076,8 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
 
     EnsureResources(width, height);
     if (!g.compute.pipeline || !g.denoise.pipeline) return;
-    if (!g.accumImg || !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion ||
+    if (!g.accumImgs[0] || !g.accumImgs[1] || !g.accumMeta[0] || !g.accumMeta[1] ||
+        !g.gbufNormalRoughness || !g.gbufViewZ || !g.gbufMotion || !g.gbufNrdMotion ||
         !g.gbufAlbedo || !g.nrdDiffuse || !g.nrdSpecular || !g.nrdEmission ||
         !g.denoiseImg[0] || !g.denoiseImg[1]) return;
 
@@ -1144,12 +1165,20 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                       lightsChanged || volumesChanged || !g.hasSnapshot;
     bool historyReset = accumReset;
     settings.resetRequested = false;
+    // 动画/刚体连续更新标记：实例集合/顺序/几何区间完全一致（逐顶点运动向量连续）时，
+    // 相机静止且无其他内容重置的情况下，渐进累积不再整帧清零，而由着色器按运动向量重投影历史
+    // （遮挡/出入画像素逐像素剔除），使关闭降噪时动画场景也能像静态场景一样随时间收敛。
+    bool rigidGeometrySwitch = false;
 
     if (geometryChanged) {
-        accumReset = true;
         // 仅当实例集合/顺序/几何区间完全一致（纯刚体平移/旋转/缩放）时保留NRD历史
         const bool rigidOnly = snapshotSwitched && tlas.IsLastTransitionRigid();
-        if (!rigidOnly) historyReset = true;
+        if (rigidOnly) {
+            rigidGeometrySwitch = true;
+        } else {
+            accumReset = true;
+            historyReset = true;
+        }
         if (DEBUG_INFO_LV > 0) {
             if (rigidOnly) {
                 std::cout << "[RT] 几何快照切换: 仅实例刚体变换 (" << tlas.InstanceCount()
@@ -1159,12 +1188,14 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
             }
         }
     }
-    if (!SameVec3(camera->Position, g.lastCamPos) ||
+    const bool cameraChanged =
+        !SameVec3(camera->Position, g.lastCamPos) ||
         !SameVec3(camera->direction.front, g.lastCamFront) ||
         !SameVec3(camera->direction.up, g.lastCamUp) ||
         !SameVec3(camera->direction.right, g.lastCamRight) ||
         camera->attribute.zoom != g.lastZoom ||
-        camera->frustumPlane.far_plane != g.lastTMax) {
+        camera->frustumPlane.far_plane != g.lastTMax;
+    if (cameraChanged) {
         accumReset = true;
     }
     if (maxDepth != g.lastMaxDepth || directLighting != g.lastDirectLighting ||
@@ -1185,6 +1216,8 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     if (accumReset) {
         g.sampleCount = 0;
     }
+    // 相机静止且无内容/参数重置时，动画/刚体的连续几何快照切换使用历史重投影而非清零累积
+    const bool reprojectAccum = rigidGeometrySwitch && !accumReset;
 
     // 记录本次快照（材质/几何/相机/环境/积分参数），供下一帧检测变化
     g.lastTlasGeneration = tlas.GetGeneration();
@@ -1244,6 +1277,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     ubo.worldToClipPrev = frameCtx.HasPrevious() ? frameCtx.Previous().worldToClip
                                                   : frameCtx.Current().worldToClip;
     ubo.frameIndex = static_cast<uint32_t>(frameCtx.FrameIndex());
+    ubo.reprojectAccum = reprojectAccum ? 1u : 0u;
     VK::UpdateBuffer(g.ptUbo, &ubo, sizeof(ubo));
 
     // ----------5.5动态实例运动矩阵（pt binding18）----------
@@ -1289,39 +1323,39 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         // 场景快照变化后按需（重新）构建：从TLASBuffer的三角形/实例SSBO读取世界空间几何
         if (hwRequested && g.hwAccelGeneration != tlasGeneration &&
             g.hwBuildFailedGeneration != tlasGeneration) {
-            if (g.hwSceneAccel) { VK::DestroyAcceleration(g.hwSceneAccel); g.hwSceneAccel = 0; }
             const auto hwStart = Clock::now();
             const size_t instCount = tlas.InstanceCount();
             const size_t triCount = tlas.TriangleCount();
-            const std::vector<RTInstanceSnapshot>& snaps = tlas.GetInstanceSnapshots();
-            std::vector<RTVec4> triData(triCount * 3);
-            std::vector<RTInstance> instData(instCount);
-            const bool dataOk = triCount > 0 && instCount > 0 && snaps.size() == instCount &&
-                                tlas.GetTriangleSSBO() != 0 && tlas.GetInstanceSSBO() != 0 &&
-                                VK::ReadBuffer(tlas.GetTriangleSSBO(), triData.data(),
-                                               triData.size() * sizeof(RTVec4)) &&
-                                VK::ReadBuffer(tlas.GetInstanceSSBO(), instData.data(),
-                                               instData.size() * sizeof(RTInstance));
+            // 直接使用IO线程在SceneTLAS中预先展开的CPU顶点/区间缓存：
+            // 不再从映射的GPU VB/SSBO回读（BAR未缓存读取在独显上可达数十毫秒）。
+            const std::vector<float>& hwVerts = tlas.GetHardwareTriangleVertices();
+            const std::vector<uint32_t>& triOffsets = tlas.GetHardwareInstanceTriOffsets();
+            const std::vector<uint32_t>& triCounts = tlas.GetHardwareInstanceTriCounts();
+            const bool dataOk = triCount > 0 && instCount > 0 &&
+                                hwVerts.size() == triCount * 9 &&
+                                triOffsets.size() == instCount && triCounts.size() == instCount &&
+                                tlas.GetTriangleSSBO() != 0 && tlas.GetInstanceSSBO() != 0;
             if (dataOk) {
-                // gTris槽位为v0 / e1 / e2，展开为加速结构输入顶点（每三角形3个float3）
-                std::vector<float> verts(triCount * 9);
-                for (size_t t = 0; t < triCount; ++t) {
-                    const vec3 v0(triData[t * 3].x, triData[t * 3].y, triData[t * 3].z);
-                    const vec3 v1 = v0 + vec3(triData[t * 3 + 1].x, triData[t * 3 + 1].y, triData[t * 3 + 1].z);
-                    const vec3 v2 = v0 + vec3(triData[t * 3 + 2].x, triData[t * 3 + 2].y, triData[t * 3 + 2].z);
-                    float* dst = &verts[t * 9];
-                    dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z;
-                    dst[3] = v1.x; dst[4] = v1.y; dst[5] = v1.z;
-                    dst[6] = v2.x; dst[7] = v2.y; dst[8] = v2.z;
+                // 拓扑一致时优先refit（UPDATE）：只更新顶点变化的实例BLAS与TLAS；
+                // 拓扑变化/无句柄/失败时销毁旧句柄并做完整构建。
+                VK::AccelHandle h = 0;
+                bool refit = false;
+                if (g.hwSceneAccel) {
+                    if (VK::UpdateSceneAcceleration(g.hwSceneAccel, hwVerts.data(),
+                                                    static_cast<uint32_t>(triCount), triOffsets.data(),
+                                                    triCounts.data(), static_cast<uint32_t>(instCount))) {
+                        h = g.hwSceneAccel;
+                        refit = true;
+                    } else {
+                        VK::DestroyAcceleration(g.hwSceneAccel);
+                        g.hwSceneAccel = 0;
+                    }
                 }
-                std::vector<uint32_t> triOffsets(instCount), triCounts(instCount);
-                for (size_t i = 0; i < instCount; ++i) {
-                    triOffsets[i] = instData[i].triOffset;
-                    triCounts[i] = static_cast<uint32_t>(snaps[i].triangleCount);
+                if (!h) {
+                    h = VK::CreateSceneAcceleration(
+                        hwVerts.data(), static_cast<uint32_t>(triCount), triOffsets.data(), triCounts.data(),
+                        static_cast<uint32_t>(instCount));
                 }
-                VK::AccelHandle h = VK::CreateSceneAcceleration(
-                    verts.data(), static_cast<uint32_t>(triCount), triOffsets.data(), triCounts.data(),
-                    static_cast<uint32_t>(instCount));
                 if (h) {
                     g.hwSceneAccel = h;
                     g.hwAccelGeneration = tlasGeneration;
@@ -1329,7 +1363,9 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                         const double hwMs = std::chrono::duration<double, std::milli>(
                             Clock::now() - hwStart).count();
                         std::cout << "[RT] 硬件光追加速结构: 实例 " << instCount
-                                  << ", 三角形 " << triCount << ", GPU BLAS/TLAS 构建 "
+                                  << ", 三角形 " << triCount
+                                  << (refit ? ", GPU BLAS/TLAS refit(增量更新) "
+                                            : ", GPU BLAS/TLAS 完整构建 ")
                                   << std::fixed << std::setprecision(1) << hwMs << " ms" << std::endl;
                     }
                 } else {
@@ -1338,7 +1374,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                 }
             } else {
                 g.hwBuildFailedGeneration = tlasGeneration;
-                std::cerr << "[RT] 硬件光追加速结构: 场景几何数据读取失败，回退软件 BVH" << std::endl;
+                std::cerr << "[RT] 硬件光追加速结构: 场景几何数据无效，回退软件 BVH" << std::endl;
             }
         }
         hwActive = hwRequested && g.hwSceneAccel != 0 && g.hwAccelGeneration == tlasGeneration;
@@ -1347,6 +1383,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     tlas.BindToSet(g.ptSet, 0);
     VK::UpdateStorageBuffer(g.ptSet, 14, tlas.GetNormalSSBO());
     VK::UpdateStorageBuffer(g.ptSet, 28, tlas.GetTangentSSBO());
+    VK::UpdateStorageBuffer(g.ptSet, 29, tlas.GetPrevPositionSSBO());
     VK::UpdateStorageBuffer(g.ptSet, 18, g.instanceMotionBuf);
     if (hwSupported) {
         const VK::AccelHandle boundAS = hwActive ? g.hwSceneAccel : (g.hwDummyAccel ? g.hwDummyAccel : g.hwSceneAccel);
@@ -1356,10 +1393,16 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     VK::UpdateStorageBuffer(g.ptSet, 6, g.lightBuf);
     VK::UpdateStorageBuffer(g.ptSet, 27, g.volumeBuf);
     VK::UpdateSampledImage(g.ptSet, 7, VK::GetArrayView(g.texArray), VK::GetArraySampler(g.texArray));
-    VK::UpdateStorageImage(g.ptSet, 8, VK::GetFloatView(g.accumImg));
+    const int curAccum = g.accumIndex;
+    const int prevAccum = 1 - curAccum;
+    VK::UpdateStorageImage(g.ptSet, 8, VK::GetFloatView(g.accumImgs[curAccum]));
+    VK::UpdateStorageImage(g.ptSet, 32, VK::GetFloatView(g.accumMeta[curAccum]));
+    VK::UpdateSampledImage(g.ptSet, 30, VK::GetFloatView(g.accumImgs[prevAccum]), VK::LinearClampSampler());
+    VK::UpdateSampledImage(g.ptSet, 31, VK::GetFloatView(g.accumMeta[prevAccum]), VK::NearestClampSampler());
     VK::UpdateStorageImage(g.ptSet, 9, VK::GetFloatView(g.gbufNormalRoughness));
     VK::UpdateStorageImage(g.ptSet, 10, VK::GetFloatView(g.gbufViewZ));
     VK::UpdateStorageImage(g.ptSet, 11, VK::GetFloatView(g.gbufMotion));
+    VK::UpdateStorageImage(g.ptSet, 33, VK::GetFloatView(g.gbufNrdMotion));
     VK::UpdateStorageImage(g.ptSet, 12, VK::GetFloatView(g.gbufAlbedo));
     VK::UpdateStorageImage(g.ptSet, 15, VK::GetFloatView(g.nrdDiffuse));
     VK::UpdateStorageImage(g.ptSet, 16, VK::GetFloatView(g.nrdSpecular));
@@ -1386,7 +1429,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     g.sampleCount += static_cast<uint32_t>(spp);
 
     // ----------6.降噪：AI（DLSS RR）/ NRD（REBLUR_DIFFUSE_SPECULAR）/ À-Trous ----------
-    VK::ImgHandle finalImg = g.accumImg;
+    VK::ImgHandle finalImg = g.accumImgs[curAccum];
     int finalUseAccum = 1;
     bool nrdOk = false;
     bool aiOk = false;
@@ -1454,7 +1497,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
             np.reblur.maxFastAccumulatedFrameNum = settings.nrdMaxFastAccumFrames;
             np.reblur.diffusePrepassBlurRadius = settings.nrdDiffusePrepassBlur;
             np.reblur.specularPrepassBlurRadius = settings.nrdSpecularPrepassBlur;
-            nrdOk = NrdDenoiser::Denoise(np, g.gbufNormalRoughness, g.gbufViewZ, g.gbufMotion,
+            nrdOk = NrdDenoiser::Denoise(np, g.gbufNormalRoughness, g.gbufViewZ, g.gbufNrdMotion,
                                          g.nrdDiffuse, g.nrdSpecular, g.nrdOutDiff, g.nrdOutSpec);
             if (!nrdOk && !g.nrdDenoiseFailLogged) {
                 g.nrdDenoiseFailLogged = true;
@@ -1475,7 +1518,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                 VK::UpdateSampledImage(g.nrdCompSet, 6, VK::GetFloatView(g.nrdSpecular), smp);
                 VK::UpdateUniformBuffer(g.nrdCompSet, 7, g.nrdCompositeUbo);
                 // 8：透射主命中像素绕过NRD，合成端直接读取渐进累积结果
-                VK::UpdateSampledImage(g.nrdCompSet, 8, VK::GetFloatView(g.accumImg), smp);
+                VK::UpdateSampledImage(g.nrdCompSet, 8, VK::GetFloatView(g.accumImgs[curAccum]), smp);
                 VK::DispatchCompute(g.nrdComposite, g.nrdCompSet, groupsX, groupsY, 1);
                 finalImg = g.nrdCompositeImg;
                 finalUseAccum = 0;
@@ -1489,7 +1532,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     g.nrdHistoryActive = nrdOk;
     if (!nrdOk && !aiOk && denoiseEnabled) {
         // À-Trous回退路径（同时作为NRD不可用时的降噪方案，保持原有行为）
-        VK::ImgHandle inputImg = g.accumImg;
+        VK::ImgHandle inputImg = g.accumImgs[curAccum];
         VkSampler denoiseSampler = VK::LinearRepeatSampler();
         for (int pass = 0; pass < denoisePasses; ++pass) {
             const VK::ImgHandle outputImg = g.denoiseImg[pass & 1];
@@ -1512,7 +1555,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
             VK::UpdateSampledImage(dset, 3, VK::GetFloatView(g.gbufAlbedo), denoiseSampler);
             VK::UpdateStorageImage(dset, 4, VK::GetFloatView(outputImg));
             VK::UpdateUniformBuffer(dset, 5, dubo);
-            VK::UpdateSampledImage(dset, 6, VK::GetFloatView(g.accumImg), denoiseSampler);
+            VK::UpdateSampledImage(dset, 6, VK::GetFloatView(g.accumImgs[curAccum]), denoiseSampler);
 
             VK::DispatchCompute(g.denoise, dset, groupsX, groupsY, 1);
             inputImg = outputImg;
@@ -1614,6 +1657,8 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     post.farZ = camera->frustumPlane.far_plane;
     post.cameraMotion = false; // 路径追踪使用G-buffer逐像素运动向量（含动态物体/相机）
     VK::PresentAccumulation(finalImg, display, finalUseAccum != 0, post);
+    // 双缓冲交换：本帧写入缓冲成为下一帧的“上一帧历史”
+    g.accumIndex = 1 - g.accumIndex;
 
     if (DEBUG_INFO_LV > 0 && (++g.logFrame == 1 || g.logFrame % 60 == 0)) {
         static const char* kToneNames[3] = {"ACES", "Reinhard", "Linear"};

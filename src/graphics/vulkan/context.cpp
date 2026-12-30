@@ -395,7 +395,9 @@ bool CreateDescriptorLayouts() {
     const VkDescriptorType SIMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkDescriptorType ACCEL = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 
-    g->modelUboLayout = mk({{0, UBOD, 1, VF, nullptr}});
+    const VkDescriptorType SBDYN = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+    // set0: binding0=动态UBO(FrameUBO)，binding1=动态SSBO(蒙皮矩阵行数据，顶点着色器读取)
+    g->modelUboLayout = mk({{0, UBOD, 1, VF, nullptr}, {1, SBDYN, 1, VF, nullptr}});
     // 模型材质贴图集（set1）：map_Kd/map_Ks/map_Bump/map_d/map_Ka/map_refl/map_Pr
     g->modelTexLayout = mk({{0, CIS, 1, F, nullptr}, {1, CIS, 1, F, nullptr}, {2, CIS, 1, F, nullptr},
                             {3, CIS, 1, F, nullptr}, {4, CIS, 1, F, nullptr}, {5, CIS, 1, F, nullptr},
@@ -434,6 +436,15 @@ bool CreateDescriptorLayouts() {
     pt.push_back({27, SSBO, 1, C, nullptr});
     // 三角形角点切线SSBO（法线/凹凸贴图TBN）
     pt.push_back({28, SSBO, 1, C, nullptr});
+    // 三角形角点前一帧世界坐标SSBO（蒙皮/morph/刚体统一的逐顶点运动向量）
+    pt.push_back({29, SSBO, 1, C, nullptr});
+    // 动画/刚体连续帧渐进累积重投影历史：30=上一帧累积颜色采样，31=上一帧累积元数据(视图空间Z)采样，
+    // 32=当前帧累积元数据写入（R32F：主命中viewZ，天空哨兵值）
+    pt.push_back({30, CIS, 1, C, nullptr});
+    pt.push_back({31, CIS, 1, C, nullptr});
+    pt.push_back({32, SIMG, 1, C, nullptr});
+    // 33=NRD专用世界空间运动向量（RGBA16F，XYZ=上一帧世界坐标-当前世界坐标）
+    pt.push_back({33, SIMG, 1, C, nullptr});
     g->ptLayout = mk(pt);
 
     // À-Trous降噪描述符集：0输入辐射度，1G0法线+粗糙度，2G1viewZ，3G3albedo+命中掩码，
@@ -485,7 +496,7 @@ bool CreateDescriptorLayouts() {
 }
 
 bool CreateDescriptorPoolAndSets() {
-    VkDescriptorPoolSize sizes[8] = {
+    VkDescriptorPoolSize sizes[9] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096},
         // 模型绘制描述符集（modelUboLayout/arenaSet）使用动态UBO（UBOD），Vulkan按描述符类型
         // 独立计数：普通UNIFORM_BUFFER的配额不能代替，缺失时严格驱动（如AMD）直接返回
@@ -499,12 +510,14 @@ bool CreateDescriptorPoolAndSets() {
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8192},
         {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
         {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 256},
+        // 模型蒙皮矩阵动态SSBO（modelUboLayout binding1）
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 256},
     };
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     pci.maxSets = 16384;
-    pci.poolSizeCount = g->supportsRayTracing ? 8u : 7u;
+    pci.poolSizeCount = g->supportsRayTracing ? 9u : 8u;
     pci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(g->device, &pci, nullptr, &g->persistPool) != VK_SUCCESS) {
         std::cerr << "[VK] vkCreateDescriptorPool 失败" << std::endl;
@@ -533,14 +546,21 @@ bool CreateArenaAndQuad() {
     bi.buffer = g->arenaBuf;
     bi.offset = 0;
     bi.range = kArenaBytes;
-    VkWriteDescriptorSet w{};
-    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w.dstSet = g->arenaSet;
-    w.dstBinding = 0;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    w.pBufferInfo = &bi;
-    vkUpdateDescriptorSets(g->device, 1, &w, 0, nullptr);
+    VkWriteDescriptorSet w[2]{};
+    w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w[0].dstSet = g->arenaSet;
+    w[0].dstBinding = 0;
+    w[0].descriptorCount = 1;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    w[0].pBufferInfo = &bi;
+    // binding1：动态存储缓冲（蒙皮矩阵），与binding0共用同一Arena缓冲，由动态偏移区分
+    w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w[1].dstSet = g->arenaSet;
+    w[1].dstBinding = 1;
+    w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+    w[1].pBufferInfo = &bi;
+    vkUpdateDescriptorSets(g->device, 2, w, 0, nullptr);
 
     // 全屏三角形：NDC(-1,-1)为左上角，对应uv(0,0)
     const float verts[18] = {

@@ -11,6 +11,10 @@
 #include "ui/dialogs/new_scene_dialog.h"
 #include "ui/dialogs/scene_delete_dialog.h"
 #include "ui/overlays/task_overlay.h"
+#include "ui/overlays/player_hud.h"
+#include "ui/overlays/script_overlay.h"
+#include "gameplay/player_controller.h"
+#include "gameplay/game_services.h"
 #include "ui/operations/model_operations.h"
 #include "graphics/lod.h"
 #include "graphics/vk.h"
@@ -150,6 +154,8 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 
     // 是否处于主菜单阶段
     if (UI::MainMenuPanel::s_isMainMenuPhase) {
+        // 兜底回收场景脚本的游戏模式（暂停菜单返回主菜单等路径）：停音频/清覆盖层/恢复光标
+        GameServices::OnMainMenuFrame();
         // 主菜单阶段不经过UI::RenderLoop，需单独渲染未保存提示弹窗
         UI::UnsavedDialog::Render();
         UI::MainMenuPanel::Render();
@@ -174,6 +180,10 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 
     /* 渲染场景*/
     render_scene(window, camera);
+    /* 玩家模式HUD/准星：绘制在场景与面板之上 */
+    UI::PlayerHud::Render();
+    /* 场景脚本驱动的2D界面（Lua UI指令，如主菜单/结算/血条HUD）：最上层 */
+    UI::ScriptOverlay::Render();
 }
 
 /* <------------渲染循环------------>*/
@@ -184,6 +194,8 @@ void render_scene(GLFWwindow* window, Camera* camera) {
 
 // 输入管理
 void handle_input(GLFWwindow* window, Camera* camera) {
+    // 玩家控制器先处理F5进出与角色移动/视角，再走通用快捷键与编辑器相机
+    Gameplay::PlayerController::HandleInput(window, camera, TIME::GetDeltaTime());
     INPUTS::ProcPanelKeys(window);
     INPUTS::ProcCameraKeys(window, camera, TIME::GetDeltaTime());
 }

@@ -18,7 +18,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t kGroupSize = 8; // 与rt_primary.slang的local_size一致
-const std::string kPrimarySpv = Paths::ResourcePath("shaders/spv/compute/rt_primary.comp.spv");
+const std::string kPrimarySpv = Paths::ResourcePath("shaders/compute/rt_primary.comp.spv");
 
 // 主射线调试UBO（68字节，偏移与rt_primary.comp.refl一致）
 struct PrimaryUbo {

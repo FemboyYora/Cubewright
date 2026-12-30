@@ -50,12 +50,22 @@ void INPUTS::SetPaused(GLFWwindow* window, bool paused) {
     UpdateCursorMode(window);
 }
 
+void INPUTS::CaptureCursor(GLFWwindow* window, bool capture) {
+    // 无论进入/退出都重置鼠标首帧采样，避免切回时视角跳变
+    m_Mouse.firstMove = true;
+    if (capture) {
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    } else {
+        UpdateCursorMode(window);
+    }
+}
+
 void INPUTS::ProcPanelKeys(GLFWwindow* window) {
     // 设置界面等UI模态打开时，屏蔽全局快捷键（含ESC暂停切换），交由模态自身处理
     if (s_UiModalOpen) return;
 
-    // 处理面板切换按键（暂停界面下不响应E/C/F3，只保留ESC恢复）
-    if (!s_isScenePaused) {
+    // 处理面板切换按键（暂停界面下不响应E/C/F3，只保留ESC恢复；玩家操控模式下不响应面板快捷键）
+    if (!s_isScenePaused && !s_GameplayActive) {
         for (auto& pair : s_PanelkeyMap) {
             int key = pair.first;
             int state = glfwGetKey(window, key);
@@ -89,6 +99,7 @@ void INPUTS::ProcPanelKeys(GLFWwindow* window) {
 }
 
 void INPUTS::ProcCameraKeys(GLFWwindow* window, Camera* camera, float deltaTime) {
+    if (s_GameplayActive) return;  // 玩家操控模式下由玩家控制器驱动移动与相机
     if (isOpeningPanel()) return; // 面板打开时不处理相机控制
     
     float velocity = 2 * camera->attribute.movementSpeed * deltaTime;

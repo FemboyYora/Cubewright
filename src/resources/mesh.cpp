@@ -41,7 +41,7 @@ static void UploadGeometry(
 
 // 在主线程创建并上传GPU资源（含所有LOD层级）
 void Mesh::UploadGL() {
-    UploadGeometry(Vertices, m_Indices, m_VBO, m_EBO);
+    UploadGeometry(LocalVertices(), m_Indices, m_VBO, m_EBO);
     for (auto& lod : m_LODs)
         UploadGeometry(lod.Vertices, lod.Indices, lod.VBO, lod.EBO);
 }
@@ -104,18 +104,126 @@ void Mesh::UpdateTextures(const TexPtrArray& newTextures) {
 void Mesh::UpdateEmitColor(const vec3& color) {
     if (Vertices.empty()) return;
     for (auto& v : Vertices) v.emitColor = color;
+    for (auto& v : m_MorphedVertices) v.emitColor = color;
+    const VertexArray& src = LocalVertices();
     if (m_VBO != 0) {
-        VK::UpdateBuffer(static_cast<VK::BufHandle>(m_VBO), Vertices.data(), Vertices.size() * sizeof(Vertex));
+        VK::UpdateBuffer(static_cast<VK::BufHandle>(m_VBO), src.data(), src.size() * sizeof(Vertex));
     }
+}
+
+void Mesh::SetMorphTargets(std::vector<MorphTargetData> targets) {
+    m_MorphTargets = std::move(targets);
+}
+
+const VertexArray& Mesh::LocalVertices() const {
+    return m_MorphedVertices.empty() ? Vertices : m_MorphedVertices;
+}
+
+void Mesh::UpdateGPUVertices() {
+    const VertexArray& src = LocalVertices();
+    if (m_VBO != 0 && !src.empty()) {
+        VK::UpdateBuffer(static_cast<VK::BufHandle>(m_VBO), src.data(), src.size() * sizeof(Vertex));
+    }
+}
+
+bool Mesh::ApplyMorphWeights(const std::unordered_map<string, float>& weights) {
+    if (m_MorphTargets.empty() || Vertices.empty()) return false;
+    std::vector<std::pair<const MorphTargetData*, float>> active;
+    active.reserve(m_MorphTargets.size());
+    bool anyNonZero = false;
+    for (const MorphTargetData& t : m_MorphTargets) {
+        auto it = weights.find(t.name);
+        const float w = (it != weights.end()) ? it->second : 0.0f;
+        if (std::fabs(w) > 1e-6f) {
+            active.emplace_back(&t, w);
+            anyNonZero = true;
+        }
+    }
+    if (!anyNonZero) {
+        // 无激活目标：回到基础顶点（清空morphed缓存，播放器可继续用Vertices）
+        const bool hadMorph = !m_MorphedVertices.empty();
+        m_MorphedVertices.clear();
+        if (hadMorph) UpdateGPUVertices();
+        return hadMorph;
+    }
+    m_MorphedVertices = Vertices;
+    const size_t n = m_MorphedVertices.size();
+    for (auto& [target, w] : active) {
+        const size_t cnt = std::min(n, target->positionDelta.size());
+        for (size_t i = 0; i < cnt; ++i) {
+            m_MorphedVertices[i].Position += target->positionDelta[i] * w;
+            if (i < target->normalDelta.size()) m_MorphedVertices[i].Normal += target->normalDelta[i] * w;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        vec3& nn = m_MorphedVertices[i].Normal;
+        const float l2 = glm::dot(nn, nn);
+        if (l2 > 1e-12f) nn /= std::sqrt(l2);
+    }
+    UpdateGPUVertices();
+    return true;
+}
+
+std::shared_ptr<const VertexArray> Mesh::GetFrameVertices() const {
+    std::lock_guard<std::mutex> lk(m_FrameMutex);
+    return m_FrameVertices;
+}
+
+void Mesh::BuildSkinnedFrame(const std::vector<mat4>& skinMatrices) {
+    const VertexArray& src = LocalVertices();
+    if (src.empty()) return;
+    auto out = std::make_shared<VertexArray>(src);
+    if (!m_HasSkinning || skinMatrices.empty()) {
+        std::lock_guard<std::mutex> lk(m_FrameMutex);
+        m_FrameVertices = std::move(out);
+        return;
+    }
+    const size_t nb = skinMatrices.size();
+    for (size_t i = 0; i < src.size(); ++i) {
+        const Vertex& v = src[i];
+        const vec4& w = v.weights;
+        const float wsum = w.x + w.y + w.z + w.w;
+        if (wsum <= 1e-6f) continue;
+        vec3 posSum(0.0f), nrmSum(0.0f), tanSum(0.0f);
+        float used = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const float wk = w[k];
+            if (wk <= 1e-6f) continue;
+            const int bi = static_cast<int>(v.joints[k] + 0.5f);
+            if (bi < 0 || bi >= static_cast<int>(nb)) continue;
+            const mat4& M = skinMatrices[static_cast<size_t>(bi)];
+            const glm::mat3 N = glm::transpose(glm::inverse(glm::mat3(M)));
+            posSum += vec3(M * vec4(v.Position, 1.0f)) * wk;
+            nrmSum += (N * v.Normal) * wk;
+            tanSum += (N * v.Tangent) * wk;
+            used += wk;
+        }
+        if (used <= 1e-6f) continue;
+        const float inv = 1.0f / used;
+        Vertex& o = (*out)[i];
+        o.Position = posSum * inv;
+        const float nl2 = glm::dot(nrmSum, nrmSum);
+        o.Normal = (nl2 > 1e-12f) ? (nrmSum * glm::inversesqrt(nl2)) : v.Normal;
+        const float tl2 = glm::dot(tanSum, tanSum);
+        o.Tangent = (tl2 > 1e-12f) ? (tanSum * glm::inversesqrt(tl2)) : v.Tangent;
+    }
+    std::lock_guard<std::mutex> lk(m_FrameMutex);
+    m_FrameVertices = std::move(out);
+}
+
+void Mesh::BuildMorphedFrame() {
+    auto out = std::make_shared<VertexArray>(LocalVertices());
+    std::lock_guard<std::mutex> lk(m_FrameMutex);
+    m_FrameVertices = std::move(out);
 }
 
 // 渲染循环中网格绘制（默认LOD0）
 void Mesh::Draw(Shader* shader) const {
-    Draw(shader, 0);
+    Draw(shader, 0, nullptr);
 }
 
 // 绘制指定LOD层级；纹理/材质共享，仅切换几何缓冲/索引数
-void Mesh::Draw(Shader* shader, int lodLevel) const {
+void Mesh::Draw(Shader* shader, int lodLevel, const std::vector<vec4>* skinRows) const {
     // 选中该层级的几何
     unsigned vbo = m_VBO;
     unsigned ebo = m_EBO;
@@ -179,7 +287,8 @@ void Mesh::Draw(Shader* shader, int lodLevel) const {
     // 把统一材质参数写入当前模型的UBO阴影缓冲（RecordModelDraw按网格复制到动态UBO，
     // 使同一模型下不同材质的网格各自读取正确的材质参数）。
     if (shader) {
-        const vec3 baseFactor = hasBaseColorTexture || !m_Material
+        // 有基础色贴图时，默认由贴图决定颜色；仅当材质显式处于“贴图乘色覆盖”（模型setColor）时才相乘
+        const vec3 baseFactor = (!m_Material || (hasBaseColorTexture && !m_Material->baseColorOverride))
                                     ? vec3(1.0f) : glm::clamp(m_Material->baseColor, vec3(0.0f), vec3(1.0f));
         const vec3 specular = m_Material ? m_Material->specular : vec3(0.5f);
         const vec3 emission = m_Material ? m_Material->emission : vec3(0.0f);
@@ -210,13 +319,16 @@ void Mesh::Draw(Shader* shader, int lodLevel) const {
         shader->SetFloat("matHasRoughnessMap", texSet.roughness ? 1.0f : 0.0f);
         shader->SetFloat("matNormalIsHeight", (m_Material && m_Material->normalMapIsHeight) ? 1.0f : 0.0f);
         shader->SetFloat("matHasEmissiveMap", texSet.emissive ? 1.0f : 0.0f);
+        shader->SetFloat("matNormalHeightInAlpha", (m_Material && m_Material->normalMapHasHeightAlpha) ? 1.0f : 0.0f);
     }
 
     VK::RecordModelDraw(shader,
                         static_cast<VK::BufHandle>(vbo),
                         static_cast<VK::BufHandle>(ebo),
                         indexCount,
-                        texSet);
+                        texSet,
+                        skinRows ? skinRows->data() : nullptr,
+                        skinRows ? static_cast<uint32_t>(skinRows->size() / 8) : 0u);
     extern unsigned int DEBUG_INFO_LV;
     LODStats::Record(lodLevel, indexCount / 3);
 }
@@ -229,7 +341,11 @@ Mesh::Mesh(Mesh&& other) noexcept
       m_VBO(other.m_VBO), m_EBO(other.m_EBO),
       m_indexCount(other.m_indexCount),
       m_Material(other.m_Material),
-      m_LODs(std::move(other.m_LODs))
+      m_LODs(std::move(other.m_LODs)),
+      m_MorphTargets(std::move(other.m_MorphTargets)),
+      m_MorphedVertices(std::move(other.m_MorphedVertices)),
+      m_HasSkinning(other.m_HasSkinning),
+      m_FrameVertices(std::move(other.m_FrameVertices))
 {
     other.m_VBO = other.m_EBO = 0;
     other.m_indexCount = 0;
@@ -248,6 +364,10 @@ Mesh& Mesh::operator=(Mesh&& other) noexcept {
         m_indexCount = other.m_indexCount;
         m_Material = other.m_Material;
         m_LODs = std::move(other.m_LODs);
+        m_MorphTargets = std::move(other.m_MorphTargets);
+        m_MorphedVertices = std::move(other.m_MorphedVertices);
+        m_HasSkinning = other.m_HasSkinning;
+        m_FrameVertices = std::move(other.m_FrameVertices);
 
         other.m_VBO = other.m_EBO = 0;
         other.m_indexCount = 0;
@@ -263,11 +383,14 @@ Mesh& Mesh::operator<<(const Mesh& other) {
     m_textures = other.m_textures;
     m_indexCount = other.m_indexCount;
     m_Material = other.m_Material;
+    m_MorphTargets = other.m_MorphTargets;
+    m_MorphedVertices = other.m_MorphedVertices;
+    m_HasSkinning = other.m_HasSkinning;
 
     // 重新生成Vulkan缓冲资源
     m_VBO = 0;
     m_EBO = 0;
-    UploadGeometry(Vertices, m_Indices, m_VBO, m_EBO);
+    UploadGeometry(LocalVertices(), m_Indices, m_VBO, m_EBO);
     return *this;
 }
 

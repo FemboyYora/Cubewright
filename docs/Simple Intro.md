@@ -40,7 +40,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 
 # （三）文件目录结构展示
 
-├── src/ (源文件. 除main.cpp外其余文件名后缀都为cpp)
+├── src/ (源文件. 除main.cpp外其余源码后缀为cpp; shaders/下为slang着色器源码)
 │   ├── main.cpp (程序入口：初始化 → 主循环 → 清理)
 │   ├── main/ (主程序阶段模块)
 │   │   ├── cleanup
@@ -115,7 +115,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │   │   ├── scene
 │   │   ├── scene_info
 │   │   └── scene_library
-│   └── ui/ (UI模块)
+│   ├── ui/ (UI模块)
 │       ├── about_window
 │       ├── theme
 │       ├── toast
@@ -154,6 +154,11 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
 │       │   └── scene
 │       └── screens/
 │           └── loading
+│   └── shaders/ (slang着色器源码)
+│       ├── common/
+│       ├── compute/
+│       ├── fragment/
+│       └── vertex/
 │
 ├── include/ (头文件. 格式为.h后缀)
 │   ├── 与src保持镜像结构. 与之不同的是可能会多出一些头文件专属文件(见下面).
@@ -186,10 +191,7 @@ Cubewright目前处于开发阶段，功能尚不完整，但部分基本功能�
     │       │   └── (模型文件夹，内含obj、mtl、纹理等)
     │       └── lights/
     │           └── lights.json (光源配置文件)
-    └── shaders/ (slang着色器源码文件与编译产物)
-        ├── common/
+    └── shaders/ (仅存slangc预编译产物.spv与UBO反射表.refl，子目录结构与src/shaders源码一致；不再包含.slang源码)
         ├── compute/
         ├── fragment/
-        ├── geometry/
-        ├── vertex/
-        └── spv/ (slangc预编译产物.spv与UBO反射表.refl，子目录结构与源码一致)
+        └── vertex/

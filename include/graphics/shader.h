@@ -1,6 +1,6 @@
 // include/graphics/shader.h
 // Vulkan模型着色器封装：
-//   -由Slang路径映射到预编译的SPIR-V（resources/shaders/spv/...）并创建模型图形管线；
+//   -由着色器标识路径映射到预编译的SPIR-V（resources/shaders/<stage>/...）并创建模型图形管线；
 //   -读取编译期生成的反射表（*.refl）按名字写入CPU侧常量阴影缓冲；
 //   -绘制时由VK::RecordModelDraw把当前阴影缓冲快照写入每帧Arena（动态UBO）。
 #pragma once

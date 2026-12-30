@@ -25,9 +25,9 @@ resources/scenes/Optics-Atelier/
 | --- | --- | --- | --- |
 | `schema` | string | **是** | 固定为 `"cubewright.cwscene/1"`（允许 `cubewright.cwscene/1.x` 子版本） |
 | `id` | string | 否 | 场景标识符（小写字母开头，仅小写字母/数字/下划线/点）；缺失时使用目录名 |
-| `meta` | object | **是** | 场景元数据：`name`、`author`、`description`、`version`（默认 `1.0.0`）、`tags[]`、`icon`、`preview`（`icon` 缺省同 `preview`） |
+| `meta` | object | **是** | 场景元数据：`name`、`author`、`description`、`version`（默认 `1.0.0`）、`tags[]`、`preview`（场景预览图，通常为 `preview.png`） |
 | `defaults` | object | 否 | 默认相机与环境：`camera.position / rotation / attributes`、`environment` |
-| `models` | array | 否 | 模型条目：`id`、`name`、`type`、`path`、`icon_path`、`description`、`shaders`、`transform`、`lod` |
+| `models` | array | 否 | 模型条目：`id`、`name`、`type`、`path`、`icon_path`、`description`、`shaders`、`transform`、`lod`；也可用 `prefab` 引用共享预制体（`resources/prefabs/<prefab>/config.json`），此时 `path` 可省略 |
 | `lights` | array | 否 | 灯光条目：`type` 支持 `directional / point / spot / sky / area` 等 |
 | `volumes` | array | 否 | 参与介质体积（丁达尔效应）：`id`、`name`、`shape`、`bounds`、`density`、`albedo`、`anisotropy` |
 | `entities` / `prefabs` / `scripts` | - | 否 | 可交互实体、预制体实例、脚本声明（原样读写） |
@@ -35,14 +35,14 @@ resources/scenes/Optics-Atelier/
 
 ## 资源与保存规则
 
-- `meta.preview`、`meta.icon`、`models[].path`、`models[].icon_path` 等路径均为相对场景目录的路径。
+- `meta.preview`、`models[].path`、`models[].icon_path` 等路径均为相对场景目录的路径；场景不再支持 `meta.icon` 与 `icon.png`，统一使用 `preview.png` 作为预览图。
 - 引擎保存场景文件（新建/编辑场景、保存场景状态、导入模型、模型移至回收站等）时会自动重新扫描目录并更新 `assets`，无需手动维护。
 - `$ref` 外链段落仍受支持（如 `{"$ref": "parts/models.json"}`），对应文件需位于场景目录内并会被纳入 `assets`。
 - 模型导入的日常流程不需要手工编辑 `.cwscene`：编辑面板“模型列表 → 导入模型”直接选择模型文件即可（自动收集 MTL/贴图并写入 `models[]`）。
 
 ## 导入 / 分发规则
 
-- **提供了 `assets` 字段**：只复制 `assets` 列出的文件，以及清单自动引用的 `meta.preview`、`meta.icon`、`models[].path`、`models[].icon_path`（这些文件必须存在）。适合分享单个 `.cwscene` + 资源清单。
+- **提供了 `assets` 字段**：只复制 `assets` 列出的文件，以及清单自动引用的 `meta.preview`、`models[].path`、`models[].icon_path`（这些文件必须存在）。适合分享单个 `.cwscene` + 资源清单。
 - **省略 `assets` 字段**：视为“清单所在目录即场景包”，递归复制该目录下全部常规文件（跳过 `*.cwscene`）；此时 `.cwscene` 不能放在 `resources/scenes` 内（避免把全部场景一起复制）。
 - 所有路径必须为相对清单目录的路径，不允许绝对路径或 `..` 越界。
 - 复制完成后引擎会生成新的 `<新 id>.cwscene` 并用场景存档解析器校验（模型文件存在、id 唯一、字段类型合法等）；校验失败会自动删除已复制的目录并在提示/日志中给出原因。
@@ -58,8 +58,7 @@ resources/scenes/Optics-Atelier/
     "author": "Tester",
     "description": "示例场景",
     "version": "1.0.0",
-    "preview": "preview.png",
-    "icon": "preview.png"
+    "preview": "preview.png"
   },
   "defaults": {
     "camera": {

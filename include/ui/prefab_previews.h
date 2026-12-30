@@ -6,9 +6,9 @@
 
 namespace Cubewright::UI::PrefabPreviews {
 
-// 按 AllPresets() 下标返回 ImGui 纹理ID（含自定义模型缩略图）；未找到返回 0
+// 按AllPresets() 下标返回ImGui纹理ID（含自定义模型缩略图）；未找到返回0
 unsigned long long ImGuiTextureIdForPreset(int presetIndex);
-// 按已放置实例类型返回 ImGui 纹理ID（几何/光源/自定义模型）；缺失返回 0
+// 按已放置实例类型返回ImGui纹理ID（几何/光源/自定义模型）；缺失返回0
 unsigned long long ImGuiTextureIdForInstance(const Prefabs::PlacedInstance& inst);
 // 清除已加载的预览纹理（场景清理/退出时可选调用）
 void ResetCache();

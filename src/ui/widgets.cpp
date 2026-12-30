@@ -200,6 +200,18 @@ bool WrappedButton(const char* label, const ImVec2& size_arg) {
     return pressed;
 }
 
+int CardGridColumns(float availWidth, float targetCardWidth, int minColumns, int maxColumns) {
+    if (minColumns < 1) minColumns = 1;
+    if (maxColumns < minColumns) maxColumns = minColumns;
+    const float cellPad = US::S(16.0f); // 单元格左右内边距之和，与各列表的CellPadding保持一致
+    const float target = US::S(targetCardWidth) + cellPad;
+    if (target <= 0.0f) return minColumns;
+    int cols = static_cast<int>((availWidth + cellPad) / target);
+    if (cols < minColumns) cols = minColumns;
+    if (cols > maxColumns) cols = maxColumns;
+    return cols;
+}
+
 bool LinkText(const char* label, const char* url) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems || !label) return false;

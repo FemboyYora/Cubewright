@@ -4,6 +4,7 @@
 #include "ui/edit/panel.h"
 #include "ui/edit/scene.h"
 #include "ui/edit/preset_table.h"
+#include "ui/edit/script_table.h"
 #include "ui/edit/model_table.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
@@ -33,6 +34,8 @@ void EditPanel::Init() {
     // 以场景存档models[]为准（已卸载的模型保留卡片，可重新加载）；几何/自定义模型预制体
     // 由“预制体列表”单独管理，不重复出现在模型列表。
     CMTP::RebuildAvailableModelList();
+    // 重置脚本页文件缓存与选中状态
+    ScriptTable::ResetState();
 }
 
 // 主渲染入口函数
@@ -67,7 +70,7 @@ void EditPanel::Render(Camera* camera) {
     // 计算面板尺寸
     const float width = ImGui::GetContentRegionAvail().x;
     const float height = ImGui::GetContentRegionAvail().y;
-    const float panel_width = width * 0.25f; // 比例
+    const float panel_width = width * 0.35f; // 比例（加宽编辑面板）
 
     // 鼠标点选：在左侧3D视口区点击时拾取模型并跳转到对应详情（导入弹窗打开时不响应）
     if (ImGui::IsMouseClicked(0) && !ModelImportDialog::IsOpen()) {
@@ -169,10 +172,16 @@ void EditPanel::CtrlPanel(Camera* camera) {
             ImGui::EndTabItem();
         }
 
-        // 选项卡
+        // 预制体列表选项卡
         if (ImGui::BeginTabItem((string(ICON_FA_EYE " ") + L("edit.tab.preset")).c_str(), nullptr, tabFlag(2))) {
             PresetTable::Render(camera);
-            ImGui::EndTabItem();         // 结束当前选项卡
+            ImGui::EndTabItem();
+        }
+
+        // 脚本选项卡
+        if (ImGui::BeginTabItem((string(ICON_FA_FILE_LINES " ") + L("edit.tab.script")).c_str(), nullptr, tabFlag(3))) {
+            ScriptTable::Render();
+            ImGui::EndTabItem();
         }
 
         ImGui::EndTabBar();  // 必须调用以结束选项卡栏

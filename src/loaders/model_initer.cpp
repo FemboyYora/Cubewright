@@ -29,7 +29,56 @@ extern unsigned int DEBUG_INFO_LV;
 // 并行加载起始时间（供各模型完成耗时统计）
 static timepoint_steady s_ParallelStart;
 
-// 把场景存档models[]条目转换为运行时模型加载配置（baseDir为场景目录 + "/"）
+// 场景模型条目引用共享预制体时：读取resources/prefabs/<prefab>/config.json，
+// 把模型路径/图标/描述以及config.json中的基础缩放/旋转调整叠加到模型配置上。
+static void ApplyPrefabReference(const Scenes::ArchiveModel& m, Utils::ModelConfig& config) {
+    const fs::path prefabDir = fs::path(PREFAB_PATH) / m.prefab;
+    std::error_code ec;
+    if (!fs::is_directory(prefabDir, ec) || ec) return;
+
+    fs::path cfgPath = prefabDir / "config.json";
+    if (!fs::is_regular_file(cfgPath, ec)) {
+        cfgPath.clear();
+        const fs::path preferred = prefabDir / (m.prefab + ".json");
+        if (fs::is_regular_file(preferred, ec)) cfgPath = preferred;
+        else {
+            for (const auto& f : fs::directory_iterator(prefabDir, ec)) {
+                if (f.is_regular_file(ec) && f.path().extension() == ".json") { cfgPath = f.path(); break; }
+            }
+        }
+    }
+    if (cfgPath.empty()) return;
+    std::ifstream ifs(cfgPath);
+    if (!ifs.is_open()) return;
+    nlohmann::json j;
+    try { ifs >> j; } catch (...) { return; }
+    if (!j.is_object()) return;
+
+    auto readVec = [&](const char* key, const vec3& def) -> vec3 {
+        if (!j.contains(key)) return def;
+        const auto& v = j[key];
+        if (v.is_number()) { const float s = v.get<float>(); return vec3(s); }
+        if (v.is_array() && v.size() >= 3 && v[0].is_number() && v[1].is_number() && v[2].is_number())
+            return vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+        return def;
+    };
+
+    const string rel = j.value("path", string());
+    if (rel.empty()) return;
+    config.baseDir = prefabDir.generic_string() + "/";
+    config.path = rel;
+    const string iconRel = j.value("icon_path", string());
+    if (!iconRel.empty()) config.icon_path = iconRel;
+    if (m.name.empty() || m.name == m.id) config.name = j.value("name", config.name);
+    if (m.description.empty()) config.description = j.value("description", config.description);
+    // config.json中的基础调整与场景模型变换叠加（rotation为角度，转为内部弧度）
+    const vec3 adjustScale = readVec("scale", vec3(1.0f));
+    const vec3 adjustRotation = readVec("rotation", vec3(0.0f));
+    config.scale = m.scale * adjustScale;
+    config.rotation = m.rotation + glm::radians(adjustRotation);
+}
+
+// 把场景存档models[]条目转换为运行时模型加载配置（baseDir为场景目录+ "/"）
 static Utils::ModelConfig MakeConfigFromArchive(const Scenes::ArchiveModel& m, const string& baseDir) {
     Utils::ModelConfig config;
     config.id = m.id;
@@ -47,6 +96,7 @@ static Utils::ModelConfig MakeConfigFromArchive(const Scenes::ArchiveModel& m, c
     config.lod_enabled = m.lodEnabled;
     config.lod_ratios = m.lodRatios;
     config.lod_thresholds = m.lodThresholds;
+    if (!m.prefab.empty()) ApplyPrefabReference(m, config);
     return config;
 }
 
@@ -579,7 +629,7 @@ void MIL::PollPrefabModelLoads() {
         auto job = *it;
         if (!job || !job->guard) { it = s_PrefabAsyncJobs.erase(it); continue; }
 
-        // 阶段1：IO线程解析模型（Assimp + 材质贴图 + LOD），完成后才开始上传GPU资源
+        // 阶段1：IO线程解析模型（Assimp +材质贴图+ LOD），完成后才开始上传GPU资源
         if (!job->ioDone.load(std::memory_order_acquire)) {
             const float fileP = ProgressTracker::Get().GetResourceProgress(ProgressTracker::MODEL_FILE, job->path);
             const float geoP = ProgressTracker::Get().GetResourceProgress(ProgressTracker::MODEL_GEOMETRY, job->path);

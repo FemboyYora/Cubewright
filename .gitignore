@@ -29,6 +29,7 @@ build/*
 /bin/*
 /resources/prefabs/*
 /resources/scenes/*
+!/resources/scenes/*.lua
 /textures/*
 /resources/fonts/*.ttf
 /resources/fonts/*.otf
@@ -36,6 +37,10 @@ build/*
 *.a
 *.o
 *.gch
+*.glb
+*.obj
+*.fbx
+*.gltf
 
 #Libraries
 /.3rdParty/
@@ -43,3 +48,6 @@ build/*
 
 # Runtime screenshots
 /screenshots/
+
+# Lua Storage 场景存档
+/resources/saves/

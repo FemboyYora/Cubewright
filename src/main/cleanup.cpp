@@ -11,6 +11,7 @@
 #include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/hybrid_renderer.h"
 #include "graphics/vk.h"
+#include "audio/audio_system.h"
 
 namespace Cubewright {
 
@@ -28,6 +29,7 @@ void Cleanup(GLFWwindow* window, Camera* camera) {
     VK::WaitIdle();
 
     Scenes::Library().Shutdown();         // 场景资源（含释放光追缓冲与模型/光源）
+    Audio::Shutdown();                    // 停止混音线程并关闭音频设备（须在静态对象析构前）
     RL::Shutdown();                       // 源加载器（唤醒并回收所有IO线程）
     RT::DebugRenderer::Release();         // 光追调试渲染器（计算/显示着色器、图像纹理、统计缓冲）
     RT::PathTracer::Release();            // 路径追踪器（计算/显示着色器、HDR累积纹理、材质SSBO）

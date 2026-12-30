@@ -33,10 +33,8 @@ static string EllipsizeToWidth(const string& text, float maxWidth) {
 }
 
 void SceneSelection::Render() {
-    // 左侧场景选择区域-调整为25%宽度。
-    // 高度占满从起始位置(窗口40%)到底栏上方的空间，不再固定0.5倍窗口高度，
-    // 避免低分辨率下卡片被固定高度裁掉；允许滚动作为内容过多时的兜底。
-    const float panelHeight = ImGui::GetWindowHeight() * 0.6f - US::S(90.0f);
+    // 左侧场景选择区域：加宽并上移，高度占满从起始位置到底栏上方的空间，允许滚动兜底
+    const float panelHeight = ImGui::GetWindowHeight() * (1.0f - PANEL_TOP_RATIO) - US::S(80.0f);
     ImGui::BeginChild("SceneSelection",
         ImVec2(
             ImGui::GetWindowWidth() * SELECTION_WIDTH_RATIO,
@@ -82,17 +80,19 @@ void SceneSelection::Render() {
     }
 
     // =====卡片尺寸=====
-    // 卡片始终使用设计尺寸（CARD_WIDTH×CARD_HEIGHT，按屏幕缩放），不随场景数量压缩：
-    //   - 宽度仅在面板确实放不下两列时才收敛（极窄窗口），且不低于最小可读宽度；
-    //   - 高度保持设计值，场景较多时由本子窗口纵向滚动兜底，避免新增场景把全部卡片/图标一起压扁。
+    // 面板加宽后优先排三列（窄窗口自动退回两列），卡片保持设计尺寸并在必要时轻微收敛
     const ImVec2 avail = ImGui::GetContentRegionAvail();
 
     const float designW = US::S(CARD_WIDTH);
     const float designH = US::S(CARD_HEIGHT);
     const float cellPadX = US::S(CARD_SPACING_X);
     const float colGap = ImGui::GetStyle().ItemSpacing.x;
-    // 两列：2*cardW+两侧cell padding+列间距<=可用宽
-    const float fitW = (avail.x - cellPadX * 2.0f - colGap) * 0.5f;
+    int cols = 3;
+    float fitW = (avail.x - cellPadX * 2.0f - colGap * 2.0f) / 3.0f;
+    if (fitW < US::S(150.0f)) {
+        cols = 2;
+        fitW = (avail.x - cellPadX * 2.0f - colGap) * 0.5f;
+    }
     const float cardW = std::clamp(std::min(designW, fitW), US::S(70.0f), designW);
     const float cardH = designH;
 
@@ -100,14 +100,11 @@ void SceneSelection::Render() {
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, US::S(CARD_SPACING_X, CARD_SPACING_Y));
 
     // FixedFit：列宽由卡片宽度决定，cardW已按面板可用宽收敛，不会溢出被裁剪
-    if (ImGui::BeginTable("SceneGrid", 2, ImGuiTableFlags_SizingFixedFit)) {
+    if (ImGui::BeginTable("SceneGrid", cols, ImGuiTableFlags_SizingFixedFit)) {
         for (int slot = 0; slot < static_cast<int>(matched.size()); ++slot) {
-            if (slot % 2 == 0) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-            } else {
-                ImGui::TableSetColumnIndex(1);
-            }
+            const int col = slot % cols;
+            if (col == 0) ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(col);
 
             // 增加卡片间距（响应式）
             ImGui::Dummy(US::S(0.0f, CARD_SPACING_Y / 4));

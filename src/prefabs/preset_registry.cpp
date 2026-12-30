@@ -24,6 +24,20 @@ string PresetName(const PresetEntry& entry) {
     return entry.nameKey;
 }
 
+// 读取config.json中的向量/标量参数（支持单个数字或 [x,y,z] 数组）
+static vec3 ReadConfigVec3(const json& j, const char* key, const vec3& def) {
+    if (!j.contains(key)) return def;
+    const json& v = j[key];
+    if (v.is_number()) {
+        const float s = v.get<float>();
+        return vec3(s);
+    }
+    if (v.is_array() && v.size() >= 3 && v[0].is_number() && v[1].is_number() && v[2].is_number()) {
+        return vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+    }
+    return def;
+}
+
 // 扫描resources/prefabs下的自定义模型预制体（只读json元数据，不加载模型资源）
 static void ScanCustomPresets(std::vector<PresetEntry>& presets) {
     const fs::path root(PREFAB_PATH);
@@ -61,11 +75,16 @@ static void ScanCustomPresets(std::vector<PresetEntry>& presets) {
         const string type = j.value("type", string("prefab.model.") + dirName);
         const string name = j.value("name", id);
         const string relPath = j.value("path", id + ".obj");
-        const string iconRel = j.value("icon_path", string("icon.png"));
+        const string iconRel = j.value("icon_path", string("preview.png"));
         const string desc = j.value("description", "");
 
-        // 必须有obj文件才作为有效预制体
+        // 必须有模型文件才作为有效预制体
         if (!fs::exists(dirPath / relPath, ec)) continue;
+
+        // 模型基础调整：scale为缩放倍率（数字或 [x,y,z]，与放置参数相乘），
+        // rotation为旋转偏移（角度 [x,y,z] 或标量，与放置参数相加）
+        const vec3 adjustScale = ReadConfigVec3(j, "scale", vec3(1.0f));
+        const vec3 adjustRotation = ReadConfigVec3(j, "rotation", vec3(0.0f));
 
         PresetEntry e;
         e.id = id;
@@ -75,6 +94,8 @@ static void ScanCustomPresets(std::vector<PresetEntry>& presets) {
         e.modelPath = (dirPath / relPath).generic_string();
         e.iconPath = fs::exists(dirPath / iconRel, ec) ? (dirPath / iconRel).generic_string() : string();
         e.description = desc;
+        e.adjustScale = adjustScale;
+        e.adjustRotation = adjustRotation;
         presets.push_back(std::move(e));
     }
 }
@@ -162,6 +183,20 @@ static vec3 LightDirection(const vec3& rotationDeg, Camera* camera) {
     return RotationToDirection(rotationDeg);
 }
 
+// 预制体实例id必须符合场景文件标识规范：小写字母开头，仅含小写字母/数字/下划线/点
+static string MakePrefabInstanceId(const string& base) {
+    string out;
+    out.reserve(base.size() + 2);
+    for (char ch : base) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (std::isalnum(uc)) out.push_back(static_cast<char>(std::tolower(uc)));
+        else out.push_back('_');
+    }
+    if (out.empty()) out = "prefab";
+    if (!(out[0] >= 'a' && out[0] <= 'z')) out.insert(out.begin(), 'p');
+    return out;
+}
+
 // 把已创建好的对象登记为“已放置实例”（供同步放置与异步放置完成回调共用）
 static bool RegisterPlacedInstance(const PresetEntry& entry, const PresetParams& p,
                                    const vec3& pos, const vec3& finalDir,
@@ -188,7 +223,7 @@ static bool RegisterPlacedInstance(const PresetEntry& entry, const PresetParams&
     const string displayName = PresetName(entry);
     string name = displayName + (sameTypeCount == 0 ? "" : std::to_string(sameTypeCount + 1));
     PlacedInstance inst;
-    inst.id = entry.id + "_" + std::to_string(++s_InstanceCounter);
+    inst.id = MakePrefabInstanceId(entry.id) + "_" + std::to_string(++s_InstanceCounter);
     inst.name = name;
     inst.typeName = typeName;
     inst.type = entry.type;
@@ -261,7 +296,9 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->position = pos;
             light->direction = finalDir;
             light->color = vec3(p.baseColor);
-            light->ambient = vec3(0.1f) * intenScale;
+            // 环境项：可用lightAmbient系数覆盖默认比例（新场景默认太阳光需要更亮的天空补光）
+            const bool customAmbient = (p.lightAmbient.x != 0.0f || p.lightAmbient.y != 0.0f || p.lightAmbient.z != 0.0f);
+            light->ambient = (customAmbient ? p.lightAmbient : vec3(0.1f)) * intenScale;
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->specular = vec3(0.3f);
             light->intensity = intenScale;
@@ -342,8 +379,8 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             cfg.icon_path = entry.iconPath;
             cfg.description = entry.description;
             cfg.position = pos;
-            cfg.rotation = glm::degrees(p.rotation);
-            cfg.scale = p.scale;
+            cfg.rotation = glm::radians(p.rotation + entry.adjustRotation);
+            cfg.scale = p.scale * entry.adjustScale;
             // 继承场景着色器
             if (!ModelRegistry::All().empty() && ModelRegistry::All()[0]) {
                 cfg.vsh_path = ModelRegistry::All()[0]->GetVshPath();
@@ -364,7 +401,9 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
                             std::cerr << "[Preset] 自定义预制体模型加载失败: " << entryCopy.modelPath << std::endl;
                             return;
                         }
-                        const PlacedHandle handle{entryCopy.type, model, nullptr, baseCopy};
+                        PlacedHandle handle{entryCopy.type, model, nullptr, baseCopy};
+                        handle.adjustScale = entryCopy.adjustScale;
+                        handle.adjustRotation = entryCopy.adjustRotation;
                         RegisterPlacedInstance(entryCopy, paramsCopy, posCopy, dirCopy, presetIdx, handle);
                         if (DEBUG_INFO_LV > 0) {
                             std::cout << "[Preset] 放置 " << entryCopy.id << " (异步加载完成) 位置("
@@ -383,6 +422,10 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
         }
     }
     if (!s_LastPlaced) return false;
+    if (entry.type == PresetType::CustomModel) {
+        s_LastPlaced.adjustScale = entry.adjustScale;
+        s_LastPlaced.adjustRotation = entry.adjustRotation;
+    }
     const int presetIdx = static_cast<int>(&entry - AllPresets().data());
     return RegisterPlacedInstance(entry, p, pos, finalDir, presetIdx, s_LastPlaced);
 }
@@ -400,7 +443,9 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
         case PresetType::CustomModel: {
             auto* model = static_cast<::Cubewright::Model*>(handle.object);
             // 位置=放置基准点+当前参数偏移（不随相机移动而跳变）
-            model->SetTransform(newPos, glm::radians(p.rotation), p.scale);
+            // 自定义模型需叠加config.json的基础旋转/缩放调整
+            model->SetTransform(newPos, glm::radians(p.rotation + handle.adjustRotation),
+                                p.scale * handle.adjustScale);
             // 外观（颜色纹理/自发光VBO）较重，仅在外观参数变化时重传。
             // 拖拽位置/旋转/缩放时走updateVisual=false，保持每帧轻量实时更新。
             if (updateVisual) {
@@ -435,7 +480,8 @@ bool ApplyParams(const PlacedHandle& handle, const PresetParams& p, bool updateV
             light->position = newPos;
             light->direction = applyDir;
             light->color = vec3(p.baseColor);
-            light->ambient = vec3(0.1f) * intenScale;
+            const bool customAmbient = (p.lightAmbient.x != 0.0f || p.lightAmbient.y != 0.0f || p.lightAmbient.z != 0.0f);
+            light->ambient = (customAmbient ? p.lightAmbient : vec3(0.1f)) * intenScale;
             light->diffuse = vec3(p.baseColor) * intenScale;
             light->intensity = intenScale;
             return true;
@@ -572,6 +618,7 @@ static json ParamsToJson(const PresetParams& p) {
         {"lightQuadratic", p.lightQuadratic},
         {"spotCutOff", p.spotCutOff},
         {"spotOuterCutOff", p.spotOuterCutOff},
+        {"lightAmbient", {p.lightAmbient.x, p.lightAmbient.y, p.lightAmbient.z}},
         {"metallic", p.metallic},
         {"roughness", p.roughness},
         {"specular", p.specular},
@@ -611,6 +658,7 @@ static PresetParams ParamsFromJson(const json& j) {
     p.lightQuadratic = getF("lightQuadratic", p.lightQuadratic);
     p.spotCutOff = getF("spotCutOff", p.spotCutOff);
     p.spotOuterCutOff = getF("spotOuterCutOff", p.spotOuterCutOff);
+    p.lightAmbient = getV3("lightAmbient", p.lightAmbient);
     p.metallic = getF("metallic", p.metallic);
     p.roughness = getF("roughness", p.roughness);
     p.specular = getF("specular", p.specular);
@@ -637,7 +685,7 @@ static bool WriteArchiveJsonFile(const fs::path& path, const json& j) {
     return ofs.good();
 }
 
-// 场景编辑状态持久化：保存当前所有模型变换 + 预制体实例到场景文件（<sceneDir>/<目录名>.cwscene）
+// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到场景文件（<sceneDir>/<目录名>.cwscene）
 //   - models[]中对应实例的transform写回（段落可为$ref拆分文件，此时写回被引用文件）
 //   - prefabs[]写为当前放置的预制体实例列表
 //   - 同步更新内存中的SceneArchive，便于“重置场景”从已保存状态重新加载
@@ -781,8 +829,8 @@ std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir
         cfg.icon_path = entry.iconPath;
         cfg.description = entry.description;
         cfg.position = params.position;
-        cfg.rotation = glm::degrees(params.rotation);
-        cfg.scale = params.scale;
+        cfg.rotation = glm::radians(params.rotation + entry.adjustRotation);
+        cfg.scale = params.scale * entry.adjustScale;
         cfg.vsh_path = shaderSrc.vsh_path;
         cfg.fsh_path = shaderSrc.fsh_path;
         spec.config = cfg;

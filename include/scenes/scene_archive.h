@@ -8,7 +8,7 @@
 
 namespace Cubewright::Scenes {
 
-// 单条解析问题（文件 + JSON路径 + 说明）
+// 单条解析问题（文件+ JSON路径+说明）
 struct ArchiveError {
     string file;     // 相对场景目录的源文件名（<目录名>.cwscene或$ref指向的parts/xxx.json）
     string path;     // JSON路径，如"$.models[0].path"或"$.lights[2].attenuation.linear"
@@ -18,7 +18,7 @@ struct ArchiveError {
 };
 
 struct ArchiveMeta {
-    string id, name, description, author, version, icon, preview;
+    string id, name, description, author, version, preview;
     std::vector<string> tags;
 };
 
@@ -43,6 +43,8 @@ struct ArchiveEnvironment {
 // 模型实例（场景文件models[]；path/iconPath均相对场景根目录）
 struct ArchiveModel {
     string id, name, type = "model.scene", path, iconPath, description;
+    // 可选：引用resources/prefabs/<prefab>/config.json中的共享模型（此时path可省略）
+    string prefab;
     string vertexShader = "model/generic.slang";
     string fragmentShader = "model/generic.slang";
     vec3 position{0.0f}, rotation{0.0f}, scale{1.0f};

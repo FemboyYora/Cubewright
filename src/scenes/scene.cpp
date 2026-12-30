@@ -12,6 +12,9 @@
 #include "graphics/ray_tracing/render.h"
 #include "graphics/hybrid_renderer.h"
 #include "graphics/vk.h"
+#include "gameplay/player_controller.h"
+#include "scripting/script_system.h"
+#include "ui/operations/model_operations.h"
 
 namespace Cubewright {
 extern bool RT_DEBUG;
@@ -25,6 +28,9 @@ namespace {
 // 光栅/混合相机运动模糊的上一帧viewProj缓存（每场景切换时重置，避免切场景首帧拉丝）
 mat4 s_prevViewProj{1.0f};
 bool s_hasPrevViewProj = false;
+// 模型动画时钟（每场景重置，避免切场景首帧dt过大导致动画跳变）
+std::chrono::steady_clock::time_point s_lastAnimTime{};
+bool s_hasAnimTime = false;
 
 // 体积光束的高处光源屏幕位置：稳定的顶置近似，避免相机转动时投影位置跳变
 void FillSunScreenUV(VK::DisplaySetup& display) {
@@ -53,6 +59,8 @@ Scene::Scene(const SceneInfo& info) : m_info(info) {
 Scene::~Scene() = default;
 
 void Scene::Init() {
+    s_lastAnimTime = std::chrono::steady_clock::now();
+    s_hasAnimTime = true;
     for (auto* model : ModelRegistry::All()) {
         model->Init();
     }
@@ -74,8 +82,34 @@ void Scene::Init() {
 }
 
 void Scene::Render(GLFWwindow* window, Camera* camera) {
-    // 检测模型列表/变换/网格变化，经防抖在IO线程重建快照与TLAS，完成后主线程上传
-    m_geometryUpdater.Update();
+    // 骨骼动画/morph更新：每帧推进动画时间、采样混合姿势并生成CPU蒙皮帧（路径追踪与GPU蒙皮共享同一份姿势）
+    const auto animNow = std::chrono::steady_clock::now();
+    float animDt = 0.0f;
+    if (s_hasAnimTime) {
+        animDt = std::chrono::duration<float>(animNow - s_lastAnimTime).count();
+        animDt = std::clamp(animDt, 0.0f, 0.1f);
+    }
+    s_lastAnimTime = animNow;
+    s_hasAnimTime = true;
+    // 模型导入/加载/卸载操作进行中：暂停Lua脚本与骨骼动画推进。
+    // 否则动画每帧改变几何签名，使光追几何更新器持续重建、模型操作永远等不到
+    // “无在途任务且签名一致”的同步条件（进度条卡在99%）。操作完成后自动恢复。
+    const bool modelOpBusy = UI::ModelOps::IsBusy();
+    bool anyAnimating = false;
+    if (!modelOpBusy) {
+        // 场景Lua脚本：每帧在动画更新前推进（脚本可移动模型/播放动画，后续几何更新与渲染同帧生效）
+        Scripting::ScriptSystem::Update(animDt);
+        for (auto* model : ModelRegistry::All()) {
+            if (!model) continue;
+            model->UpdateAnimation(animDt);
+            if (model->HasActiveAnimation()) anyAnimating = true;
+        }
+    }
+
+    // 检测模型列表/变换/网格/动画版本变化：动画播放中跳过防抖连续异步重建；
+    // 静态场景保持100ms防抖，避免重复构建。
+    const bool needLiveGeometry = anyAnimating && (RT_PATH_TRACING || RT_HYBRID || RT_DEBUG);
+    m_geometryUpdater.Update(false, needLiveGeometry);
 
     // 视口尺寸（光栅化采用离屏场景通道，呈现统一由VK后端在帧末完成）
     const int vw = WINDOW::GetWidth(), vh = WINDOW::GetHeight();
@@ -129,6 +163,7 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
     // 渲染所有模型（传入全部光源，支持多光源）
     if (!ModelRegistry::All().empty()) {
         for (auto* model : ModelRegistry::All()) {
+            if (!model || !model->IsVisible()) continue; // Lua setVisible(false) 隐藏的模型不参与光栅绘制
             // 先激活当前模型着色器并设置UBO常量，再绘制网格（Vulkan后端按激活着色器记录绘制）。
             model->UseShaders(
                 camera,
@@ -157,12 +192,16 @@ void Scene::SyncInfoFromArchive() {
     m_info.name = m.name;
     m_info.description = m.description;
     m_info.author = m.author;
-    m_info.icon = m.icon;
     m_info.previewImage = m.preview;
 }
 
 void Scene::Cleanup() {
+    // 先关闭场景脚本（on_shutdown期间模型仍有效），再复位玩家模式与销毁模型
+    Scripting::ScriptSystem::Shutdown();
+    // 退出玩家模式（角色/相机状态在模型销毁前复位，避免访问悬空模型）
+    Gameplay::PlayerController::OnSceneCleanup();
     s_hasPrevViewProj = false;
+    s_hasAnimTime = false;
     // 关键：卸载场景会销毁GPU仍可能引用的资源（光追SSBO、模型VBO/EBO、纹理缓存）。
     // 切换场景时本函数在帧首（BeginFrame之前）被调用，上一帧命令缓冲可能仍在GPU上执行；
     // 必须先等设备空闲，否则着色器访问已释放显存会挂起GPU（TDR，表现为切场景/退出卡死）。

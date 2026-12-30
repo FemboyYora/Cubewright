@@ -167,10 +167,13 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
 
     if (MainMenuPanel::s_isMainMenuPhase) return;
 
-    // F3“显示光源”：在场景画面之上绘制各光源位置的高亮立方体线框（背景DrawList）
-    DebugPanel::RenderLightGizmos(camera);
-    // 鼠标选中的模型/预制体：绘制高亮包围盒线框
-    DebugPanel::RenderSelectionGizmo(camera);
+    // 玩家模式（F5或Lua游戏模式）下隐藏编辑器辅助线框：显示光源与选中对象高亮
+    if (!INPUTS::s_GameplayActive) {
+        // F3“显示光源”：在场景画面之上绘制各光源位置的高亮立方体线框（背景DrawList）
+        DebugPanel::RenderLightGizmos(camera);
+        // 鼠标选中的模型/预制体：绘制高亮包围盒线框
+        DebugPanel::RenderSelectionGizmo(camera);
+    }
 
     if (INPUTS::s_isScenePaused) PausePanel::Render(window);
 

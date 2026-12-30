@@ -7,8 +7,8 @@
 namespace Cubewright::VK {
 namespace {
 
-const std::string kBloomSpv = Paths::ResourcePath("shaders/spv/compute/rt_bloom.comp.spv");
-const std::string kPostFxSpv = Paths::ResourcePath("shaders/spv/compute/rt_postfx.comp.spv");
+const std::string kBloomSpv = Paths::ResourcePath("shaders/compute/rt_bloom.comp.spv");
+const std::string kPostFxSpv = Paths::ResourcePath("shaders/compute/rt_postfx.comp.spv");
 
 // 与rt_bloom.slang的BloomParams(scalar布局)一致（32字节）
 struct BloomUbo {

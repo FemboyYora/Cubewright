@@ -28,6 +28,9 @@ bool InputTextMultilineWrapped(const char* label, char* buf, size_t buf_size, co
 // 将InputTextMultilineWrapped自动折行产生的显示换行还原为连续文本（编辑框外保存/比较时使用）
 string UnwrapWrappedText(const string& text);
 
+// 卡片网格列数：按可用宽度与目标卡片宽度自适应，保证卡片不过大也不至于挤成一列
+int CardGridColumns(float availWidth, float targetCardWidth, int minColumns = 2, int maxColumns = 8);
+
 // 在矩形区域内绘制纯色预览背景与居中的图片占位图标（ICON_FA_IMAGE），用于无预览图场景
 void DrawImagePlaceholder(ImDrawList* dl, const ImVec2& min, const ImVec2& max,
                           float rounding = 0.0f, float iconRatio = 0.38f);

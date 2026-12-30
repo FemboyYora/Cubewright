@@ -37,11 +37,15 @@ public:
         s_isScenePaused = false,
         s_isDebugVsble = false,
         s_isEditMode = false;
+    // 玩家操控模式激活：屏蔽面板快捷键与编辑器自由相机移动，鼠标视角由玩家控制器接管
+    inline static bool s_GameplayActive = false;
 
     // 核心方法
     static void ProcPanelKeys(GLFWwindow* window);
     static void ProcCameraKeys(GLFWwindow* window, Camera* camera, float deltaTime);
     static void SetPaused(GLFWwindow* window, bool paused);
+    // 玩家模式光标捕获：capture=true隐藏并锁定鼠标用于视角；false按当前面板状态恢复
+    static void CaptureCursor(GLFWwindow* window, bool capture);
 
     // 用当前Settings中的按键绑定重建映射表（换绑后调用）
     static void RebuildKeyMappings();

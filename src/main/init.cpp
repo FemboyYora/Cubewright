@@ -14,6 +14,9 @@
 #include "graphics/ray_tracing/render.h"
 #include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/vk.h"
+#include "scenes/scene_importer.h"
+#include "utils/defines.h"
+#include <cctype>
 
 namespace Cubewright {
 
@@ -36,6 +39,40 @@ void ShowFatalMessage(const char* detail) {
 #endif
 }
 }  // namespace
+
+// 启动时直接打开.cwscene：匹配已注册场景目录，否则作为场景包导入后进入
+void ResolveStartupSceneFile() {
+    if (CLI_OPEN_SCENE_FILE.empty() || !CLI_SCENE_ID.empty()) return;
+    std::error_code ec;
+    fs::path filePath = fs::weakly_canonical(fs::path(CLI_OPEN_SCENE_FILE), ec);
+    if (ec || filePath.empty()) filePath = fs::absolute(fs::path(CLI_OPEN_SCENE_FILE), ec).lexically_normal();
+    if (!fs::is_regular_file(filePath, ec) || ec) {
+        std::cerr << "[CLI] 场景文件不存在: " << CLI_OPEN_SCENE_FILE << std::endl;
+        return;
+    }
+    const fs::path sceneDir = filePath.parent_path();
+    for (const auto& [key, scene] : Scenes::Library().All()) {
+        if (!scene) continue;
+        std::error_code dirEc;
+        const fs::path registered = fs::weakly_canonical(fs::path(scene->GetSceneInfo().resourcePath), dirEc);
+        if (!dirEc && registered == sceneDir) {
+            CLI_SCENE_ID = key;
+            std::cout << "[CLI] 打开场景文件: " << filePath.generic_string() << " -> 场景 " << key << std::endl;
+            return;
+        }
+    }
+    // 场景文件不在resources/scenes内：按场景包导入后载入
+    Scenes::SceneImportResult result;
+    std::string err;
+    if (Scenes::ImportScenePackage(filePath.string(), SCENE_CONF_PATH, result, err) && !result.sceneId.empty()) {
+        Scenes::Library().Load(SCENE_CONF_PATH);
+        CLI_SCENE_ID = result.sceneId;
+        std::cout << "[CLI] 已导入并打开场景文件: " << filePath.generic_string()
+                  << " -> 场景 " << result.sceneId << std::endl;
+    } else {
+        std::cerr << "[CLI] 打开场景文件失败: " << (err.empty() ? filePath.generic_string() : err) << std::endl;
+    }
+}
 
 // Init函数
 GLFWwindow* Init(int argc, char* argv[]) {
@@ -76,6 +113,7 @@ GLFWwindow* Init(int argc, char* argv[]) {
     Lang::Load(Settings::Data().language);
 
     Scenes::Library().Load();   // 扫描并加载场景配置
+    ResolveStartupSceneFile();  // 双击.cwscene启动时自动进入对应场景
     UI::Init();                 // GUI（创建ImGui上下文、字体与主题）
     if (!VK::InitImGuiBackend()) {
         std::cerr << "[INITER_ERROR] ImGui Vulkan后端初始化失败" << std::endl;
@@ -110,6 +148,14 @@ void parsing_arguments(int argc, char* argv[]) {
         // 自动化：-scene <id>直接进入场景；-cam x y z yaw pitch覆盖相机；
         // -frames <N>加载完成后等待N帧；-shot <png路径> 截图保存后退出
         if (arg == "-scene" && i + 1 < argc) CLI_SCENE_ID = argv[++i];
+        if (!arg.empty() && arg[0] != '-') {
+            // 双击.cwscene文件关联启动：文件路径作为普通参数传入
+            string lower = arg;
+            for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lower.size() > 8 && lower.rfind(".cwscene") == lower.size() - 8) {
+                CLI_OPEN_SCENE_FILE = arg;
+            }
+        }
         if (arg == "-shot" && i + 1 < argc) CLI_SHOT_PATH = argv[++i];
         if (arg == "-frames" && i + 1 < argc) CLI_SHOT_FRAMES = std::max(1, std::atoi(argv[++i]));
         if (arg == "-cam" && i + 5 < argc) {

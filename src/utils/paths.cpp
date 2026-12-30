@@ -184,4 +184,42 @@ bool MoveToRecycleBin(const std::string& path) {
 #endif
 }
 
+bool ShowInExplorer(const std::string& filePath) {
+    if (filePath.empty()) return false;
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(filePath), ec);
+    if (ec || p.empty()) p = fs::absolute(fs::path(filePath), ec).lexically_normal();
+    if (!fs::exists(p, ec) || ec) return false;
+#ifdef _WIN32
+    std::wstring native = p.wstring();
+    for (wchar_t& ch : native) if (ch == L'/') ch = L'\\';
+    const std::wstring params = L"/select,\"" + native + L"\"";
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
+#elif defined(__APPLE__)
+    const std::string cmd = "open -R \"" + p.string() + "\"";
+    return std::system(cmd.c_str()) == 0;
+#else
+    return OpenDirectory(p.parent_path().string());
+#endif
+}
+
+bool OpenFile(const std::string& filePath) {
+    if (filePath.empty()) return false;
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(filePath), ec);
+    if (ec || p.empty()) p = fs::absolute(fs::path(filePath), ec).lexically_normal();
+    if (!fs::is_regular_file(p, ec) || ec) return false;
+#ifdef _WIN32
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", p.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(r) > 32;
+#elif defined(__APPLE__)
+    const std::string cmd = "open \"" + p.string() + "\"";
+    return std::system(cmd.c_str()) == 0;
+#else
+    const std::string cmd = "xdg-open \"" + p.string() + "\" >/dev/null 2>&1 &";
+    return std::system(cmd.c_str()) == 0;
+#endif
+}
+
 } // namespace Cubewright::Paths

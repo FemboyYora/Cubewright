@@ -17,7 +17,7 @@ Author: **FemboyYora** · Repository: [github.com/FemboyYora/Cubewright](https:/
 
 </div>
 
-> Cubewright is a exploring computer graphics and engine development, continuously evolving 3D game (or 3D rendering engine) project. It has gone through a complete rewrite from OpenGL to **Vulkan 1.3** and from GLSL to **Slang**, and now ships three render pipelines — **Rasterization**, **Ray Tracing Hybrid** and **Path Tracing**: a software TLAS/BLAS built on the CPU, compute-shader traversal, Next Event Estimation, Russian roulette, NVIDIA NRD denoising, auto exposure and tone mapping — all running in real time inside a window with an editor UI.
+> Cubewright is a exploring computer graphics and engine development, continuously evolving 3D game (or 3D game engine) project. It has gone through a complete rewrite from OpenGL to **Vulkan 1.3** and from GLSL to **Slang**, and now ships three render pipelines — **Rasterization**, **Ray Tracing Hybrid** and **Path Tracing**: a software TLAS/BLAS built on the CPU, compute-shader traversal, Next Event Estimation, Russian roulette, NVIDIA NRD denoising, auto exposure and tone mapping — all running in real time inside a window with an editor UI.
 
 ## 📸 Gallery
 
@@ -36,8 +36,10 @@ Cubewright/
 │   ├── glfw3.dll
 │   ├── libassimp-6.dll
 │   └── ...（other runtime libraries）
+├── src/
+│   └── shaders/          # Slang shader sources (src/shaders/**/*.slang)
 └── resources/
-    ├── shaders/          # Slang sources and precompiled spv/
+    ├── shaders/          # Precompiled SPIR-V and reflection tables (.spv/.refl under compute/ fragment/ vertex/)
     ├── scenes/           # Scenes, models, lights and per-scene state
     ├── textures/ fonts/ lang/ ...
 ```
@@ -80,10 +82,10 @@ Outputs go straight to `bin/Cubewright.exe` and `lib/`.
 
 ### Recompiling shaders
 
-Shader sources live in `resources/shaders/**/*.slang`. They are not compiled as part of the C++ build; precompile them to SPIR-V and reflection tables separately:
+Shader sources live in `src/shaders/**/*.slang`. They are not compiled as part of the C++ build; precompile them to SPIR-V and reflection tables separately (`resources/shaders` stores only compiled outputs):
 
 ```bat
-python .tools/compile_shaders.py          :: compile all .slang -> resources/shaders/spv/*.spv + *.refl
+python .tools/compile_shaders.py          :: compile src/shaders/**/*.slang -> resources/shaders/**/*.spv + *.refl
 python .tools/compile_shaders.py --check  :: validate only, write nothing
 ```
 
@@ -145,7 +147,7 @@ python .tools/compile_shaders.py --check  :: validate only, write nothing
 | Area | Solution |
 | --- | --- |
 | Graphics API | **Vulkan 1.3** (dynamic rendering + compute shaders, no RenderPass / Framebuffer) |
-| Shaders | **Slang** (`resources/shaders/**/*.slang` → SPIR-V with reflection tables for automatic UBO binding) |
+| Shaders | **Slang** (`src/shaders/**/*.slang` → SPIR-V and reflection tables under `resources/shaders/` for automatic UBO binding) |
 | Acceleration structures | **TinyBVH** (CPU-built per-instance BLAS and instance TLAS, uploaded as SSBOs for GPU traversal) |
 | Denoising | **NVIDIA NRD** (`REBLUR_DIFFUSE_SPECULAR`) + guided à-trous filter |
 | Window / input | GLFW |

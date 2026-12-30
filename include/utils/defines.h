@@ -18,6 +18,8 @@
 #define FONT_PATH (Cubewright::Paths::ResourcePath("fonts/"))
 
 // 着色器路径
+// 着色器运行时路径：resources/shaders下仅存放预编译的 .spv/.refl（Slang源码位于src/shaders）。
+// 模型/场景中仍以 .slang作为标识名，由Shader映射到同目录下的 .vert.spv/.frag.spv等产物。
 #define VSH_PATH (Cubewright::Paths::ResourcePath("shaders/vertex/"))
 #define FSH_PATH (Cubewright::Paths::ResourcePath("shaders/fragment/"))
 #define GSH_PATH (Cubewright::Paths::ResourcePath("shaders/geometry/"))

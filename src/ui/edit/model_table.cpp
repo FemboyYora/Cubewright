@@ -25,7 +25,7 @@
 
 namespace Cubewright::UI {
 constexpr float CARD_SPACING_X = 8.0f;   // 卡片所在单元格的左右内边距
-constexpr float CARD_SPACING_Y = 16.0f;  // 卡片所在单元格的上下内边距
+constexpr float CARD_SPACING_Y = 12.0f;  // 卡片所在单元格的上下内边距
 
 // 静态成员初始化
 std::vector<string> CMTP::s_AvailableModels;
@@ -75,7 +75,7 @@ void CMTP::LoadPreviewFor(const string& name) {
     const Scenes::ArchiveModel* am = FindArchiveModelByName(name);
     // 1. 场景存档显式指定的图标优先：同一目录下的多个模型（如拆分后的场景物品）可各自拥有缩略图
     if (scene && am && !am->iconPath.empty()) candidates.push_back(sceneDir / am->iconPath);
-    // 2. 已加载模型：回退到模型所在目录的 preview.png（或预制库同名目录）
+    // 2. 已加载模型：回退到模型所在目录的preview.png（或预制库同名目录）
     for (auto* model : ModelRegistry::All()) {
         if (model == nullptr || model->IsPrefabInstance()) continue;
         if (model->GetName() != name) continue;
@@ -210,18 +210,18 @@ void CMTP::RenderModelList(const std::vector<string>& models) {
     
     // 网格布局-使用表格确保正确的从左到右排列
     if (ImGui::BeginChild("ModelGrid", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-        // 使用等宽三列表格；卡片宽度取单元格实际可用宽度，
-        // 这样横向滚动条与单元格内边距都不会让第三列超出可显示区域。
+        // 使用等宽自适应列表格；卡片宽度取单元格实际可用宽度，
+        // 列数随面板宽度自适应（目标卡片宽约设计像素132），避免宽面板下卡片过大。
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, US::S(CARD_SPACING_X, CARD_SPACING_Y));
-        
-        if (ImGui::BeginTable("ModelTable", 3,
+        const int cols = CardGridColumns(ImGui::GetContentRegionAvail().x, 132.0f, 2, 8);
+        if (ImGui::BeginTable("ModelTable", cols,
                 ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
             for (size_t i = 0; i < models.size(); i++) {
-                if (i % 3 == 0) ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(static_cast<int>(i % 3));
+                if (i % static_cast<size_t>(cols) == 0) ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(static_cast<int>(i % static_cast<size_t>(cols)));
 
                 const float cardWidth = ImGui::GetContentRegionAvail().x;
-                const float cardHeight = cardWidth * 1.2f;
+                const float cardHeight = cardWidth * 1.15f;
                 ModelCard(models[i], cardWidth, cardHeight);
             }
             ImGui::EndTable();
@@ -330,7 +330,7 @@ void CMTP::ModelCard(const string& model_name, float width, float height) {
     // 模型名称处理-确保不会超出卡片
     std::string displayName = model_name;
     ImVec2 text_size = ImGui::CalcTextSize(displayName.c_str());
-    float maxTextWidth = width - US::S(30.0f); // 留出边距
+    float maxTextWidth = width - US::S(20.0f); // 留出边距
     
     if (text_size.x > maxTextWidth) {
         // 计算可以显示的字符数
@@ -344,7 +344,7 @@ void CMTP::ModelCard(const string& model_name, float width, float height) {
     
     float text_pos_x = p.x + (width - text_size.x) * 0.5f;
     float text_pos_y = p.y + height - text_size.y - US::S(25.0f);
-    const float txPad = US::S(10.0f), tyPad = US::S(5.0f);
+    const float txPad = US::S(8.0f), tyPad = US::S(5.0f);
     
     // 绘制模型名称背景
     Utils::AddRectFilledRounded(draw_list,
@@ -450,6 +450,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
     // 渲染变换控件和操作按钮
     if (targetModel) {
         TransformCtrls(targetModel);
+        AnimationCtrls(targetModel);
         ImGui::Spacing();
         ModelActions(targetModel, camera);
     } else {
@@ -574,7 +575,7 @@ void CMTP::RenderPreviewFor(Model* model) {
 
         if (model) {
             // 按模型包围球居中并归一化尺寸：不同局部原点的独立物品模型（拆分后的场景构件等）
-            // 都能完整落在详情预览框内，而不是依赖固定的 -1 偏移与 0.3 缩放。
+            // 都能完整落在详情预览框内，而不是依赖固定的 -1偏移与0.3缩放。
             const float radius = std::max(model->bounds.Rad, 1e-4f);
             const float fitScale = 0.82f / radius;
             mat4 modelMat = mat4(1.0f);
@@ -693,6 +694,79 @@ void CMTP::TransformCtrls(Model* model) {
         model->SetScale(model->m_ScaleCopy);
     }
     ImGui::PopID();
+}
+
+// 骨骼动画与表情（morph target）控制：剪辑切换（自动交叉淡入淡出混合）、自动眨眼与表情预设
+void CMTP::AnimationCtrls(Model* model) {
+    if (!model) return;
+    const bool hasAnim = !model->GetAnimations().empty();
+    const bool hasMorph = model->HasMorphTargets();
+    if (!hasAnim && !hasMorph) return;
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::Text(L("edit.animation_title").c_str());
+    ImGui::Spacing();
+
+    if (hasAnim) {
+        const auto names = model->GetAnimationNames();
+        const int cur = model->GetCurrentAnimationIndex();
+        ImGui::TextUnformatted(L("edit.anim_clip").c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        const char* curName = (cur >= 0 && cur < static_cast<int>(names.size())) ? names[cur].c_str() : "";
+        if (ImGui::BeginCombo("##AnimClip", curName)) {
+            for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+                const bool selected = (i == cur);
+                if (ImGui::Selectable(names[i].c_str(), selected)) {
+                    if (i != cur) model->PlayAnimationIndex(i, true, 0.35f);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled("%s", L("edit.anim_blend_hint").c_str());
+        ImGui::Spacing();
+    }
+    if (hasMorph) {
+        if (model->HasBlinkTargets()) {
+            bool autoBlink = model->GetAutoBlink();
+            if (ImGui::Checkbox(L("edit.anim_auto_blink").c_str(), &autoBlink)) model->SetAutoBlink(autoBlink);
+        }
+        // 表情预设：仅显示模型实际拥有的morph target
+        struct ExprPreset { const char* labelKey; const char* target; };
+        static const ExprPreset kPresets[] = {
+            {"edit.expr_smile", "smile"}, {"edit.expr_happy", "heart1"},
+            {"edit.expr_star", "star"}, {"edit.expr_open", "mouth_A"},
+            {"edit.expr_surprise", "mouth_O"},
+        };
+        std::vector<std::pair<string, const char*>> available;
+        available.emplace_back(L("edit.expr_none"), "");
+        const auto& morphs = model->GetMorphTargetNames();
+        for (const auto& pr : kPresets) {
+            if (std::find(morphs.begin(), morphs.end(), pr.target) != morphs.end())
+                available.emplace_back(L(pr.labelKey), pr.target);
+        }
+        static int s_selectedExpr = 0;
+        if (s_selectedExpr < 0 || s_selectedExpr >= static_cast<int>(available.size())) s_selectedExpr = 0;
+        ImGui::TextUnformatted(L("edit.anim_expression").c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##MorphExpr", available[s_selectedExpr].first.c_str())) {
+            for (int i = 0; i < static_cast<int>(available.size()); ++i) {
+                const bool selected = (i == s_selectedExpr);
+                if (ImGui::Selectable(available[i].first.c_str(), selected)) {
+                    s_selectedExpr = i;
+                    // 清除所有预设表情目标，再设置新表情权重
+                    for (const auto& pr : kPresets) model->SetMorphWeight(pr.target, 0.0f);
+                    if (available[i].second[0] != '\0') model->SetMorphWeight(available[i].second, 1.0f);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled("%s", (std::to_string(morphs.size()) + " morph targets").c_str());
+    }
+    ImGui::Spacing();
 }
 
 // 模型操作按钮组

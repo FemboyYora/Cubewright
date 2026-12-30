@@ -1,0 +1,26 @@
+{
+  "_comment": "标准人形槽位 -> 源动画骨架节点名。这里只登记源动画骨架（数量很少）；目标角色骨架由 retarget.cpp 的通用人形识别自动匹配（Mixamo/VRoid/UE/Unity/Blender/VRM 等常见命名约定 + 层级/几何推断），新增角色模型无需修改本文件",
+  "slots": [
+    { "slot": "Hips",       "kinemiq": "pelvis" },
+    { "slot": "Spine",      "kinemiq": "spine_01" },
+    { "slot": "Chest",      "kinemiq": "spine_03" },
+    { "slot": "Neck",       "kinemiq": "neck_01" },
+    { "slot": "Head",       "kinemiq": "Head" },
+    { "slot": "Shoulder.L", "kinemiq": "clavicle_l" },
+    { "slot": "UpperArm.L", "kinemiq": "upperarm_l" },
+    { "slot": "LowerArm.L", "kinemiq": "lowerarm_l" },
+    { "slot": "Hand.L",     "kinemiq": "hand_l" },
+    { "slot": "Shoulder.R", "kinemiq": "clavicle_r" },
+    { "slot": "UpperArm.R", "kinemiq": "upperarm_r" },
+    { "slot": "LowerArm.R", "kinemiq": "lowerarm_r" },
+    { "slot": "Hand.R",     "kinemiq": "hand_r" },
+    { "slot": "UpperLeg.L", "kinemiq": "thigh_l" },
+    { "slot": "LowerLeg.L", "kinemiq": "calf_l" },
+    { "slot": "Foot.L",     "kinemiq": "foot_l" },
+    { "slot": "Toe.L",      "kinemiq": "ball_l" },
+    { "slot": "UpperLeg.R", "kinemiq": "thigh_r" },
+    { "slot": "LowerLeg.R", "kinemiq": "calf_r" },
+    { "slot": "Foot.R",     "kinemiq": "foot_r" },
+    { "slot": "Toe.R",      "kinemiq": "ball_r" }
+  ]
+}

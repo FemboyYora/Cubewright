@@ -1,0 +1,15 @@
+{
+  "_comment": "KinemIQ CC0 动作集的本项目清单：将源剪辑重定向并烘焙到目标骨架。source 对应 humanoid_map.json 中各槽位的源骨架字段名；目标骨架由内置通用人形识别自动匹配（常见骨骼命名约定 + 层级/几何推断），无需为每个角色配置映射列。reference_clip 的首帧作为源侧参考姿势；in_place=true 时去掉骨盆水平前进位移，只保留上下弹跳与左右摆动，便于玩家控制器驱动移动。",
+  "source": "kinemiq",
+  "reference_clip": "Idle_relaxed.glb",
+  "fps": 30,
+  "in_place": true,
+  "clips": [
+    { "name": "Idle", "file": "Idle_relaxed.glb", "loop": true },
+    { "name": "Walk", "file": "Walk_forwards.glb", "loop": true },
+    { "name": "Run",  "file": "Run_jog_forwards.glb", "loop": true },
+    { "name": "JumpStart", "file": "Jump_take_off.glb", "loop": false },
+    { "name": "JumpAir",   "file": "Jump_in_the_air.glb", "loop": true },
+    { "name": "JumpLand",  "file": "Jump_landing.glb", "loop": false }
+  ]
+}

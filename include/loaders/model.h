@@ -26,6 +26,11 @@ private:
     int CountNodes(aiNode* node);
     void ProcNode(aiNode* node, const aiScene* scene, int& processedNodes, int totalNodes);
     Mesh ProcMesh(aiMesh* mesh, const aiScene* scene);
+    // 骨骼/动画解析（IO线程）：构建节点树与逆绑定矩阵、读取动画剪辑（无剪辑且含骨骼时合成程序化演示剪辑）
+    std::unordered_map<string, int> m_nodeByName;
+    std::unordered_map<string, std::vector<int>> m_meshNamesToIndices;
+    void BuildSkeleton(const aiScene* scene);
+    void BuildAnimations(const aiScene* scene);
 
 public:
     Model(const string& path, ::Cubewright::Model* model);

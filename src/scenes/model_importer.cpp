@@ -558,7 +558,7 @@ std::shared_ptr<ModelImportJob> StartImportModelPackage(
         }
     }
 
-    // 复制清单：模型本体 + 附属文件（MTL/glTF .bin等） + 贴图（统一到textures/<basename>）
+    // 复制清单：模型本体+附属文件（MTL/glTF .bin等） +贴图（统一到textures/<basename>）
     std::vector<PackageFile> copies;
     copies.push_back({pkg.modelFile, pkg.modelFileName});
     for (const auto& f : pkg.auxFiles) {

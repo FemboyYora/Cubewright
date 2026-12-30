@@ -15,11 +15,33 @@ struct AccelObj {
     VkBuffer buf = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkDeviceAddress address = 0;
+    // 持久refit临时缓冲（UPDATE模式复用；创建时按BUILD尺寸分配并保持设备地址不变）
+    VkBuffer scratchBuf = VK_NULL_HANDLE;
+    VkDeviceMemory scratchMem = VK_NULL_HANDLE;
+    VkDeviceAddress scratchAddr = 0;
 };
 
 struct AccelScene {
     std::vector<AccelObj> blas;
     AccelObj tlas;
+    // 持久顶点/实例缓冲：refit时在原设备地址覆写数据（UPDATE模式要求输入地址与拓扑不变）
+    VkBuffer vertexBuf = VK_NULL_HANDLE;
+    VkDeviceMemory vertexMem = VK_NULL_HANDLE;
+    void* vertexMap = nullptr;
+    VkDeviceAddress vertexAddr = 0;
+    VkDeviceSize vertexBytes = 0;
+    VkBuffer instBuf = VK_NULL_HANDLE;
+    VkDeviceMemory instMem = VK_NULL_HANDLE;
+    void* instMap = nullptr;
+    VkDeviceAddress instAddr = 0;
+    VkDeviceSize instBytes = 0;
+    // 拓扑记录：UPDATE前校验（实例数/各实例三角形区间必须与创建时一致，否则回退完整重建）
+    uint32_t triangleCount = 0;
+    uint32_t instanceCount = 0;
+    std::vector<uint32_t> triOffsets;
+    std::vector<uint32_t> triCounts;
+    // 普通内存中的顶点影子副本：用于逐实例差异检测（避免从映射的BAR内存读取导致数十毫秒级延迟）
+    std::vector<float> cpuVertexShadow;
 };
 
 std::unordered_map<AccelHandle, std::unique_ptr<AccelScene>> s_accel;
@@ -112,12 +134,31 @@ void DestroyAccelObj(AccelObj& o) {
     o.as = VK_NULL_HANDLE;
     o.address = 0;
     FreeRawBuffer(o.buf, o.mem);
+    FreeRawBuffer(o.scratchBuf, o.scratchMem);
+    o.scratchAddr = 0;
 }
 
 void DestroyAccelScene(AccelScene& s) {
     for (AccelObj& b : s.blas) DestroyAccelObj(b);
     s.blas.clear();
     DestroyAccelObj(s.tlas);
+    if (g && g->device != VK_NULL_HANDLE) {
+        if (s.vertexMap && s.vertexMem) vkUnmapMemory(g->device, s.vertexMem);
+        if (s.instMap && s.instMem) vkUnmapMemory(g->device, s.instMem);
+    }
+    s.vertexMap = nullptr;
+    s.instMap = nullptr;
+    FreeRawBuffer(s.vertexBuf, s.vertexMem);
+    FreeRawBuffer(s.instBuf, s.instMem);
+    s.vertexAddr = 0;
+    s.instAddr = 0;
+    s.vertexBytes = 0;
+    s.instBytes = 0;
+    s.triangleCount = 0;
+    s.instanceCount = 0;
+    s.triOffsets.clear();
+    s.triCounts.clear();
+    s.cpuVertexShadow.clear();
 }
 
 bool AllocAccelStructure(VkAccelerationStructureTypeKHR type, VkDeviceSize size, AccelObj& out) {
@@ -183,47 +224,39 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
 
     auto scene = std::make_unique<AccelScene>();
     scene->blas.resize(instanceCount);
+    scene->triangleCount = triangleCount;
+    scene->instanceCount = instanceCount;
+    scene->triOffsets.assign(instanceTriOffset, instanceTriOffset + instanceCount);
+    scene->triCounts.assign(instanceTriCountArr, instanceTriCountArr + instanceCount);
 
-    // 瞬时资源（构建结束即释放）
-    VkBuffer vb = VK_NULL_HANDLE, instBuf = VK_NULL_HANDLE;
-    VkDeviceMemory vbMem = VK_NULL_HANDLE, instMem = VK_NULL_HANDLE;
-    std::vector<VkBuffer> scratchBufs;
-    std::vector<VkDeviceMemory> scratchMems;
-    auto cleanupTransient = [&]() {
-        FreeRawBuffer(vb, vbMem);
-        FreeRawBuffer(instBuf, instMem);
-        for (size_t i = 0; i < scratchBufs.size(); ++i) FreeRawBuffer(scratchBufs[i], scratchMems[i]);
-        scratchBufs.clear();
-        scratchMems.clear();
-    };
     auto fail = [&]() -> AccelHandle {
-        cleanupTransient();
         DestroyAccelScene(*scene);
         return 0;
     };
 
-    // ---------- 1.顶点缓冲（每三角形3个float3，共triangleCount*9个float）----------
+    // ----------1.持久顶点缓冲（每三角形9个float：v0,v1,v2；UPDATE时在原地址覆写新数据）----------
     const VkDeviceSize vbBytes = static_cast<VkDeviceSize>(triangleCount) * 9ull * sizeof(float);
     if (!MakeRawBuffer(vbBytes,
                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, vb, vbMem)) {
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                       scene->vertexBuf, scene->vertexMem)) {
         std::cerr << "[VK] 硬件光追: 顶点缓冲创建失败" << std::endl;
         return fail();
     }
-    void* vbMap = nullptr;
-    if (vkMapMemory(g->device, vbMem, 0, VK_WHOLE_SIZE, 0, &vbMap) != VK_SUCCESS || !vbMap) {
+    if (vkMapMemory(g->device, scene->vertexMem, 0, VK_WHOLE_SIZE, 0, &scene->vertexMap) != VK_SUCCESS || !scene->vertexMap) {
+        scene->vertexMap = nullptr;
         std::cerr << "[VK] 硬件光追: 顶点缓冲映射失败" << std::endl;
         return fail();
     }
-    std::memcpy(vbMap, trianglesWorld, static_cast<size_t>(vbBytes));
-    vkUnmapMemory(g->device, vbMem);
-    const VkDeviceAddress vbAddr = BufferAddress(vb);
-    if (!vbAddr) return fail();
+    std::memcpy(scene->vertexMap, trianglesWorld, static_cast<size_t>(vbBytes));
+    scene->cpuVertexShadow.assign(trianglesWorld, trianglesWorld + static_cast<size_t>(triangleCount) * 9ull);
+    scene->vertexAddr = BufferAddress(scene->vertexBuf);
+    scene->vertexBytes = vbBytes;
+    if (!scene->vertexAddr) return fail();
 
-    // ---------- 2.每个实例一个BLAS（非不透明几何：着色器/RayQuery逐候选做alpha裁切）----------
+    // ----------2.每个实例一个持久BLAS（ALLOW_UPDATE，支持后续refit）----------
     std::vector<BlasBuild> blasBuilds(instanceCount);
-    std::vector<VkDeviceAddress> scratchAddrs(instanceCount, 0);
     for (uint32_t i = 0; i < instanceCount; ++i) {
         const uint32_t firstTri = instanceTriOffset[i];
         const uint32_t count = instanceTriCountArr[i];
@@ -235,13 +268,12 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         bb.primCount = count;
         bb.geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         bb.geom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        // 标记为不透明几何：硬件直接返回最近命中（候选顺序未定义，不能边遍历边提交首个候选）；
-        // 着色器再按贴图alpha做alpha裁切，透明命中时从t+eps继续发射同一射线直到找到不透明表面。
+        // 标记为不透明几何：硬件直接返回最近命中；着色器再按材质alpha裁切并从t+eps续射。
         bb.geom.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
         bb.geom.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         bb.geom.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
         bb.geom.geometry.triangles.vertexData.deviceAddress =
-            vbAddr + static_cast<VkDeviceAddress>(firstTri) * 3ull * 12ull;
+            scene->vertexAddr + static_cast<VkDeviceAddress>(firstTri) * 3ull * 12ull;
         bb.geom.geometry.triangles.vertexStride = 12;
         bb.geom.geometry.triangles.maxVertex = count * 3u;
         bb.geom.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
@@ -249,7 +281,8 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
 
         bb.info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
         bb.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        bb.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        bb.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                        VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
         bb.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         bb.info.geometryCount = 1;
         bb.info.pGeometries = &bb.geom;
@@ -263,34 +296,32 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
             std::cerr << "[VK] 硬件光追: BLAS 存储分配失败" << std::endl;
             return fail();
         }
-        // scratch缓冲（按minAccelerationStructureScratchOffsetAlignment对齐设备地址）
+        // 持久scratch缓冲（对齐设备地址；BUILD/UPDATE复用）
         const VkDeviceSize align = s_procs.scratchAlign;
-        const VkDeviceSize scratchBytes = sizes.buildScratchSize + align;
-        VkBuffer sb = VK_NULL_HANDLE;
-        VkDeviceMemory sm = VK_NULL_HANDLE;
-        if (!MakeRawBuffer(scratchBytes,
+        if (!MakeRawBuffer(sizes.buildScratchSize + align,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, sb, sm)) {
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                           scene->blas[i].scratchBuf, scene->blas[i].scratchMem)) {
             return fail();
         }
-        scratchBufs.push_back(sb);
-        scratchMems.push_back(sm);
-        const VkDeviceAddress sa = BufferAddress(sb);
-        scratchAddrs[i] = (sa + align - 1ull) & ~(align - 1ull);
+        const VkDeviceAddress sa = BufferAddress(scene->blas[i].scratchBuf);
+        scene->blas[i].scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
     }
 
-    // ---------- 3. TLAS：实例变换为单位阵（顶点已是世界空间），CustomIndex =实例号----------
+    // ----------3.持久实例缓冲+ TLAS（实例变换单位阵，顶点已是世界空间）----------
     const VkDeviceSize instBytes = static_cast<VkDeviceSize>(instanceCount) * sizeof(VkAccelerationStructureInstanceKHR);
     if (!MakeRawBuffer(instBytes,
                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       instBuf, instMem)) {
+                       scene->instBuf, scene->instMem)) {
         return fail();
     }
-    void* instMap = nullptr;
-    if (vkMapMemory(g->device, instMem, 0, VK_WHOLE_SIZE, 0, &instMap) != VK_SUCCESS || !instMap) return fail();
-    auto* insts = static_cast<VkAccelerationStructureInstanceKHR*>(instMap);
+    if (vkMapMemory(g->device, scene->instMem, 0, VK_WHOLE_SIZE, 0, &scene->instMap) != VK_SUCCESS || !scene->instMap) {
+        scene->instMap = nullptr;
+        return fail();
+    }
+    auto* insts = static_cast<VkAccelerationStructureInstanceKHR*>(scene->instMap);
     for (uint32_t i = 0; i < instanceCount; ++i) {
         VkAccelerationStructureInstanceKHR& inst = insts[i];
         std::memset(&inst, 0, sizeof(inst));
@@ -300,11 +331,12 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         inst.instanceCustomIndex = i & 0xFFFFFFu;
         inst.mask = 0xFFu;
         inst.instanceShaderBindingTableRecordOffset = 0;
-        inst.flags = 0; // 非不透明、不剔除
+        inst.flags = 0;
         inst.accelerationStructureReference = scene->blas[i].address;
     }
-    vkUnmapMemory(g->device, instMem);
-    const VkDeviceAddress instAddr = BufferAddress(instBuf);
+    scene->instAddr = BufferAddress(scene->instBuf);
+    scene->instBytes = instBytes;
+    if (!scene->instAddr) return fail();
 
     VkAccelerationStructureGeometryKHR tlasGeom{};
     tlasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
@@ -312,12 +344,13 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
     tlasGeom.flags = 0;
     tlasGeom.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     tlasGeom.geometry.instances.arrayOfPointers = VK_FALSE;
-    tlasGeom.geometry.instances.data.deviceAddress = instAddr;
+    tlasGeom.geometry.instances.data.deviceAddress = scene->instAddr;
 
     VkAccelerationStructureBuildGeometryInfoKHR tlasInfo{};
     tlasInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
     tlasInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    tlasInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    tlasInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                     VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
     tlasInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     tlasInfo.geometryCount = 1;
     tlasInfo.pGeometries = &tlasGeom;
@@ -333,25 +366,22 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
     }
     {
         const VkDeviceSize align = s_procs.scratchAlign;
-        VkBuffer sb = VK_NULL_HANDLE;
-        VkDeviceMemory sm = VK_NULL_HANDLE;
         if (!MakeRawBuffer(tlasSizes.buildScratchSize + align,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, sb, sm)) {
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                           scene->tlas.scratchBuf, scene->tlas.scratchMem)) {
             return fail();
         }
-        scratchBufs.push_back(sb);
-        scratchMems.push_back(sm);
-        const VkDeviceAddress sa = BufferAddress(sb);
-        tlasInfo.scratchData.deviceAddress = (sa + align - 1ull) & ~(align - 1ull);
+        const VkDeviceAddress sa = BufferAddress(scene->tlas.scratchBuf);
+        scene->tlas.scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
     }
 
-    // ---------- 4.提交GPU构建（同一即时命令缓冲内顺序执行：BLAS → 屏障 → TLAS → 屏障）----------
+    // ----------4.提交GPU构建（BLAS → 屏障 → TLAS → 屏障）----------
     const bool submitted = SubmitImmediate([&](VkCommandBuffer cmd) {
         for (uint32_t i = 0; i < instanceCount; ++i) {
             BlasBuild& bb = blasBuilds[i];
             bb.info.dstAccelerationStructure = scene->blas[i].as;
-            bb.info.scratchData.deviceAddress = scratchAddrs[i];
+            bb.info.scratchData.deviceAddress = scene->blas[i].scratchAddr;
             bb.range.primitiveOffset = 0;
             bb.range.primitiveCount = bb.primCount;
             bb.range.firstVertex = 0;
@@ -374,10 +404,10 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         tlasRange.firstVertex = 0;
         tlasRange.transformOffset = 0;
         tlasInfo.dstAccelerationStructure = scene->tlas.as;
+        tlasInfo.scratchData.deviceAddress = scene->tlas.scratchAddr;
         const VkAccelerationStructureBuildRangeInfoKHR* tlasRanges = &tlasRange;
         s_procs.buildAS(cmd, 1, &tlasInfo, &tlasRanges);
 
-        // AS构建结果对后续计算着色器可见
         VkMemoryBarrier mb2{};
         mb2.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         mb2.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
@@ -391,11 +421,142 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         std::cerr << "[VK] 硬件光追: 加速结构构建提交失败" << std::endl;
         return fail();
     }
-    cleanupTransient();
 
     const AccelHandle h = s_nextAccel++;
     s_accel[h] = std::move(scene);
     return h;
+}
+
+bool UpdateSceneAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
+                             const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
+                             uint32_t instanceCount) {
+    auto it = s_accel.find(h);
+    if (it == s_accel.end() || !it->second) return false;
+    AccelScene& sc = *it->second;
+    if (!g || !g->supportsRayTracing || g->device == VK_NULL_HANDLE || g->uploadCmd == VK_NULL_HANDLE) return false;
+    if (!LoadProcs()) return false;
+    if (!trianglesWorld || triangleCount == 0 || !instanceTriOffset || !instanceTriCountArr || instanceCount == 0) return false;
+    if (sc.triangleCount != triangleCount || sc.instanceCount != instanceCount) return false;
+    if (sc.blas.size() != instanceCount || sc.triOffsets.size() != instanceCount ||
+        sc.triCounts.size() != instanceCount || sc.tlas.as == VK_NULL_HANDLE) return false;
+    if (!sc.vertexMap || !sc.instMap) return false;
+    for (uint32_t i = 0; i < instanceCount; ++i) {
+        if (sc.triOffsets[i] != instanceTriOffset[i] || sc.triCounts[i] != instanceTriCountArr[i]) return false;
+        const uint32_t count = instanceTriCountArr[i];
+        if (count == 0 || instanceTriOffset[i] >= triangleCount ||
+            static_cast<uint64_t>(instanceTriOffset[i]) + count > triangleCount) return false;
+    }
+
+    // 逐实例比较顶点数据：只对发生变化的实例做refit；静态实例的BLAS完全不动。
+    std::vector<uint8_t> dirty(instanceCount, 0);
+    uint32_t dirtyCount = 0;
+    float* baseVerts = static_cast<float*>(sc.vertexMap);
+    float* shadowVerts = sc.cpuVertexShadow.data();
+    if (sc.cpuVertexShadow.size() < static_cast<size_t>(triangleCount) * 9ull) return false;
+    for (uint32_t i = 0; i < instanceCount; ++i) {
+        const uint32_t count = instanceTriCountArr[i];
+        const VkDeviceSize offFloats = static_cast<VkDeviceSize>(instanceTriOffset[i]) * 9ull;
+        const float* src = trianglesWorld + offFloats;
+        float* shadow = shadowVerts + offFloats;
+        const size_t bytes = static_cast<size_t>(count) * 9ull * sizeof(float);
+        // 在普通内存影子副本上比较（不要读取映射的BAR内存：未缓存读取会带来数十毫秒开销）
+        if (std::memcmp(shadow, src, bytes) != 0) {
+            std::memcpy(shadow, src, bytes);
+            std::memcpy(baseVerts + offFloats, src, bytes);
+            dirty[i] = 1;
+            ++dirtyCount;
+        }
+    }
+    if (dirtyCount == 0) return true;
+
+    const bool submitted = SubmitImmediate([&](VkCommandBuffer cmd) {
+        for (uint32_t i = 0; i < instanceCount; ++i) {
+            if (!dirty[i]) continue;
+            const uint32_t firstTri = instanceTriOffset[i];
+            const uint32_t count = instanceTriCountArr[i];
+            BlasBuild bb;
+            bb.primCount = count;
+            bb.geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+            bb.geom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+            bb.geom.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+            bb.geom.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+            bb.geom.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+            bb.geom.geometry.triangles.vertexData.deviceAddress =
+                sc.vertexAddr + static_cast<VkDeviceAddress>(firstTri) * 3ull * 12ull;
+            bb.geom.geometry.triangles.vertexStride = 12;
+            bb.geom.geometry.triangles.maxVertex = count * 3u;
+            bb.geom.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+            bb.geom.geometry.triangles.indexData.deviceAddress = 0;
+
+            bb.info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+            bb.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+            bb.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                            VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+            bb.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+            bb.info.srcAccelerationStructure = sc.blas[i].as;
+            bb.info.dstAccelerationStructure = sc.blas[i].as;
+            bb.info.geometryCount = 1;
+            bb.info.pGeometries = &bb.geom;
+            bb.info.scratchData.deviceAddress = sc.blas[i].scratchAddr;
+            bb.range.primitiveOffset = 0;
+            bb.range.primitiveCount = count;
+            bb.range.firstVertex = 0;
+            bb.range.transformOffset = 0;
+            const VkAccelerationStructureBuildRangeInfoKHR* ranges = &bb.range;
+            s_procs.buildAS(cmd, 1, &bb.info, &ranges);
+        }
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+
+        // TLAS同步refit：BLAS地址不变，仅重算实例包围盒/层次
+        VkAccelerationStructureGeometryKHR tlasGeom{};
+        tlasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        tlasGeom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+        tlasGeom.flags = 0;
+        tlasGeom.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+        tlasGeom.geometry.instances.arrayOfPointers = VK_FALSE;
+        tlasGeom.geometry.instances.data.deviceAddress = sc.instAddr;
+
+        VkAccelerationStructureBuildGeometryInfoKHR tlasInfo{};
+        tlasInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        tlasInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+        tlasInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                         VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        tlasInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+        tlasInfo.srcAccelerationStructure = sc.tlas.as;
+        tlasInfo.dstAccelerationStructure = sc.tlas.as;
+        tlasInfo.geometryCount = 1;
+        tlasInfo.pGeometries = &tlasGeom;
+        tlasInfo.scratchData.deviceAddress = sc.tlas.scratchAddr;
+
+        VkAccelerationStructureBuildRangeInfoKHR tlasRange{};
+        tlasRange.primitiveOffset = 0;
+        tlasRange.primitiveCount = instanceCount;
+        tlasRange.firstVertex = 0;
+        tlasRange.transformOffset = 0;
+        const VkAccelerationStructureBuildRangeInfoKHR* tlasRanges = &tlasRange;
+        s_procs.buildAS(cmd, 1, &tlasInfo, &tlasRanges);
+
+        VkMemoryBarrier mb2{};
+        mb2.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb2.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        mb2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0, 1, &mb2, 0, nullptr, 0, nullptr);
+    });
+    if (!submitted) {
+        std::cerr << "[VK] 硬件光追: 加速结构 refit 提交失败" << std::endl;
+        return false;
+    }
+    return true;
 }
 
 void DestroyAcceleration(AccelHandle h) {

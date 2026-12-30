@@ -17,7 +17,7 @@
 
 </div>
 
-> Cubewright是一个以探索计算机图形学和引擎开发为目的、持续迭代的3D游戏（或者3D渲染引擎）项目。它经历了从OpenGL到**Vulkan 1.3**、从GLSL到**Slang**的整体重构，现在同时提供**光栅化**、**光线追踪混合**与**路径追踪**三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
+> Cubewright是一个以探索计算机图形学和引擎开发为目的、持续迭代的3D游戏（或者3D游戏引擎）项目。它经历了从OpenGL到**Vulkan 1.3**、从GLSL到**Slang**的整体重构，现在同时提供**光栅化**、**光线追踪混合**与**路径追踪**三档管线：软硬件无关的CPU构建TLAS/BLAS、计算着色器遍历、NEE直接光采样、俄罗斯轮盘赌、NVIDIA NRD降噪，以及自动曝光与色调映射，全部跑在一个带编辑器UI的实时窗口里。
 
 ## 📸画面预览
 
@@ -36,8 +36,10 @@ Cubewright/
 │   ├── glfw3.dll
 │   ├── libassimp-6.dll
 │   └── ...（其余运行库）
+├── src/
+│   └── shaders/          # Slang 着色器源码（src/shaders/**/*.slang）
 └── resources/
-    ├── shaders/          # Slang 源码与 spv/ 预编译产物
+    ├── shaders/          # 预编译的 SPIR-V 与反射表（compute/ fragment/ vertex/ 下的 .spv/.refl）
     ├── scenes/           # 场景、模型、灯光与场景状态
     ├── textures/ fonts/ lang/ ...
 ```
@@ -80,10 +82,10 @@ cmake --build --preset release
 
 ### 修改着色器
 
-着色器源码位于`resources/shaders/**/*.slang`，不参与C++编译，需单独预编译为SPIR-V与反射表：
+着色器源码位于`src/shaders/**/*.slang`，不参与C++编译，需单独预编译为SPIR-V与反射表；`resources/shaders`仅存放编译产物：
 
 ```bat
-python .tools/compile_shaders.py          :: 编译全部 .slang -> resources/shaders/spv/*.spv + *.refl
+python .tools/compile_shaders.py          :: 编译 src/shaders/**/*.slang -> resources/shaders/**/*.spv + *.refl
 python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 ```
 
@@ -145,7 +147,7 @@ python .tools/compile_shaders.py --check  :: 仅校验，不写出文件
 | 领域 | 采用方案 |
 | --- | --- |
 | 图形API | **Vulkan 1.3**（动态渲染+计算着色器，无RenderPass/Framebuffer） |
-| 着色器 | **Slang**（`resources/shaders/**/*.slang`→SPIR-V，带反射表供UBO自动绑定） |
+| 着色器 | **Slang**（`src/shaders/**/*.slang`→`resources/shaders/`下的SPIR-V与反射表，供UBO自动绑定） |
 | 加速结构 | **TinyBVH**（CPU构建每实例BLAS与实例TLAS，SSBO上传GPU遍历） |
 | 降噪 | **NVIDIA NRD**（`REBLUR_DIFFUSE_SPECULAR`）+引导图À-Trous滤波 |
 | 窗口/输入 | GLFW |

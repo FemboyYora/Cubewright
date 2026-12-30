@@ -95,7 +95,6 @@ void MainMenuPanel::LoadScenelistFrom() {
         item.name = info.name;
         item.description = info.description;
         item.author = info.author;
-        item.icon = info.icon;
         item.previewImage = info.previewImage;
         item.path = info.resourcePath; // 使用资源路径作为标识
 
@@ -200,7 +199,7 @@ void MainMenuPanel::Render() {
         // 计算两个窗口的总宽度和起始位置
         float totalWidth = ImGui::GetWindowWidth() * (SELECTION_WIDTH_RATIO + PREVIEW_WIDTH_RATIO) + WINDOW_SPACING;
         float startX = (ImGui::GetWindowWidth() - totalWidth) * 0.5f;
-        float startY = ImGui::GetWindowHeight() * 0.4f;
+        float startY = ImGui::GetWindowHeight() * PANEL_TOP_RATIO;
         
         // 设置选择场景窗口位置
         ImGui::SetCursorPos(ImVec2(startX, startY));

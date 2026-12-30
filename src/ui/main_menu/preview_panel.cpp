@@ -22,9 +22,8 @@ using MainMenuPanel = Cubewright::UI::MainMenuPanel;
 namespace Cubewright::UI::MainMenu {
 
 void PreviewPanel::Render() {
-    // 右侧预览区域
-    // 与场景选择面板同高，占满从起始位置到底栏上方的空间
-    const float panelHeight = ImGui::GetWindowHeight() * 0.6f - US::S(90.0f);
+    // 右侧预览区域：与场景选择面板同高同起始位置
+    const float panelHeight = ImGui::GetWindowHeight() * (1.0f - PANEL_TOP_RATIO) - US::S(80.0f);
     ImGui::BeginChild("PreviewPanel",
         ImVec2(
             ImGui::GetWindowWidth() * PREVIEW_WIDTH_RATIO,

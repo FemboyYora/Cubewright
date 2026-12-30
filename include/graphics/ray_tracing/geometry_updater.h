@@ -27,8 +27,9 @@ public:
     // 把已安装的TLAS/BLAS上传为GPU缓冲，并记录当前场景签名
     bool Upload();
 
-    // 每帧主线程调用：接管已完成的后台任务；签名变化稳定后发起新的IO重建
-    void Update(bool immediate = false);
+    // 每帧主线程调用：接管已完成的后台任务；签名变化稳定后发起新的IO重建。
+    // continuous=true（骨骼/morph动画播放中）：跳过防抖并接受稍旧的构建结果，实现连续逐帧几何更新。
+    void Update(bool immediate = false, bool continuous = false);
     // 加载收尾：跳过防抖推进重建；返回快照是否已与当前场景同步
     bool TickForLoad();
     // 是否有后台重建任务正在读取模型几何（删除模型前检查）
@@ -58,6 +59,12 @@ private:
     std::chrono::steady_clock::time_point m_observedChangeTime{};
     std::shared_ptr<GeometryRebuildJob> m_job;
     unsigned int m_dynamicUpdateCount = 0;
+    bool m_continuous = false;
+    bool m_builtCpuBvh = true; // 当前快照是否包含CPU TinyBVH节点（硬件光追可用时为false）
+    uint64_t m_visualRevision = 0; // 模型可见性/材质覆盖修订号：变化时跳过防抖立即重建
+    // 几何快照增量缓存：逐模型保留烘焙块（静态模型跨帧复用；动画模型变化时以旧块顶点作为
+    // 上一帧世界坐标计算运动向量，无需再复制整份场景顶点）。
+    std::shared_ptr<const GeometrySnapshotCache> m_geoCache;
 };
 
 } // namespace Cubewright::RT

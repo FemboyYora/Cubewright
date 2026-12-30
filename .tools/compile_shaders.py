@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # .tools/compile_shaders.py
-# 将resources/shaders下的Slang着色器编译为SPIR-V（.spv），并导出UBO成员反射表（.refl）。
+#将src/shaders下的Slang着色器源码编译为SPIR-V（.spv），并导出UBO成员反射表（.refl）。
 #
-# 用法（在项目根目录执行）：
+#用法（在项目根目录执行）：
 #   python .tools/compile_shaders.py            #编译全部着色器
 #   python .tools/compile_shaders.py --check    #只编译校验，不写入产物
 #
-# 输出：
-# resources/shaders/spv/<相对路径>.<vert|frag|comp>.spv
-# resources/shaders/spv/<相对路径>.<vert|frag|comp>.refl
+#输出：
+# resources/shaders/<相对路径>.<vert|frag|comp>.spv
+# resources/shaders/<相对路径>.<vert|frag|comp>.refl
 # （每行：成员名偏移类型码；首行@size块大小；用于模型着色器CPU侧按名字写UBO）
 #
-# 说明：
+#说明：
 # -编译器使用PDT-C\slang\bin\slangc.exe（Slang2026.24.2，已加入PATH；
-# 本脚本优先从PATH查找，找不到则按CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR推导）。
+#本脚本优先从PATH查找，找不到则按CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR推导）。
 # -统一开启-fvk-use-scalar-layout与列主序矩阵：与C++侧std430/GLM列主序内存布局一致。
 # -反射表直接来自slangc-reflection-json：按字段递归展开结构体数组（dir_lights[i].field等）。
 
@@ -26,8 +26,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SHADER_DIR = ROOT / "resources" / "shaders"
-OUT_DIR = SHADER_DIR / "spv"
+SHADER_SRC_DIR = ROOT / "src" / "shaders"
+OUT_DIR = ROOT / "resources" / "shaders"
 
 # Slang编译器可通过PATH、CUBEWRIGHT_THIRD_PARTY_DIR / CUBEWRIGHT_THIRD_PARTY_INCLUDE_DIR
 # （依赖根目录/slang/bin）或项目内工具目录提供；不再写死Windows盘符或.exe后缀。
@@ -57,11 +57,11 @@ SLANGC = _find_slangc()
 
 STAGE_BY_DIR = {"vertex": "vert", "fragment": "frag", "compute": "comp"}
 STAGE_NAME = {"vert": "vertex", "frag": "fragment", "comp": "compute"}
-SKIP_DIRS = {"common", "spv"}
+SKIP_DIRS = {"common"}
 
-# 同一着色器的额外编译变体（宏开关）：源文件相对路径-> [(输出文件名后缀,额外slangc参数...)]
+#同一着色器的额外编译变体（宏开关）：源文件相对路径-> [(输出文件名后缀,额外slangc参数...)]
 # rt_path_trace_hw.comp.spv：启用硬件光线追踪（VK_KHR_ray_query）的路径追踪内核变体，
-# 与软件BVH变体共用同一源文件与UBO布局，由C++侧按“硬件加速”开关选择。
+#与软件BVH变体共用同一源文件与UBO布局，由C++侧按“硬件加速”开关选择。
 EXTRA_VARIANTS = {
     "compute/rt_path_trace.slang": [("_hw", ["-DHW_RT=1"])],
 }
@@ -138,11 +138,11 @@ def main():
 
     sources = []
     for stage_dir, stage in STAGE_BY_DIR.items():
-        base = SHADER_DIR / stage_dir
+        base = SHADER_SRC_DIR / stage_dir
         if not base.is_dir():
             continue
         for p in sorted(base.rglob("*.slang")):
-            rel = p.relative_to(SHADER_DIR)
+            rel = p.relative_to(SHADER_SRC_DIR)
             if any(part in SKIP_DIRS for part in rel.parts[:-1]):
                 continue
             if "lib" in rel.parts[:-1]:
@@ -152,7 +152,7 @@ def main():
     if not check_only:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 展开编译任务：常规产物+额外变体（后缀、额外参数、是否需要反射表）
+    #展开编译任务：常规产物+额外变体（后缀、额外参数、是否需要反射表）
     jobs = []
     for path, rel, stage in sources:
         jobs.append((path, rel, stage, "", [], True))

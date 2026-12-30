@@ -3,10 +3,12 @@
 #include "pch.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
+#include "resources/material.h"
 #include "loaders/model.h"
 #include "scenes/scene_library.h"
 #include "utils/defines.h"
 #include "graphics/vk.h"
+#include <cstdlib>
 
 using ML = Cubewright::Loaders::Model;
 
@@ -72,6 +74,8 @@ int Model::SelectLOD(Camera* camera) {
 
 // 绘制函数.判断是否符合条件，若符合条件则调用NormalDraw来更进一步地绘制网格
 void Model::DrawCall(Camera* camera, bool is_mainloop_draw) {
+    // 主循环渲染跳过Lua setVisible(false) 隐藏的模型；编辑器/详情预览(is_mainloop_draw=false)不受影响
+    if (is_mainloop_draw && !m_visible) return;
     // 主循环绘制时确保模型着色器处于激活状态；预览渲染传false，
     // 由调用方自行激活预览着色器，这里不能覆盖。
     if (is_mainloop_draw && ModelShader) ModelShader->Use();
@@ -94,11 +98,13 @@ void Model::NormalDraw(bool is_mainloop_draw, int lod) {
 
     if(m_isLoading.load() || m_Meshes.empty() ) return; // 加载中不绘制
     // 绘制该模型中的所有网格（共享纹理/材质，仅几何按LOD切换）。
-    // 材质参数写入当前激活的着色器：主循环为 ModelShader，模型详情预览为预览着色器，
+    // 材质参数写入当前激活的着色器：主循环为ModelShader，模型详情预览为预览着色器，
     // 这样预览窗口也能读到统一材质字段与贴图开关（否则预览只能拿到全零材质）。
     Shader* active = VK::GetActiveShader();
     Shader* drawShader = active ? active : ModelShader;
-    for (const Mesh& mesh : m_Meshes) mesh.Draw(drawShader, lod);
+    const std::vector<vec4>* skinRows =
+        (m_skeleton.valid && !m_skeleton.skinRows.empty()) ? &m_skeleton.skinRows : nullptr;
+    for (const Mesh& mesh : m_Meshes) mesh.Draw(drawShader, lod, skinRows);
 }
 
 void Model::UseShaders(
@@ -274,6 +280,459 @@ string Model::GetFshPath() const { return m_fshPath; }
 
 void Model::CreateShader() {
     ModelShader = new Shader(m_vshPath, m_fshPath);
+}
+
+// ================= 可见性与材质覆盖 =================
+void Model::SetVisible(bool visible) {
+    if (m_visible == visible) return;
+    m_visible = visible;
+    ++m_visualRevision;
+}
+
+void Model::EnsureMaterialBackups() {
+    for (Mesh& mesh : m_Meshes) {
+        const MaterialPtr& mat = mesh.GetMaterial();
+        if (!mat) continue;
+        const bool exists = std::any_of(m_materialBackups.begin(), m_materialBackups.end(),
+            [&](const MaterialBackup& b) { return b.mat == mat.get(); });
+        if (exists) continue;
+        MaterialBackup backup;
+        backup.mat = mat.get();
+        backup.baseColor = mat->baseColor;
+        backup.emission = mat->emission;
+        backup.opacity = mat->opacity;
+        backup.baseColorOverride = mat->baseColorOverride;
+        m_materialBackups.push_back(backup);
+    }
+}
+
+void Model::ApplyMaterialOverrides() {
+    EnsureMaterialBackups();
+    for (const MaterialBackup& b : m_materialBackups) {
+        if (!b.mat) continue;
+        if (m_hasColorOverride) {
+            b.mat->baseColor = glm::clamp(m_colorOverride, vec3(0.0f), vec3(1.0f));
+            b.mat->baseColorOverride = true;
+        } else {
+            b.mat->baseColor = b.baseColor;
+            b.mat->baseColorOverride = b.baseColorOverride;
+        }
+        if (m_hasEmissionOverride) {
+            b.mat->emission = glm::max(m_emissionOverride, vec3(0.0f));
+        } else {
+            b.mat->emission = b.emission;
+        }
+        if (m_hasOpacityOverride) {
+            b.mat->opacity = std::clamp(m_opacityOverride, 0.0f, 1.0f);
+        } else {
+            b.mat->opacity = b.opacity;
+        }
+    }
+    ++m_visualRevision;
+}
+
+void Model::SetColor(const vec3& color) {
+    const vec3 c = glm::clamp(color, vec3(0.0f), vec3(1.0f));
+    if (m_hasColorOverride && m_colorOverride == c) return;
+    m_colorOverride = c;
+    m_hasColorOverride = true;
+    ApplyMaterialOverrides();
+}
+
+vec3 Model::GetColor() const {
+    if (m_hasColorOverride) return m_colorOverride;
+    for (const Mesh& mesh : m_Meshes) {
+        if (const MaterialPtr& mat = mesh.GetMaterial()) return mat->baseColor;
+    }
+    return vec3(1.0f);
+}
+
+void Model::SetEmission(const vec3& emission) {
+    const vec3 e = glm::max(emission, vec3(0.0f));
+    if (m_hasEmissionOverride && m_emissionOverride == e) return;
+    m_emissionOverride = e;
+    m_hasEmissionOverride = true;
+    ApplyMaterialOverrides();
+}
+
+vec3 Model::GetEmission() const {
+    if (m_hasEmissionOverride) return m_emissionOverride;
+    for (const Mesh& mesh : m_Meshes) {
+        if (const MaterialPtr& mat = mesh.GetMaterial()) return mat->emission;
+    }
+    return vec3(0.0f);
+}
+
+void Model::SetOpacity(float opacity) {
+    const float o = std::clamp(opacity, 0.0f, 1.0f);
+    if (m_hasOpacityOverride && m_opacityOverride == o) return;
+    m_opacityOverride = o;
+    m_hasOpacityOverride = true;
+    ApplyMaterialOverrides();
+}
+
+float Model::GetOpacity() const {
+    if (m_hasOpacityOverride) return m_opacityOverride;
+    for (const Mesh& mesh : m_Meshes) {
+        if (const MaterialPtr& mat = mesh.GetMaterial()) return mat->opacity;
+    }
+    return 1.0f;
+}
+
+void Model::ResetMaterialOverrides() {
+    if (!m_hasColorOverride && !m_hasEmissionOverride && !m_hasOpacityOverride &&
+        m_materialBackups.empty()) return;
+    for (const MaterialBackup& b : m_materialBackups) {
+        if (!b.mat) continue;
+        b.mat->baseColor = b.baseColor;
+        b.mat->baseColorOverride = b.baseColorOverride;
+        b.mat->emission = b.emission;
+        b.mat->opacity = b.opacity;
+    }
+    m_materialBackups.clear();
+    m_hasColorOverride = false;
+    m_hasEmissionOverride = false;
+    m_hasOpacityOverride = false;
+    m_colorOverride = vec3(1.0f);
+    m_emissionOverride = vec3(0.0f);
+    m_opacityOverride = 1.0f;
+    ++m_visualRevision;
+}
+
+// ================= 骨骼动画 / GPU蒙皮 / morph target =================
+std::vector<string> Model::GetAnimationNames() const {
+    std::vector<string> names;
+    names.reserve(m_animations.size());
+    for (const auto& c : m_animations) names.push_back(c.name);
+    return names;
+}
+
+int Model::FindAnimation(const string& name) const {
+    for (size_t i = 0; i < m_animations.size(); ++i) {
+        if (m_animations[i].name == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+float Model::GetAnimationDuration(const string& name) const {
+    if (name.empty()) return GetCurrentAnimationDuration();
+    const int idx = FindAnimation(name);
+    if (idx < 0 || idx >= static_cast<int>(m_animations.size())) return 0.0f;
+    return std::max(m_animations[static_cast<size_t>(idx)].duration, 0.0f);
+}
+
+float Model::GetCurrentAnimationDuration() const {
+    if (m_currentClip < 0 || m_currentClip >= static_cast<int>(m_animations.size())) return 0.0f;
+    return std::max(m_animations[static_cast<size_t>(m_currentClip)].duration, 0.0f);
+}
+
+float Model::GetAnimationTime() const {
+    if (m_currentClip < 0 || m_currentClip >= static_cast<int>(m_animations.size())) return 0.0f;
+    return m_clipTime;
+}
+
+float Model::GetAnimationRemaining() const {
+    return std::max(0.0f, GetCurrentAnimationDuration() - GetAnimationTime());
+}
+
+bool Model::SetAnimationTime(float time) {
+    if (!m_animInit) InitializeAnimationData();
+    if (m_currentClip < 0 || m_currentClip >= static_cast<int>(m_animations.size())) return false;
+    const float dur = GetCurrentAnimationDuration();
+    m_clipTime = std::clamp(time, 0.0f, dur);
+    m_prevClip = -1;
+    m_blendRemaining = 0.0f;
+    m_blendDuration = 0.0f;
+    m_poseDirty = true;
+    m_frameDirty = true;
+    // 立即采样当前时间，Lua调用后同帧渲染即可看到对应姿势
+    UpdateAnimation(0.0f);
+    return true;
+}
+
+bool Model::IsAnimationFinished() const {
+    if (m_currentClip < 0 || m_currentClip >= static_cast<int>(m_animations.size())) return false;
+    if (m_clipLoop) return false;
+    const float dur = GetCurrentAnimationDuration();
+    return dur > 0.0f && m_clipTime >= dur - 1e-4f;
+}
+
+bool Model::PlayAnimationIndex(int index, bool loop, float blendTime) {
+    if (index < 0 || index >= static_cast<int>(m_animations.size())) return false;
+    const int oldClip = m_currentClip;
+    const float oldTime = m_clipTime;
+    if (oldClip >= 0 && oldClip != index && blendTime > 0.0f) {
+        m_prevClip = oldClip;
+        m_prevClipTime = oldTime;
+        m_blendDuration = blendTime;
+        m_blendRemaining = blendTime;
+    } else if (oldClip != index || blendTime <= 0.0f) {
+        m_prevClip = -1;
+        m_blendRemaining = 0.0f;
+        m_blendDuration = 0.0f;
+    }
+    m_currentClip = index;
+    m_clipTime = 0.0f;
+    m_clipLoop = loop;
+    m_animPlaying = true;
+    m_poseDirty = true;
+    m_frameDirty = true;
+    return true;
+}
+
+bool Model::PlayAnimation(const string& name, bool loop, float blendTime) {
+    const int idx = FindAnimation(name);
+    if (idx < 0) return false;
+    return PlayAnimationIndex(idx, loop, blendTime);
+}
+
+void Model::EnsureBindSkin() {
+    if (m_skeleton.valid) {
+        if (m_skeleton.skinRows.size() != m_skeleton.nodes.size() * 8 ||
+            m_skeleton.skinMatrices.size() != m_skeleton.nodes.size()) {
+            m_skeleton.FinalizeBind();
+        }
+    }
+}
+
+void Model::InitializeAnimationData() {
+    m_morphTargetNames.clear();
+    for (const Mesh& mesh : m_Meshes) {
+        for (const MorphTargetData& t : mesh.GetMorphTargets()) {
+            if (std::find(m_morphTargetNames.begin(), m_morphTargetNames.end(), t.name) == m_morphTargetNames.end())
+                m_morphTargetNames.push_back(t.name);
+        }
+    }
+    m_blinkTargets.clear();
+    auto hasName = [&](const char* n) {
+        return std::find(m_morphTargetNames.begin(), m_morphTargetNames.end(), n) != m_morphTargetNames.end();
+    };
+    if (hasName("blink")) {
+        m_blinkTargets.push_back("blink");
+    } else {
+        if (hasName("blink_L")) m_blinkTargets.push_back("blink_L");
+        if (hasName("blink_R")) m_blinkTargets.push_back("blink_R");
+    }
+    if (!m_blinkTargets.empty()) m_autoBlink = true;
+    EnsureBindSkin();
+    if (m_skeleton.valid && !m_animations.empty() && m_currentClip < 0) {
+        m_currentClip = 0;
+        m_clipLoop = m_animations[0].loop;
+        m_clipTime = 0.0f;
+    }
+    m_animInit = true;
+    m_poseDirty = true;
+    m_frameDirty = true;
+    m_framesInitialized = false;
+}
+
+void Model::SetMorphWeight(const string& target, float weight) {
+    if (target.empty()) return;
+    const float w = std::max(0.0f, weight);
+    auto it = m_morphWeights.find(target);
+    if (it != m_morphWeights.end() && std::fabs(it->second - w) < 1e-6f) return;
+    m_morphWeights[target] = w;
+    if (std::find(m_blinkTargets.begin(), m_blinkTargets.end(), target) != m_blinkTargets.end()) {
+        m_autoBlinkManual = true; // 手动控制眨眼权重时停用自动眨眼
+        m_autoBlink = false;
+    }
+    m_morphDirty = true;
+}
+
+void Model::SetAutoBlink(bool enabled) {
+    m_autoBlink = enabled;
+    if (enabled) {
+        m_autoBlinkManual = false;
+        m_blinkNext = 0.45f;
+        m_blinkProgress = -1.0f;
+    } else if (!m_autoBlinkManual) {
+        for (const string& target : m_blinkTargets) {
+            auto it = m_morphWeights.find(target);
+            if (it != m_morphWeights.end() && it->second != 0.0f) {
+                it->second = 0.0f;
+                m_morphDirty = true;
+            }
+        }
+    }
+}
+
+float Model::GetMorphWeight(const string& target) const {
+    auto it = m_morphWeights.find(target);
+    return it != m_morphWeights.end() ? it->second : 0.0f;
+}
+
+bool Model::HasActiveAnimation() const {
+    if (m_skeleton.valid && !m_animations.empty() && m_animPlaying) return true;
+    if (m_autoBlink && !m_autoBlinkManual && !m_blinkTargets.empty()) return true;
+    return false;
+}
+
+void Model::UpdateAnimation(float dt) {
+    if (!m_animInit) InitializeAnimationData();
+    dt = std::clamp(dt, 0.0f, 0.1f);
+    bool changed = false;
+    bool morphChanged = false;
+
+    // ---- 1. 自动眨眼（morph target驱动） ----
+    if (m_autoBlink && !m_autoBlinkManual && !m_blinkTargets.empty() && dt > 0.0f) {
+        float blinkW = 0.0f;
+        if (m_blinkProgress < 0.0f) {
+            m_blinkNext -= dt;
+            if (m_blinkNext <= 0.0f) {
+                m_blinkProgress = 0.0f;
+            }
+        }
+        if (m_blinkProgress >= 0.0f) {
+            constexpr float kBlinkDuration = 0.16f;
+            m_blinkProgress += dt / kBlinkDuration;
+            if (m_blinkProgress >= 1.0f) {
+                m_blinkProgress = -1.0f;
+                ++m_blinkCounter;
+                // 2.4~4.2秒随机化下次眨眼间隔
+                const float jitter = std::fmod(std::sin(static_cast<float>(m_blinkCounter) * 12.9898f) * 43758.5453f, 1.0f);
+                m_blinkNext = 2.4f + std::fabs(jitter) * 1.8f;
+                blinkW = 0.0f;
+            } else {
+                blinkW = std::sin(m_blinkProgress * 3.14159265358979f);
+            }
+        }
+        for (const string& target : m_blinkTargets) {
+            auto it = m_morphWeights.find(target);
+            const float old = (it != m_morphWeights.end()) ? it->second : 0.0f;
+            if (std::fabs(old - blinkW) > 1e-4f) {
+                m_morphWeights[target] = blinkW;
+                m_morphDirty = true;
+                morphChanged = true;
+            }
+        }
+    } else if (!m_autoBlink && !m_autoBlinkManual && !m_blinkTargets.empty()) {
+        // 自动眨眼被用户关闭：确保blink归零（保留手动设置值）
+        for (const string& target : m_blinkTargets) {
+            auto it = m_morphWeights.find(target);
+            if (it != m_morphWeights.end() && it->second != 0.0f) {
+                // 若并非手动设置（m_autoBlinkManual为false），清零
+                it->second = 0.0f;
+                m_morphDirty = true;
+                morphChanged = true;
+            }
+        }
+    }
+
+    // ---- 2. 动画剪辑采样与交叉淡入淡出混合 ----
+    bool poseChanged = false;
+    if (m_skeleton.valid) {
+        if (!m_animations.empty() && m_currentClip < 0) {
+            m_currentClip = 0;
+            m_clipTime = 0.0f;
+            m_clipLoop = m_animations[0].loop;
+            m_poseDirty = true;
+        }
+        if (!m_animations.empty() && m_currentClip >= 0 && m_currentClip < static_cast<int>(m_animations.size())) {
+            const AnimationClip& curClip = m_animations[m_currentClip];
+            if (m_animPlaying && dt > 0.0f) {
+                const float adv = dt * m_animSpeed;
+                m_clipTime += adv;
+                if (m_blendRemaining > 0.0f) {
+                    m_prevClipTime += adv;
+                    m_blendRemaining = std::max(0.0f, m_blendRemaining - dt);
+                }
+            }
+            auto wrapTime = [](float t, const AnimationClip& c, bool loop) {
+                const float dur = std::max(c.duration, 1e-4f);
+                if (loop) {
+                    t = std::fmod(t, dur);
+                    if (t < 0.0f) t += dur;
+                } else {
+                    t = std::clamp(t, 0.0f, dur);
+                }
+                return t;
+            };
+            m_clipTime = wrapTime(m_clipTime, curClip, m_clipLoop);
+
+            SkeletonPose curPose;
+            SampleClipPose(curClip, m_clipTime, m_skeleton, curPose);
+            const bool blending = m_prevClip >= 0 && m_prevClip < static_cast<int>(m_animations.size()) &&
+                                  m_blendRemaining > 1e-5f && m_blendDuration > 1e-5f;
+            const int prevClipIndex = m_prevClip;
+            float blendAlpha = 1.0f;
+            if (blending && prevClipIndex >= 0) {
+                const AnimationClip& prevClip = m_animations[prevClipIndex];
+                const float prevT = wrapTime(m_prevClipTime, prevClip, prevClip.loop);
+                SkeletonPose prevPose;
+                SampleClipPose(prevClip, prevT, m_skeleton, prevPose);
+                blendAlpha = std::clamp(1.0f - m_blendRemaining / m_blendDuration, 0.0f, 1.0f);
+                SkeletonPose blended;
+                Skeleton::BlendPose(prevPose, curPose, blendAlpha, blended);
+                m_skeleton.Evaluate(blended);
+            } else {
+                m_skeleton.Evaluate(curPose);
+                m_prevClip = -1;
+            }
+            poseChanged = true;
+            // 剪辑内的morph权重动画（如果存在）覆盖到morph权重表
+            if (!curClip.morphChannels.empty()) {
+                std::unordered_map<string, float> curM, prevM;
+                SampleClipMorphs(curClip, m_clipTime, curM);
+                float alpha = 1.0f;
+                if (blending && prevClipIndex >= 0) {
+                    const AnimationClip& prevClip = m_animations[prevClipIndex];
+                    SampleClipMorphs(prevClip, wrapTime(m_prevClipTime, prevClip, prevClip.loop), prevM);
+                    alpha = blendAlpha;
+                }
+                for (const auto& [name, cv] : curM) {
+                    float v = cv * alpha;
+                    if (blending) {
+                        auto pit = prevM.find(name);
+                        v += (pit != prevM.end() ? pit->second : 0.0f) * (1.0f - alpha);
+                    }
+                    auto it = m_morphWeights.find(name);
+                    if (it == m_morphWeights.end() || std::fabs(it->second - v) > 1e-4f) {
+                        m_morphWeights[name] = v;
+                        m_morphDirty = true;
+                        morphChanged = true;
+                    }
+                }
+            }
+            if (blending && m_blendRemaining <= 0.0f) m_prevClip = -1;
+        } else if (m_poseDirty || m_skeleton.skinRows.size() != m_skeleton.nodes.size() * 8) {
+            m_skeleton.FinalizeBind();
+        }
+    }
+
+    // ---- 3. morph顶点更新（VBO: morph后的未蒙皮顶点；CPU帧: 供路径追踪）----
+    if (m_morphDirty) {
+        for (Mesh& mesh : m_Meshes) {
+            if (mesh.HasMorphTargets()) {
+                if (mesh.ApplyMorphWeights(m_morphWeights)) {
+                    m_frameDirty = true;
+                    changed = true;
+                }
+            }
+        }
+        m_morphDirty = false;
+    }
+    if (morphChanged) changed = true;
+
+    // ---- 4. CPU蒙皮帧顶点（路径追踪几何快照/运动向量使用）----
+    const bool needFrame = m_frameDirty || (m_skeleton.valid && (poseChanged || !m_framesInitialized));
+    if (needFrame) {
+        if (m_skeleton.valid) {
+            for (Mesh& mesh : m_Meshes) {
+                if (mesh.HasSkinning()) mesh.BuildSkinnedFrame(m_skeleton.skinMatrices);
+                else if (mesh.HasMorphTargets()) mesh.BuildMorphedFrame();
+            }
+        } else {
+            for (Mesh& mesh : m_Meshes) {
+                if (mesh.HasMorphTargets()) mesh.BuildMorphedFrame();
+            }
+        }
+        m_frameDirty = false;
+        m_framesInitialized = true;
+        changed = true;
+    }
+    if (poseChanged) { m_poseDirty = false; changed = true; }
+    if (changed) ++m_animationVersion;
+
 }
 
 Model::~Model() {

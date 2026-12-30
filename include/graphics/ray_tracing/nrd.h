@@ -72,7 +72,7 @@ public:
     // 在当前帧命令缓冲记录NRD全部dispatch（含清空历史时的Clear pass）：
     //   gbufNormalRoughness:G0（A2B10G10R10_UNORM，法线/粗糙度/材质ID）
     //   gbufViewZ:G1（R32F，带符号线性viewZ）
-    //   gbufMotion:G2（RGBA16F，2.5D运动向量）
+    //   gbufMotion:世界空间运动向量（RGBA16F，XYZ=上一帧世界坐标-当前世界坐标；NRD 3D模式）
     //   inDiffuse/inSpecular:RGBA16F，YCoCg(radiance)+归一化hitT
     //   outDiffuse/outSpec:RGBA16F，YCoCg(radiance)+occlusion（与输入图像分离）
     // 返回false时调用方应回退À-Trous（未就绪/资源不匹配/记录过程出错）。

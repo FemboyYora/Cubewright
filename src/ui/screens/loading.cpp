@@ -1,6 +1,7 @@
 // src/ui/screens/loading.cpp
 // 加载界面：分阶段推进场景模型加载、场景状态恢复与路径追踪预热，显示进度条并切换到编辑模式。
 #include "pch.h"
+#include "scripting/script_system.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
 #include "scenes/scene_library.h"
@@ -72,6 +73,8 @@ static void FinishLoading() {
         INPUTS::s_isEditMode = false;
         glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     }
+    // 场景模型/灯光/预制体已就绪：启动场景Lua脚本（on_start）
+    Scripting::ScriptSystem::StartScene(Scenes::Library().Current(), UI::LoadingScreen::s_fromMainMenu);
     UI::LoadingScreen::s_progress = 1.0f;
     UI::LoadingScreen::s_isLoading = false;
     UI::LoadingScreen::s_phase = UI::LoadingScreen::Phase::Idle;

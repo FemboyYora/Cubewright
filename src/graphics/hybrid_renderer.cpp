@@ -15,7 +15,7 @@ namespace Cubewright::RT {
 namespace {
 
 constexpr uint32_t kGroupSize = 8;
-const std::string kHybridSpv = Paths::ResourcePath("shaders/spv/compute/rt_hybrid.comp.spv");
+const std::string kHybridSpv = Paths::ResourcePath("shaders/compute/rt_hybrid.comp.spv");
 
 // 与rt_hybrid.comp.refl一致（成员偏移0..84）
 struct HybridUbo {

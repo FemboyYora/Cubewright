@@ -18,6 +18,9 @@ struct PresetEntry {
     PrimitiveKind primitive; // 仅type==Primitive有效
     // 自定义模型（type==CustomModel）资源路径，已含前缀的完整相对路径
     string modelPath, iconPath, description;
+    // 自定义模型config.json中的基础调整：缩放倍率（与用户缩放相乘）和旋转偏移（角度，与用户旋转相加）
+    vec3 adjustScale = vec3(1.0f);
+    vec3 adjustRotation = vec3(0.0f);
 };
 
 // 取预制体显示名（内置走语言系统，自定义直接用json的name）
@@ -42,16 +45,18 @@ struct PresetParams {
     float lightQuadratic = 0.032f;
     float spotCutOff = 15.0f;
     float spotOuterCutOff = 25.0f;
+    // 光源环境项系数（与强度换算值相乘得到ambient；各分量为0时按旧版默认比例，仅方向光默认0.1）
+    vec3 lightAmbient = vec3(0.0f);
 
-    // 几何体材质参数（仅 PresetType::Primitive 使用；与统一 Material 字段一一对应）
-    float metallic = 0.0f;       // 金属度 0..1
-    float roughness = 0.24f;     // 粗糙度 0.04..1（默认≈RoughnessFromShininess(32)）
-    float specular = 0.5f;       // 反射强度/镜面反射倍率 0..1
+    // 几何体材质参数（仅PresetType::Primitive使用；与统一Material字段一一对应）
+    float metallic = 0.0f;       // 金属度0..1
+    float roughness = 0.24f;     // 粗糙度0.04..1（默认≈RoughnessFromShininess(32)）
+    float specular = 0.5f;       // 反射强度/镜面反射倍率0..1
     float transmission = 0.0f;   // 透光率（透射权重）0..1
-    float ior = 1.5f;            // 折射率 1.0..2.5
-    float clearcoat = 0.0f;      // 清漆层 0..1
-    float sheen = 0.0f;          // 绒面光泽 0..1
-    float fur = 0.0f;            // 毛绒层 0..1
+    float ior = 1.5f;            // 折射率1.0..2.5
+    float clearcoat = 0.0f;      // 清漆层0..1
+    float sheen = 0.0f;          // 绒面光泽0..1
+    float fur = 0.0f;            // 毛绒层0..1
 };
 
 // 全部预制体（静态表，7项）
@@ -78,6 +83,9 @@ struct PlacedHandle {
     void* object = nullptr;
     TexturePtr solidTexture = nullptr; // 仅几何体：纯色纹理，用于改色
     vec3 basePos = vec3(0.0f);         // 放置基准点（相机前方），应用位置偏移时叠加
+    // 自定义模型config.json的基础调整（仅type==CustomModel有效）
+    vec3 adjustScale = vec3(1.0f);
+    vec3 adjustRotation = vec3(0.0f);
     explicit operator bool() const { return object != nullptr; }
 };
 

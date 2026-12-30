@@ -182,7 +182,7 @@ void ModelDeleteDialog::Render() {
                         }
                     }
                 }
-                // 是否还有其它模型引用同一图标文件（如共用 preview.png 回退预览）
+                // 是否还有其它模型引用同一图标文件（如共用preview.png回退预览）
                 bool iconShared = false;
                 if (archive && !entryCopy.iconPath.empty()) {
                     const fs::path iconRel = fs::path(entryCopy.iconPath).lexically_normal();

@@ -527,9 +527,11 @@ bool NrdDenoiser::Denoise(const NrdFrameParams& params,
     std::memcpy(cs.viewToClipMatrixPrev, glm::value_ptr(prev.viewToClip), 16 * sizeof(float));
     std::memcpy(cs.worldToViewMatrix, glm::value_ptr(cur.worldToView), 16 * sizeof(float));
     std::memcpy(cs.worldToViewMatrixPrev, glm::value_ptr(prev.worldToView), 16 * sizeof(float));
-    // 运动向量：G2.xy为像素单位（prev-cur），G2.z为视图空间Z差；2.5D模式要求scale.z!=0
-    cs.motionVectorScale[0] = invW;
-    cs.motionVectorScale[1] = invH;
+    // 运动向量：3D世界空间模式，IN_MV.xyz = Xprev - X（仅物体/顶点自身位移，静态几何为0）：
+    // 相机运动由NRD用前后帧世界/视图矩阵自行重投影，避免屏幕空间MV在相机移动时因抖动/斜视角深度梯度
+    // 导致历史被大面积误拒（移动视角时整屏噪点）。动画/刚体实例的位移由该向量提供。
+    cs.motionVectorScale[0] = 1.0f;
+    cs.motionVectorScale[1] = 1.0f;
     cs.motionVectorScale[2] = 1.0f;
     cs.motionVectorBias[0] = cs.motionVectorBias[1] = cs.motionVectorBias[2] = 0.0f;
     const vec2 jit = params.jitter;
@@ -547,7 +549,7 @@ bool NrdDenoiser::Denoise(const NrdFrameParams& params,
     cs.frameIndex = params.frameIndex;
     cs.accumulationMode = params.resetHistory ? nrd::AccumulationMode::CLEAR_AND_RESTART
                                               : nrd::AccumulationMode::CONTINUE;
-    cs.isMotionVectorInWorldSpace = false;
+    cs.isMotionVectorInWorldSpace = true;
     cs.isHistoryConfidenceAvailable = false;
     cs.isDisocclusionThresholdMixAvailable = false;
     cs.enableValidation = false;

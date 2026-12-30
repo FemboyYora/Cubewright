@@ -2,6 +2,10 @@
 // 编辑模式-场景页：显示场景列表与当前场景，支持保存、重置场景及相关确认弹窗与提示。
 #include "pch.h"
 #include "ui/widgets.h"
+#include "ui/theme.h"
+#include "graphics/vk.h"
+#include "loaders/image.h"
+#include "loaders/texture.h"
 #include "ui/screens/loading.h"
 #include "ui/edit/scene.h"
 #include "utils/font_defines.h"
@@ -19,6 +23,38 @@ static double s_ToastEndTime = 0.0;
 static string s_ToastMsg;
 static constexpr float kToastDuration = 2.5f;
 static constexpr float kToastFade = 0.5f;
+
+// 场景预览图缓存：按当前场景的meta.preview（通常为preview.png）加载
+TexturePtr s_ScenePreviewTex;
+string s_ScenePreviewKey;
+int s_ScenePreviewW = 0, s_ScenePreviewH = 0;
+
+void EnsureScenePreviewTexture(const string& sceneDir, const string& previewRel) {
+    string rel = previewRel.empty() ? string("preview.png") : previewRel;
+    fs::path path = fs::path(sceneDir) / rel;
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) {
+        const fs::path fallback = fs::path(sceneDir) / "preview.png";
+        if (fs::is_regular_file(fallback, ec) && !ec) path = fallback;
+    }
+    const string key = path.generic_string();
+    if (key == s_ScenePreviewKey) return;
+    s_ScenePreviewKey = key;
+    s_ScenePreviewTex.reset();
+    s_ScenePreviewW = s_ScenePreviewH = 0;
+    if (!fs::is_regular_file(path, ec) || ec) return;
+    try {
+        ImagePtr data = IL::Load(path.string());
+        if (!data || !data->data || data->width <= 0 || data->height <= 0) return;
+        s_ScenePreviewTex = TL::CreateFromData(data, path.string(), "ui_edit_scene_preview");
+        s_ScenePreviewW = data->width;
+        s_ScenePreviewH = data->height;
+    } catch (const std::exception& e) {
+        std::cerr << "[ScenePanel] 读取场景预览失败: " << e.what() << std::endl;
+        s_ScenePreviewTex.reset();
+        s_ScenePreviewW = s_ScenePreviewH = 0;
+    }
+}
 
 void ScenePanel::DrawToast() {
     const float remaining = static_cast<float>(s_ToastEndTime - ImGui::GetTime());
@@ -192,35 +228,54 @@ void ScenePanel::ScenePreview() {
     // 场景预览标题
     ImGui::Text(L("edit.scene_preview").c_str());
     ImGui::Spacing();
-    
-    // 预览区域
-    const float previewHeight = ImGui::GetContentRegionAvail().y * 0.4f;
+
+    auto* scene = Scenes::Library().Current();
+    if (!scene) return;
+    const auto& info = scene->GetSceneInfo();
+    EnsureScenePreviewTexture(info.resourcePath, info.previewImage);
+
+    // 预览区域（随加宽后的编辑面板自动放大）
+    const float previewHeight = std::max(US::S(150.0f), ImGui::GetContentRegionAvail().y * 0.4f);
     ImVec2 previewSize(ImGui::GetContentRegionAvail().x, previewHeight);
-    
-    // 创建预览区域
     ImGui::BeginChild("ScenePreview", previewSize, true, ImGuiWindowFlags_NoScrollbar);
-    
-    // 这里应该是实际的场景预览渲染，暂时用占位符代替
-    ImVec2 p_min = ImGui::GetWindowPos();
-    ImVec2 p_max = ImVec2(p_min.x + previewSize.x, p_min.y + previewSize.y);
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRectFilled(p_min, p_max, IM_COL32(30, 30, 35, 255));
-    
-    // 网格线
-    const float gridSize = US::S(20.0f);
-    for (float x = p_min.x; x <= p_max.x; x += gridSize) {
-        draw_list->AddLine(ImVec2(x, p_min.y), ImVec2(x, p_max.y), IM_COL32(50, 50, 55, 255));
+
+    const bool hasPreview = s_ScenePreviewTex && s_ScenePreviewTex->State.load() == Texture::LoadState::Ready;
+    if (hasPreview) {
+        const uint64_t texID = VK::GetImGuiTextureId(s_ScenePreviewTex->ID.load());
+        if (texID != 0) {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float inner = US::S(4.0f);
+            const float availW = std::max(avail.x - inner * 2.0f, 1.0f);
+            const float availH = std::max(avail.y - inner * 2.0f, 1.0f);
+            const float sc = std::min(availW / static_cast<float>(std::max(s_ScenePreviewW, 1)),
+                                      availH / static_cast<float>(std::max(s_ScenePreviewH, 1)));
+            const float dw = s_ScenePreviewW * sc;
+            const float dh = s_ScenePreviewH * sc;
+            const ImVec2 imgMin(p.x + (avail.x - dw) * 0.5f, p.y + (avail.y - dh) * 0.5f);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(ImVec2(imgMin.x - inner, imgMin.y - inner),
+                              ImVec2(imgMin.x + dw + inner, imgMin.y + dh + inner),
+                              Theme::PreviewBg(), US::S(8.0f));
+            dl->AddImageRounded((ImTextureID)(intptr_t)texID, imgMin, ImVec2(imgMin.x + dw, imgMin.y + dh),
+                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(6.0f));
+        }
+    } else {
+        // 无预览图时保留占位背景与场景名
+        ImVec2 p_min = ImGui::GetCursorScreenPos();
+        ImVec2 p_max = ImVec2(p_min.x + previewSize.x, p_min.y + previewSize.y);
+        ImDrawList* draw_list = ImGui::GetWindowDrawList();
+        draw_list->AddRectFilled(p_min, p_max, IM_COL32(30, 30, 35, 255));
+        const float gridSize = US::S(20.0f);
+        for (float x = p_min.x; x <= p_max.x; x += gridSize)
+            draw_list->AddLine(ImVec2(x, p_min.y), ImVec2(x, p_max.y), IM_COL32(50, 50, 55, 255));
+        for (float y = p_min.y; y <= p_max.y; y += gridSize)
+            draw_list->AddLine(ImVec2(p_min.x, y), ImVec2(p_max.x, y), IM_COL32(50, 50, 55, 255));
+        const string sceneName = scene->GetName();
+        ImVec2 textSize = ImGui::CalcTextSize(sceneName.c_str());
+        ImVec2 textPos = ImVec2((p_min.x + p_max.x - textSize.x) * 0.5f, (p_min.y + p_max.y - textSize.y) * 0.5f);
+        draw_list->AddText(textPos, IM_COL32(200, 200, 200, 255), sceneName.c_str());
     }
-    for (float y = p_min.y; y <= p_max.y; y += gridSize) {
-        draw_list->AddLine(ImVec2(p_min.x, y), ImVec2(p_max.x, y), IM_COL32(50, 50, 55, 255));
-    }
-    
-    // 场景名称居中显示
-    const char* sceneName = Scenes::Library().Current()->GetName().c_str();
-    ImVec2 textSize = ImGui::CalcTextSize(sceneName);
-    ImVec2 textPos = ImVec2((p_min.x + p_max.x - textSize.x) * 0.5f, (p_min.y + p_max.y - textSize.y) * 0.5f);
-    draw_list->AddText(textPos, IM_COL32(200, 200, 200, 255), sceneName);
-    
     ImGui::EndChild();
 }
 }   // namespace UI

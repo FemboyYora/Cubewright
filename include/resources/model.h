@@ -2,11 +2,14 @@
 #pragma once
 #include "graphics/bound_sphere.h"
 #include "graphics/lod.h"
+#include "resources/animation.h"
 #include "ui/fwd.h"
 
 namespace Cubewright::Utils { struct ModelConfig; }
 
 namespace Cubewright {
+
+class Material;
 
 class Model {
 
@@ -22,6 +25,7 @@ public:
     void Init();
     void NormalDraw(bool is_mainloop_draw, int lod = 0);
     void DrawCall(Camera* camera, bool is_mainloop_draw = true);
+    // 可见性：主循环渲染跳过隐藏模型（预览调用is_mainloop_draw=false不受影响）
     // 卸载模型：从场景立即移除并登记延迟销毁（模型存档仍保留，可再通过“加载该模型”重新载入）。
     // 当前帧已录制的预览绘制仍引用其顶点/索引缓冲，真正delete延迟到下一帧帧首
     // （VK::BeginFrame等待上一帧围栏后）或场景清理WaitIdle后。
@@ -80,6 +84,73 @@ public:
     string GetDescription() const;   // 模型描述（详情页展示用）
     string GetIconPath() const;      // 模型图标/预览图路径（可能为空）
 
+    // ---------------- 可见性与材质覆盖（Lua表现接口） ----------------
+    bool IsVisible() const { return m_visible; }
+    void SetVisible(bool visible);                 // 隐藏模型不参与光栅/光追/静态碰撞与玩家选角
+    void SetColor(const vec3& color);              // 覆盖材质基础色（有基础色贴图时作为乘色tint）
+    vec3 GetColor() const;
+    void SetEmission(const vec3& emission);        // 覆盖自发光颜色
+    vec3 GetEmission() const;
+    void SetOpacity(float opacity);                // 覆盖不透明度 [0,1]
+    float GetOpacity() const;
+    void ResetMaterialOverrides();                 // 还原全部材质覆盖与原始材质参数
+    // 可见性/材质覆盖变更时递增：光追几何同步器用它跳过防抖立即重建
+    uint64_t GetVisualRevision() const { return m_visualRevision; }
+
+    // ---------------- 骨骼动画 / 蒙皮 / morph target ----------------
+    bool HasSkeleton() const { return m_skeleton.valid; }
+    Skeleton& MutableSkeleton() { return m_skeleton; }
+    const Skeleton& GetSkeleton() const { return m_skeleton; }
+    void SetAnimations(std::vector<AnimationClip>&& clips) {
+        m_animations = std::move(clips);
+        m_currentClip = -1;
+        m_prevClip = -1;
+        m_clipTime = 0.0f;
+        m_prevClipTime = 0.0f;
+        m_blendRemaining = 0.0f;
+        m_blendDuration = 0.0f;
+        m_poseDirty = true;
+        m_frameDirty = true;
+        m_framesInitialized = false;
+        ++m_animationVersion;
+    }
+    const std::vector<AnimationClip>& GetAnimations() const { return m_animations; }
+    std::vector<string> GetAnimationNames() const;
+    int FindAnimation(const string& name) const;
+    // 启动/切换动画剪辑；blendTime>0时对当前姿势做交叉淡入淡出混合
+    bool PlayAnimation(const string& name, bool loop = true, float blendTime = 0.25f);
+    bool PlayAnimationIndex(int index, bool loop = true, float blendTime = 0.25f);
+    int GetCurrentAnimationIndex() const { return m_currentClip; }
+    void SetAnimationSpeed(float speed) { m_animSpeed = speed; }
+    void SetAnimationPaused(bool paused) { m_animPlaying = !paused; }
+    void SetAnimationLoop(bool loop) { m_clipLoop = loop; }
+    bool GetAnimationLoop() const { return m_clipLoop; }
+    bool IsAnimationPlaying() const { return m_animPlaying; }
+    // 动画时间查询/控制（Lua：getAnimationDuration / getAnimationTime / setAnimationTime ...）
+    float GetAnimationDuration(const string& name) const; // 指定剪辑时长（秒）；name为空表示当前剪辑；找不到返回0
+    float GetCurrentAnimationDuration() const;
+    float GetAnimationTime() const;                       // 当前剪辑播放时间（秒）
+    float GetAnimationRemaining() const;                  // 当前剪辑剩余时间（秒，不循环时到结尾为0）
+    bool SetAnimationTime(float time);                    // 设置当前剪辑时间（秒，自动夹取并立即采样姿势）
+    bool IsAnimationFinished() const;                     // 非循环剪辑是否已播放到结尾
+    // 初始化morph目标名/眨眼目标并收集自动播放状态（加载完成后调用一次）
+    void InitializeAnimationData();
+    bool HasMorphTargets() const { return !m_morphTargetNames.empty(); }
+    const std::vector<string>& GetMorphTargetNames() const { return m_morphTargetNames; }
+    // 设置/读取morph target权重（如 "blink"、"smile"）；手动设置blink会关闭自动眨眼
+    void SetMorphWeight(const string& target, float weight);
+    float GetMorphWeight(const string& target) const;
+    void SetAutoBlink(bool enabled);
+    bool GetAutoBlink() const { return m_autoBlink; }
+    bool HasBlinkTargets() const { return !m_blinkTargets.empty(); }
+    // 每帧更新：自动眨眼/动画采样混合 → 骨骼蒙皮矩阵 → CPU蒙皮帧顶点（光栅GPU蒙皮仍使用VBO+morph顶点）
+    void UpdateAnimation(float dt);
+    // 几何/姿势版本号：路径追踪增量更新签名用
+    uint64_t GetAnimationVersion() const { return m_animationVersion; }
+    bool HasActiveAnimation() const;
+    // 预览或外部直接绘制前确保蒙皮行数据/绑定姿势已就绪
+    void EnsureBindSkin();
+
 private:
     // 模型的基本属性(不可见)
 
@@ -102,6 +173,50 @@ private:
     vec3 m_Position = vec3(0.0f),   m_PosCopy = vec3(0.0f);
     vec3 m_Rotation = vec3(0.0f),   m_RotCopy = vec3(0.0f);
     vec3 m_Scale = vec3(1.0f),      m_ScaleCopy = vec3(1.0f);
+
+    // ------------- 骨骼动画 / morph状态 -------------
+    Skeleton m_skeleton;
+    std::vector<AnimationClip> m_animations;
+    std::vector<string> m_morphTargetNames;
+    std::unordered_map<string, float> m_morphWeights;
+    std::vector<string> m_blinkTargets;
+    bool m_autoBlink = true;
+    bool m_autoBlinkManual = false;
+    float m_blinkNext = 0.9f;       // 距下一次眨眼时间(秒)
+    float m_blinkProgress = -1.0f;  // 当前眨眼进度[0,1]，<0表示未在眨眼
+    bool m_morphDirty = true;
+    bool m_animInit = false;
+    int m_currentClip = -1, m_prevClip = -1;
+    float m_clipTime = 0.0f, m_prevClipTime = 0.0f;
+    float m_blendRemaining = 0.0f, m_blendDuration = 0.0f;
+    bool m_clipLoop = true;
+    bool m_animPlaying = true;
+    float m_animSpeed = 1.0f;
+    bool m_poseDirty = true;
+    bool m_frameDirty = true;
+    bool m_framesInitialized = false;
+    uint32_t m_blinkCounter = 0;
+    uint64_t m_animationVersion = 1;
+
+    // ---------------- 可见性与材质覆盖状态 ----------------
+    bool m_visible = true;
+    bool m_hasColorOverride = false;
+    vec3 m_colorOverride = vec3(1.0f);
+    bool m_hasEmissionOverride = false;
+    vec3 m_emissionOverride = vec3(0.0f);
+    bool m_hasOpacityOverride = false;
+    float m_opacityOverride = 1.0f;
+    struct MaterialBackup {
+        Material* mat = nullptr;
+        vec3 baseColor{0.0f};
+        vec3 emission{0.0f};
+        float opacity = 1.0f;
+        bool baseColorOverride = false;
+    };
+    std::vector<MaterialBackup> m_materialBackups;
+    uint64_t m_visualRevision = 1;
+    void EnsureMaterialBackups();
+    void ApplyMaterialOverrides();
 
 // -------------加载状态-------------
     std::atomic<bool> m_isLoading = false, m_MeshesReady = false;

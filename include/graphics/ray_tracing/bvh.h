@@ -58,13 +58,17 @@ class SceneTLAS {
 public:
     SceneTLAS() = default;
 
-    // 纯CPU构建：对GeometrySnapshot的每个实例区间用TinyBVH单独构建BLAS，再在实例包围盒上构建TLAS。
+    // 纯CPU构建：对GeometrySnapshot的每个实例区间构建BLAS，再在实例包围盒上构建TLAS。
+    // buildCpuBvh=true：用TinyBVH为每个实例构建软件遍历节点（软件光追/回退用）。
+    // buildCpuBvh=false：仅整理实例/三角形/UV/法线/切线/上一帧位置数据（硬件光追时着色器只读这些SSBO，
+    //   BLAS/TLAS节点由GPU加速结构负责），跳过TinyBVH以显著降低动画每帧的CPU构建开销。
     // 不做任何GL操作，应在IO线程调用。
-    void Build(const GeometrySnapshot& geometry);
+    void Build(const GeometrySnapshot& geometry, bool buildCpuBvh = true);
     void Clear();
 
     bool IsReady() const { return m_ready; }
-    bool IsEmpty() const { return m_tlasNodes.empty() || m_instances.empty(); }
+    // 硬件光追模式不构建CPU TLAS节点（m_tlasNodes为空），因此判空不能依赖节点数组
+    bool IsEmpty() const { return m_instances.empty() || m_blasTriangles.empty(); }
 
     size_t InstanceCount() const { return m_instances.size(); }
     size_t TLASNodeCount() const { return m_tlasNodes.size(); }
@@ -83,8 +87,16 @@ public:
     const std::vector<RTVec4>& GetTriangleNormals() const { return m_blasNormals; }
     // 与三角形槽位顺序一致的角点切线（每三角形3个RTVec4，xyz=世界空间切线，供法线贴图TBN）
     const std::vector<RTVec4>& GetTriangleTangents() const { return m_blasTangents; }
+    // 与三角形槽位顺序一致的上一帧角点世界坐标（每三角形3个RTVec4，逐顶点运动向量）
+    const std::vector<RTVec4>& GetTrianglePrevPositions() const { return m_blasPrevPositions; }
     // 每个实例的快照身份（与GetInstances()对齐）：动态物体运动向量与历史重置策略用
     const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_instanceSnapshots; }
+    // 硬件加速结构CPU侧输入（避免主线程从映射GPU缓冲回读慢速内存）：
+    //   m_hwTriangleVertices：与m_blasTriangles槽位一致的展开顶点（每三角形9个float：v0,v1,v2）
+    //   m_hwInstTriOffsets/Counts：与TLAS实例号对齐的三角形槽位区间
+    std::shared_ptr<const std::vector<float>> GetHwTriangleVertices() const { return m_hwTriangleVertices; }
+    const std::vector<uint32_t>& GetHwInstanceTriOffsets() const { return m_hwInstTriOffsets; }
+    const std::vector<uint32_t>& GetHwInstanceTriCounts() const { return m_hwInstTriCounts; }
     const TLASStats& GetStats() const { return m_stats; }
 
 private:
@@ -96,6 +108,10 @@ private:
     std::vector<RTVec2> m_blasUVs;
     std::vector<RTVec4> m_blasNormals;
     std::vector<RTVec4> m_blasTangents;
+    std::vector<RTVec4> m_blasPrevPositions;
+    std::shared_ptr<const std::vector<float>> m_hwTriangleVertices;
+    std::vector<uint32_t> m_hwInstTriOffsets;
+    std::vector<uint32_t> m_hwInstTriCounts;
     TLASStats m_stats;
     bool m_ready = false;
 };
@@ -125,7 +141,8 @@ public:
 
     bool IsValid() const {
         return m_tlasNodeSSBO != 0 && m_instanceSSBO != 0 && m_blasNodeSSBO != 0 &&
-               m_triangleSSBO != 0 && m_uvSSBO != 0 && m_normalSSBO != 0 && m_tangentSSBO != 0;
+               m_triangleSSBO != 0 && m_uvSSBO != 0 && m_normalSSBO != 0 && m_tangentSSBO != 0 &&
+               m_prevPosSSBO != 0;
     }
     VK::BufHandle GetTLASNodeSSBO() const { return m_tlasNodeSSBO; }
     VK::BufHandle GetInstanceSSBO() const { return m_instanceSSBO; }
@@ -134,6 +151,7 @@ public:
     VK::BufHandle GetUVSSBO() const { return m_uvSSBO; }
     VK::BufHandle GetNormalSSBO() const { return m_normalSSBO; }
     VK::BufHandle GetTangentSSBO() const { return m_tangentSSBO; }
+    VK::BufHandle GetPrevPositionSSBO() const { return m_prevPosSSBO; }
 
     size_t TLASNodeCount() const { return m_tlasNodeCount; }
     size_t InstanceCount() const { return m_instanceCount; }
@@ -162,6 +180,12 @@ public:
     void ClearSnapshotTracking();
     // 本次上传快照的实例身份（与GetInstanceSSBO中实例顺序对齐），硬件光追构建BLAS时取各实例三角形数
     const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_prevSnapshots; }
+    // 硬件加速结构构建/refit的CPU侧输入（由IO线程在SceneTLAS中预先展开，避免从映射GPU缓冲读取）
+    const std::vector<float>& GetHardwareTriangleVertices() const {
+        return m_hwVertices ? *m_hwVertices : m_emptyVerts;
+    }
+    const std::vector<uint32_t>& GetHardwareInstanceTriOffsets() const { return m_hwInstTriOffsets; }
+    const std::vector<uint32_t>& GetHardwareInstanceTriCounts() const { return m_hwInstTriCounts; }
 
 private:
     VK::BufHandle m_tlasNodeSSBO = 0;
@@ -171,6 +195,7 @@ private:
     VK::BufHandle m_uvSSBO = 0;
     VK::BufHandle m_normalSSBO = 0;
     VK::BufHandle m_tangentSSBO = 0;
+    VK::BufHandle m_prevPosSSBO = 0;
     size_t m_tlasNodeCount = 0;
     size_t m_instanceCount = 0;
     size_t m_blasNodeCount = 0;
@@ -178,6 +203,10 @@ private:
     uint64_t m_generation = 0;
     std::vector<RTInstanceSnapshot> m_prevSnapshots; // 上一次Upload的实例快照身份（随TLASBuffer生命周期）
     std::vector<mat4> m_transitionMotion;            // 本次快照每个实例的prevFromCur矩阵
+    std::shared_ptr<const std::vector<float>> m_hwVertices;
+    std::vector<uint32_t> m_hwInstTriOffsets;
+    std::vector<uint32_t> m_hwInstTriCounts;
+    std::vector<float> m_emptyVerts;
     bool m_lastTransitionRigid = false;
 };
 

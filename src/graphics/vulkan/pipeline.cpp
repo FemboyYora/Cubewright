@@ -174,7 +174,7 @@ bool CreateFullscreenPipeline(const std::string& vertPath, const std::string& fr
 
 // 内部呈现管线
 bool CreateInternalPipelines() {
-    const std::string base = Paths::ResourcePath("shaders/spv/");
+    const std::string base = Paths::ResourcePath("shaders/");
     const std::string vs = base + "vertex/screen_quad.vert.spv";
     bool ok = true;
     ok &= CreateFullscreenPipeline(vs, base + "fragment/screen_quad.frag.spv", g->copyLayout, g->swapFormat, 0, &g->pipeCopy, &g->layoutCopy);
@@ -258,23 +258,25 @@ bool CreateModelPipeline(const std::string& vertSpv, const std::string& fragSpv,
     stages[1].module = fm;
     stages[1].pName = "main";
 
-    // Vertex: Position(0), Normal(1), Tangent(3), emitColor(4), TexCoords(2)
+    // Vertex: Position(0), Normal(1), Tangent(3), emitColor(4), TexCoords(2), Joints(5), Weights(6)
     VkVertexInputBindingDescription binding{};
     binding.binding = 0;
-    binding.stride = sizeof(float) * 14;   // 56字节
+    binding.stride = sizeof(float) * 22;   // 88字节（含4骨骼索引+4权重）
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    VkVertexInputAttributeDescription attrs[5]{};
+    VkVertexInputAttributeDescription attrs[7]{};
     attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};    // Position
     attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};   // Normal
     attrs[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT, 48};      // TexCoords
     attrs[3] = {3, 0, VK_FORMAT_R32G32B32_SFLOAT, 24};   // Tangent
     attrs[4] = {4, 0, VK_FORMAT_R32G32B32_SFLOAT, 36};   // emitColor
+    attrs[5] = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 56}; // 骨骼索引（float存整数）
+    attrs[6] = {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 72}; // 骨骼权重
 
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = 5;
+    vi.vertexAttributeDescriptionCount = 7;
     vi.pVertexAttributeDescriptions = attrs;
 
     VkPipelineInputAssemblyStateCreateInfo ia{};
@@ -372,5 +374,7 @@ bool CreateModelPipeline(const std::string& vertSpv, const std::string& fragSpv,
 VkDescriptorSetLayout ModelUniformSetLayout() { return g ? g->modelUboLayout : VK_NULL_HANDLE; }
 VkDescriptorSetLayout ModelTextureSetLayout() { return g ? g->modelTexLayout : VK_NULL_HANDLE; }
 VkSampler LinearRepeatSampler() { return g ? g->samplerLinearRepeat : VK_NULL_HANDLE; }
+VkSampler LinearClampSampler() { return g ? g->samplerLinearClamp : VK_NULL_HANDLE; }
+VkSampler NearestClampSampler() { return g ? g->samplerNearestClamp : VK_NULL_HANDLE; }
 
 } // namespace Cubewright::VK

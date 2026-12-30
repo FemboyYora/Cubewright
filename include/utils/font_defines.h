@@ -54,6 +54,7 @@
 #define ICON_FA_BELL_SLASH_O "\uf1f7"   // 关闭闪烁铃铛图标(取消警告)
 #define ICON_FA_BELL_RINGING_O "\uf1f7" // 响铃闪烁铃铛图标(警告)
 #define ICON_FA_FILE              "\uf15b"   // 文件图标(文档/文件)
+#define ICON_FA_FILE_LINES        "\uf15c"   // 文本文件图标(带文字行)
 #define ICON_FA_FILE_CIRCLE_PLUS  "\ue494"   // 带加号的文件图标(添加文件/新建文档)
 #define ICON_FA_FLOPPY_DISK       "\uf0c7"   // 软盘图标(保存/存储设备)与ICON_FA_SAVE相同
 #define ICON_FA_POWER_OFF         "\uf011"   // 电源关闭图标(关机/退出)

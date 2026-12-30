@@ -47,7 +47,7 @@ public:
     // Model*，失败传nullptr。返回任务id（可供QueryAsyncLoadProgress查询进度；失败/未启动返回0）。
     static uint64_t LoadArchiveModelAsync(const string& sceneDir, const Scenes::ArchiveModel& entry,
                                           std::function<void(::Cubewright::Model*)> onDone);
-    // 运行期异步模型加载进度（IO解析 + 主线程分帧网格上传）
+    // 运行期异步模型加载进度（IO解析+主线程分帧网格上传）
     struct AsyncLoadProgress {
         bool found = false;   // 任务仍在进行中
         bool ioDone = false;  // IO解析完成（开始GPU分帧上传）

@@ -1,6 +1,6 @@
 // include/ui/dialogs/new_scene_dialog.h
 // “新建场景 / 编辑场景”模态对话框：填写场景名称（必填）、作者/描述（选填），选择并预览场景预览图。
-//  - 新建：在resources/scenes/下创建最小场景存档（<id>.cwscene + 可选预览图）
+//  - 新建：在resources/scenes/下创建最小场景存档（<id>.cwscene +可选预览图）
 //  - 编辑：预填指定场景的meta，保存后写回该场景的.cwscene（可选替换/移除预览图）
 #pragma once
 #include "resources/fwd.h"

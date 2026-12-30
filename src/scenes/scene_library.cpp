@@ -4,6 +4,7 @@
 #include "scenes/scene_library.h"
 #include "scenes/scene_archive.h"
 #include "loaders/model_initer.h"
+#include "scripting/script_system.h"
 
 namespace fs = std::filesystem;
 
@@ -55,7 +56,6 @@ void SceneLibrary::ParseScene(const fs::path& sceneDir) {
     info.name = archive->meta.name;
     info.description = archive->meta.description;
     info.author = archive->meta.author;
-    info.icon = archive->meta.icon;
     info.previewImage = archive->meta.preview;
     info.resourcePath = sceneDir.string();
     info.archive = archive;
@@ -123,6 +123,7 @@ void SceneLibrary::SwitchTo(const string& sceneID) {
     if (!PrepareScene(sceneID)) return;
     try {
         MIL::InitModels();
+        Scripting::ScriptSystem::StartScene(m_currentScene);
     } catch (const std::exception& e) {
         std::cerr << "场景初始化失败: " << sceneID << " - " << e.what() << std::endl;
         m_currentScene = nullptr;

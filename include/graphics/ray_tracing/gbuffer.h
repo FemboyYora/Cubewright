@@ -18,13 +18,15 @@
 //            （有限值，避免INF；按NRD约定abs(viewZ)>=denoisingRange视为跳过降噪）
 //       对应NRD：IN_VIEWZ（viewZScale=1；denoisingRange=相机远平面）
 //   G2 Motion           VK_FORMAT_R16G16B16A16_SFLOAT
-//       -xy:非抖动2.5D屏幕空间运动向量（像素单位，prevUv-curUv，old=new+mv）
-//       -z:2.5D深度差（天空/未命中写0）。NRD内部以abs(viewZ)为正前方距离并计算
-//             viewZ_prev=viewZ+mv.z；本工程视图空间前方为负，故写viewZ_cur-viewZ_prev
-//             （带符号差，等价于|viewZ_prev|-|viewZ_cur|，并按motionVectorScale.z=1传入）
+//       -xy:屏幕空间运动向量（像素单位，prevUv-curUv，old=new+mv），供后处理运动模糊使用
+//       -z:2.5D视图空间深度差viewZ_prev - viewZ
 //       -w:保留（当前写0）
-//       对应NRD：IN_MV（2.5D；isMotionVectorInWorldSpace=false，
-//                         motionVectorScale = {1/width, 1/height, 1}）
+//   G4 NrdMotion        VK_FORMAT_R16G16B16A16_SFLOAT（独立存储图像，不占G-buffer编号）
+//       -xyz:世界空间运动向量Xprev - X（物体/顶点真实位移；静态几何为0，相机运动由NRD用矩阵自行处理）
+//       -w:保留
+//       对应NRD：IN_MV（3D世界空间模式：isMotionVectorInWorldSpace=true，motionVectorScale={1,1,1}）。
+//       相对屏幕空间2.5D模式的优点：相机运动不再参与逐像素投影，避免移动相机时因抖动/斜视角
+//       深度梯度导致的运动向量误差与NRD历史大面积误拒（表现为移动视角时整屏噪点/黑点）。
 //   G3 Albedo           VK_FORMAT_R16G16B16A16_SFLOAT
 //       -rgb:主命中线性漫反射反照率（材质diffuse或已线性化纹理RGB），供材质解调与边缘停止
 //       -a:主命中掩码（1=命中几何，0=天空/未命中）

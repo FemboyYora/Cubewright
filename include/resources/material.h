@@ -22,6 +22,8 @@ public:
     float metallic = 0.0f;
     float roughness = 0.5f;
     float opacity = 1.0f;
+    // 为true时baseColor作为乘色tint与基础色贴图相乘（模型Lua颜色覆盖用；默认行为保持旧资产不变）
+    bool baseColorOverride = false;
 
     // ---- 高级PBR参数（光栅近似与路径追踪物理BSDF共享同一语义） ----
     float ior = 1.5f;                    // 折射率（玻璃/透射材质，1.0..2.5）
@@ -53,6 +55,7 @@ public:
     TexturePtr reflectionMap;
     TexturePtr emissiveMap;
     bool normalMapIsHeight = false;      // map_Bump指向灰度高程/凹凸图而非切线空间法线图
+    bool normalMapHasHeightAlpha = false; // normalMap为切线空间法线图，alpha通道附带POM灰度高程(1=凸起顶面)
 
     // 粗糙度与Phong/Blinn指数的互换（光栅光照库与旧资产兼容用）
     static float RoughnessFromShininess(float shininess) {

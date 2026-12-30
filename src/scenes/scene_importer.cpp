@@ -134,7 +134,7 @@ bool ImportScenePackage(const string& manifestFile, const string& scenesRoot,
         return false;
     }
     const json& metaIn = doc["meta"];
-    for (const char* key : {"name", "author", "description", "version", "icon", "preview"}) {
+    for (const char* key : {"name", "author", "description", "version", "preview"}) {
         if (metaIn.contains(key) && !metaIn[key].is_string()) {
             error = string("meta.") + key + " 应为字符串";
             return false;
@@ -151,8 +151,6 @@ bool ImportScenePackage(const string& manifestFile, const string& scenesRoot,
     string version = TrimCopy(metaStr("version"));
     if (version.empty()) version = "1.0.0";
     const string previewRelRaw = NormalizeJsonPath(TrimCopy(metaStr("preview")));
-    string iconRelRaw = NormalizeJsonPath(TrimCopy(metaStr("icon")));
-    if (iconRelRaw.empty()) iconRelRaw = previewRelRaw;
 
     json metaOut = json::object();
     metaOut["name"] = name;
@@ -173,7 +171,6 @@ bool ImportScenePackage(const string& manifestFile, const string& scenesRoot,
         metaOut["tags"] = metaIn["tags"];
     }
     metaOut["preview"] = previewRelRaw;
-    metaOut["icon"] = iconRelRaw;
 
     // ---- 目标目录id（唯一）----
     std::error_code ec;
@@ -253,7 +250,7 @@ bool ImportScenePackage(const string& manifestFile, const string& scenesRoot,
         }
     }
 
-    // 自动纳入清单引用的必需文件：meta.preview / meta.icon / models[].path / models[].icon_path
+    // 自动纳入清单引用的必需文件：meta.preview / models[].path / models[].icon_path
     auto requireRef = [&](const string& rel, const string& what) -> bool {
         if (TrimCopy(rel).empty()) return true;
         string failMsg;
@@ -264,15 +261,48 @@ bool ImportScenePackage(const string& manifestFile, const string& scenesRoot,
         return true;
     };
     if (!requireRef(previewRelRaw, "meta.preview")) return false;
-    if (!requireRef(iconRelRaw, "meta.icon")) return false;
     if (doc.contains("models") && doc["models"].is_array()) {
         for (size_t i = 0; i < doc["models"].size(); ++i) {
             const json& m = doc["models"][i];
             if (!m.is_object()) continue;
-            if (m.contains("path") && m["path"].is_string() &&
+            const bool isPrefabRef = m.contains("prefab") && m["prefab"].is_string() &&
+                                     !TrimCopy(m["prefab"].get<string>()).empty();
+            if (!isPrefabRef && m.contains("path") && m["path"].is_string() &&
                 !requireRef(m["path"].get<string>(), "models[" + std::to_string(i) + "].path")) return false;
             if (m.contains("icon_path") && m["icon_path"].is_string() &&
                 !requireRef(m["icon_path"].get<string>(), "models[" + std::to_string(i) + "].icon_path")) return false;
+        }
+    }
+    // 场景脚本入口与模块列表同样属于必需资源，导出/导入场景时一并收集
+    if (doc.contains("scripts") && doc["scripts"].is_object()) {
+        const json& sc = doc["scripts"];
+        if (sc.contains("entry") && sc["entry"].is_string() &&
+            !requireRef(sc["entry"].get<string>(), "scripts.entry")) return false;
+        if (sc.contains("modules") && sc["modules"].is_array()) {
+            for (size_t i = 0; i < sc["modules"].size(); ++i) {
+                if (!sc["modules"][i].is_string()) continue;
+                if (!requireRef(sc["modules"][i].get<string>(),
+                                "scripts.modules[" + std::to_string(i) + "]")) return false;
+            }
+        }
+    }
+
+    // 场景脚本与场景专用动画目录：整目录纳入导出/导入（组件脚本数量不定，按目录自动收集）
+    for (const char* sub : {"scripts", "animations"}) {
+        const fs::path dir = manifestDir / sub;
+        std::error_code sec;
+        if (!fs::exists(dir, sec) || !fs::is_directory(dir, sec) || sec) continue;
+        std::error_code itEc;
+        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, itEc), end;
+             !itEc && it != end; it.increment(itEc)) {
+            std::error_code fec;
+            if (!it->is_regular_file(fec) || fec) continue;
+            std::error_code relEc;
+            const fs::path rel = fs::relative(it->path(), manifestDir, relEc);
+            if (relEc || rel.empty()) continue;
+            const string relStr = rel.generic_string();
+            if (relStr.empty() || relStr == ".." || relStr.rfind("../", 0) == 0) continue;
+            if (!requireRef(relStr, relStr)) return false;
         }
     }
 

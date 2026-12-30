@@ -162,7 +162,7 @@ void ParalistArea::ColorSection() {
     }
 }
 
-// 几何体材质参数组：快速材质预设 + 反射/折射/透光/清漆/绒面/毛绒等细节滑条
+// 几何体材质参数组：快速材质预设+反射/折射/透光/清漆/绒面/毛绒等细节滑条
 void ParalistArea::MaterialSection() {
     const Prefabs::PresetEntry* entry = CurrentEntry();
     if (!entry || entry->category != 1) return;

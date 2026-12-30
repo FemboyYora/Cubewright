@@ -1,5 +1,5 @@
 // src/ui/dialogs/new_scene_dialog.cpp
-// 新建场景对话框：响应式表单 + 预览图选择/预览；确认后在resources/scenes/<id>/生成<id>.cwscene。
+// 新建场景对话框：响应式表单+预览图选择/预览；确认后在resources/scenes/<id>/生成<id>.cwscene。
 #include "pch.h"
 #include "ui/dialogs/new_scene_dialog.h"
 #include "ui/theme.h"
@@ -322,7 +322,6 @@ bool NewSceneDialog::TrySaveEdit() {
     meta["author"] = author;
     meta["description"] = desc;
     meta["preview"] = newPreviewRel;
-    meta["icon"] = newPreviewRel;
 
     // 先删除被替换/移除的旧预览文件（仅当旧路径不再被meta引用），再扫描assets写盘
     const string oldPreview = archive->meta.preview;
@@ -345,7 +344,6 @@ bool NewSceneDialog::TrySaveEdit() {
     archive->meta.author = author;
     archive->meta.description = desc;
     archive->meta.preview = newPreviewRel;
-    archive->meta.icon = newPreviewRel;
     for (const auto& [sceneKey, scenePtr] : Scenes::Library().All()) {
         if (scenePtr && scenePtr->GetSceneInfo().archive.get() == archive) scenePtr->SyncInfoFromArchive();
     }
@@ -405,7 +403,7 @@ bool NewSceneDialog::TryCreate() {
         return false;
     };
 
-    // 可选预览图：复制到场景目录并保持原扩展名（meta.preview / meta.icon指向它）
+    // 可选预览图：复制到场景目录并保持原扩展名（meta.preview指向它）
     string previewRel;
     if (!s_PreviewPath.empty() && !s_PreviewTex) return failCleanup("new_scene.err_preview_load");
     if (!s_PreviewPath.empty()) {
@@ -417,6 +415,82 @@ bool NewSceneDialog::TryCreate() {
         if (ec) return failCleanup("new_scene.err_preview_copy");
     }
 
+    // 默认棋盘地板：从共享模板复制到场景models/checker_floor/（新场景自带UE风格棋盘地板）
+    json defaultModels = json::array();
+    {
+        const fs::path floorTemplate = fs::path(PREFAB_PATH) / "CheckerFloor";
+        std::error_code floorEc;
+        if (fs::is_regular_file(floorTemplate / "floor.obj", floorEc)) {
+            const fs::path dstDir = sceneDir / "models" / "checker_floor";
+            fs::create_directories(dstDir / "textures", ec);
+            if (ec) return failCleanup("new_scene.err_create");
+            const char* floorFiles[][2] = {
+                {"floor.obj", "floor.obj"},
+                {"floor.mtl", "floor.mtl"},
+                {"preview.png", "preview.png"},
+                {"textures/checker.png", "textures/checker.png"},
+            };
+            for (const auto& f : floorFiles) {
+                std::error_code copyEc;
+                fs::copy_file(floorTemplate / f[0], dstDir / f[1], fs::copy_options::overwrite_existing, copyEc);
+                if (copyEc) {
+                    std::cerr << "[NewScene] 复制默认棋盘地板失败: " << (floorTemplate / f[0]).generic_string() << std::endl;
+                    return failCleanup("new_scene.err_create");
+                }
+            }
+            defaultModels.push_back(json{
+                {"id", "checker_floor"},
+                {"name", "棋盘地板"},
+                {"type", "model.scene"},
+                {"path", "models/checker_floor/floor.obj"},
+                {"icon_path", "models/checker_floor/preview.png"},
+                {"description", "默认棋盘格地板（40m×40m，每格2m）."},
+                {"shaders", {{"vertex", "model/generic.slang"}, {"fragment", "model/generic.slang"}}},
+                {"transform", {{"position", {0.0f, 0.0f, 0.0f}}, {"rotation", {0.0f, 0.0f, 0.0f}}, {"scale", {1.0f, 1.0f, 1.0f}}}},
+            });
+        } else {
+            std::cerr << "[NewScene] 未找到默认棋盘地板模板: " << floorTemplate.generic_string() << std::endl;
+        }
+    }
+
+    // 默认方向光：以预制体实例形式加入prefabs[]（presetIndex=3为内置方向光），
+    // 加载时由预制体系统重建，因此会直接出现在编辑面板的“预制体”列表中并可编辑/删除。
+    // 参数换算：diffuse=baseColor*intensity/10，ambient=lightAmbient*intensity/10。
+    json defaultPrefabs = json::array();
+    defaultPrefabs.push_back(json{
+        {"id", "dir_light_1"},
+        {"name", "太阳光"},
+        {"type", "prefab.light.dir"},
+        {"presetIndex", 3},
+        {"params", {
+            {"position", {10.0f, 20.0f, 10.0f}},
+            {"absolutePos", true},
+            {"rotation", {0.0f, 0.0f, 0.0f}},
+            {"lightDirection", {-0.45f, -1.0f, -0.35f}},
+            {"scale", {1.0f, 1.0f, 1.0f}},
+            {"baseColor", {1.0f, 0.9310345f, 0.8103448f, 1.0f}},
+            {"emission", {0.0f, 0.0f, 0.0f}},
+            {"emissionStrength", 0.0f},
+            {"intensity", 29.0f},
+            {"lightSize", {2.0f, 2.0f}},
+            {"lightConstant", 1.0f},
+            {"lightLinear", 0.09f},
+            {"lightQuadratic", 0.032f},
+            {"spotCutOff", 15.0f},
+            {"spotOuterCutOff", 25.0f},
+            {"lightAmbient", {0.3275862f, 0.3620690f, 0.4137931f}},
+            {"metallic", 0.0f},
+            {"roughness", 0.24f},
+            {"specular", 0.5f},
+            {"transmission", 0.0f},
+            {"ior", 1.5f},
+            {"clearcoat", 0.0f},
+            {"sheen", 0.0f},
+            {"fur", 0.0f},
+        }},
+        {"description", "模拟太阳的默认方向光，照亮新场景（白天）."},
+    });
+
     json doc = {
         {"schema", "cubewright.cwscene/1"},
         {"id", id},
@@ -425,7 +499,6 @@ bool NewSceneDialog::TryCreate() {
             {"description", desc},
             {"author", author},
             {"version", "1.0.0"},
-            {"icon", previewRel},
             {"preview", previewRel},
         }},
         {"defaults", {
@@ -435,9 +508,9 @@ bool NewSceneDialog::TryCreate() {
                 {"attributes", {{"movement_speed", 5.0f}, {"mouse_sensitivity", 0.1f}, {"fov", 70.0f}}},
             }},
         }},
-        {"models", json::array()},
+        {"models", defaultModels},
         {"lights", json::array()},
-        {"prefabs", json::array()},
+        {"prefabs", defaultPrefabs},
     };
     // 场景文件即<id>.cwscene（包含完整场景数据与assets文件列表）
     {
@@ -489,7 +562,7 @@ void NewSceneDialog::Render() {
         const float W = psize.x, H = psize.y;
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // 实时重名校验：输入名称与其它已有场景重名时，输入框红框 + 下方提示，并禁用创建/保存按钮
+        // 实时重名校验：输入名称与其它已有场景重名时，输入框红框+下方提示，并禁用创建/保存按钮
         const string dupName = FindDuplicateSceneName(s_NameBuf, s_EditMode ? s_EditSceneDir : string());
         const bool nameDuplicate = !dupName.empty();
 
@@ -616,7 +689,7 @@ void NewSceneDialog::Render() {
         // 1:1预览框（场景预览图与主菜单卡片/预览面板一致使用方形图）：优先占满右栏宽度，空间不足时按高度收缩并水平居中
         float boxW = rightW - pp * 2.0f;
         float boxH = boxW;
-        // 预留：标题(54) + 间距(14) + 按钮(44) + 间距(10) + 信息行(infoTextH) + 底部留白(14)
+        // 预留：标题(54) +间距(14) +按钮(44) +间距(10) +信息行(infoTextH) +底部留白(14)
         const float reservedH = US::S(54.0f + 14.0f + 44.0f + 10.0f + 14.0f) + infoTextH + US::S(4.0f);
         const float maxBoxH = contentH - reservedH;
         if (maxBoxH > US::S(40.0f) && boxH > maxBoxH) {
@@ -646,7 +719,7 @@ void NewSceneDialog::Render() {
                                     IM_COL32_WHITE, US::S(6.0f));
             }
         } else {
-            // 空状态：居中图标 + 提示（提示按预览框宽度自动换行，避免英文文案超出方框）
+            // 空状态：居中图标+提示（提示按预览框宽度自动换行，避免英文文案超出方框）
             const float iconSize = US::S(40.0f);
             const ImVec2 iconDim = ImGui::GetFont()->CalcTextSizeA(iconSize, FLT_MAX, 0.0f, ICON_FA_IMAGE);
             const ImVec2 c = ImVec2(boxMin.x + boxW * 0.5f, boxMin.y + boxH * 0.5f);

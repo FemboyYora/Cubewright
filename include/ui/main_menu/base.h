@@ -8,7 +8,7 @@ class MainMenuBase {
 protected:
     // 使用与现有代码兼容的SceneItem定义
     struct SceneItem {
-        string name, description, path, author, icon, previewImage;
+        string name, description, path, author, previewImage;
         std::shared_ptr<Texture> preview;
     };
     
@@ -27,9 +27,10 @@ protected:
     static constexpr float CARD_SPACING_Y = 5.0f;
 
     // 窗口尺寸和间距
-    static constexpr float SELECTION_WIDTH_RATIO = 0.25f;
-    static constexpr float PREVIEW_WIDTH_RATIO = 0.5f;
+    static constexpr float SELECTION_WIDTH_RATIO = 0.36f;
+    static constexpr float PREVIEW_WIDTH_RATIO = 0.56f;
     static constexpr float WINDOW_SPACING = 30.0f;
+    static constexpr float PANEL_TOP_RATIO = 0.26f;
 };
 }
 using MainMenuBase = Cubewright::UI::MainMenu::MainMenuBase;

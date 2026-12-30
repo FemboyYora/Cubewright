@@ -52,6 +52,8 @@ public:
     );
 
     void TeleportTo(const vec3& position, float height_offset);
+    // 直接设置相机位置与朝向（yaw/pitch为角度）并更新朝向向量；不触发光追历史切断，供玩家控制器逐帧跟随使用
+    void SetPose(const vec3& position, float yaw, float pitch);
     // 重置到指定位置与朝向（yaw/pitch为角度），场景加载时恢复初始视角
     void ResetTo(const vec3& position, float yaw, float pitch);
 

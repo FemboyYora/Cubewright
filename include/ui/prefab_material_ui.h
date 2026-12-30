@@ -1,5 +1,5 @@
 // include/ui/prefab_material_ui.h
-// 共享 UI：几何体预制体材质预设与细节参数控件、光源衰减/聚光参数控件。
+// 共享UI：几何体预制体材质预设与细节参数控件、光源衰减/聚光参数控件。
 // 同时供预设库右侧参数区与编辑面板-预制体详情页复用，保证两处编辑项一致。
 #pragma once
 #include <algorithm>
@@ -9,7 +9,7 @@
 
 namespace Cubewright::UI::PrefabUI {
 
-// 应用材质快速预设（0无/默认 1金属 2玻璃 3毛绒 4清漆 5镜面 6哑光）
+// 应用材质快速预设（0无/默认1金属2玻璃3毛绒4清漆5镜面6哑光）
 inline void ApplyMaterialPreset(Prefabs::PresetParams& p, int which) {
     // 先恢复为默认基础材质，再按预设覆盖（"无"即回到默认值）
     p.metallic = 0.0f;
@@ -48,8 +48,8 @@ inline void ApplyMaterialPreset(Prefabs::PresetParams& p, int which) {
     }
 }
 
-// 单行参数控件（须在已设置的 2 列表格内调用）：左侧标签列、右侧滑条占满剩余宽度。
-// 避免 SliderFloat 自带标签绘制在滑条右侧被窄面板裁掉的问题。
+// 单行参数控件（须在已设置的2列表格内调用）：左侧标签列、右侧滑条占满剩余宽度。
+// 避免SliderFloat自带标签绘制在滑条右侧被窄面板裁掉的问题。
 inline bool LabeledSliderRow(const char* label, const char* id, float* value,
                              float minV, float maxV, const char* fmt) {
     ImGui::TableNextRow();
@@ -70,7 +70,7 @@ inline float MaxLabelWidth(const char* const* keys, int count) {
     return w;
 }
 
-// 几何体材质参数：快速预设按钮 + 细节滑条（金属度/粗糙度/反射/透光/折射率/清漆/绒面/毛绒）
+// 几何体材质参数：快速预设按钮+细节滑条（金属度/粗糙度/反射/透光/折射率/清漆/绒面/毛绒）
 inline bool DrawPrimitiveMaterialControls(Prefabs::PresetParams& p) {
     bool changed = false;
     const char* presetKeys[7] = {

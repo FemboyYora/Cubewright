@@ -55,6 +55,10 @@ void TLASBuffer::Release() {
     del(m_uvSSBO);
     del(m_normalSSBO);
     del(m_tangentSSBO);
+    del(m_prevPosSSBO);
+    m_hwVertices.reset();
+    m_hwInstTriOffsets.clear();
+    m_hwInstTriCounts.clear();
     m_tlasNodeCount = 0;
     m_instanceCount = 0;
     m_blasNodeCount = 0;
@@ -96,30 +100,49 @@ void TLASBuffer::Upload(const SceneTLAS& tlas) {
         m_prevSnapshots = snaps;
     }
 
-    Release();
     // 即使本次为空也取新代际，确保任何上传事件都能被观察者识别为新的快照
     m_generation = s_nextTlasGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (tlas.IsEmpty()) return;
+    if (tlas.IsEmpty()) {
+        Release();
+        return;
+    }
     if (!VK::IsReady()) return;
 
     const auto start = std::chrono::steady_clock::now();
 
+    // 缓冲复用：尺寸足够的旧缓冲直接原地更新（避免动画每帧创建/销毁8个VK缓冲）；
+    // 尺寸不足或首次时重建。
     auto upload = [](VK::BufHandle& id, const void* data, size_t bytes) {
         if (bytes == 0 || data == nullptr) return;
+        if (id && VK::GetBufferSize(id) >= bytes) {
+            VK::UpdateBuffer(id, data, bytes);
+            return;
+        }
+        if (id) VK::DestroyBuffer(id);
         id = VK::CreateStorageBuffer(data, bytes);
     };
 
-    // binding0:TLAS节点（64字节Aila&Laine节点）
+    // binding0:TLAS节点（64字节Aila&Laine节点）；硬件光追模式下无CPU节点，写入占位节点保持描述符有效
     const std::vector<RTBVHNode>& tlasNodes = tlas.GetTLASNodes();
-    upload(m_tlasNodeSSBO, tlasNodes.data(), tlasNodes.size() * sizeof(RTBVHNode));
+    if (!tlasNodes.empty()) {
+        upload(m_tlasNodeSSBO, tlasNodes.data(), tlasNodes.size() * sizeof(RTBVHNode));
+    } else {
+        const RTBVHNode placeholder{};
+        upload(m_tlasNodeSSBO, &placeholder, sizeof(placeholder));
+    }
 
     // binding1:实例表（uvec4：nodeOffset,triOffset,id,pad）
     const std::vector<RTInstance>& instances = tlas.GetInstances();
     upload(m_instanceSSBO, instances.data(), instances.size() * sizeof(RTInstance));
 
-    // binding2:BLAS节点
+    // binding2:BLAS节点（硬件光追模式无CPU节点时同上使用占位节点）
     const std::vector<RTBVHNode>& blasNodes = tlas.GetBLASNodes();
-    upload(m_blasNodeSSBO, blasNodes.data(), blasNodes.size() * sizeof(RTBVHNode));
+    if (!blasNodes.empty()) {
+        upload(m_blasNodeSSBO, blasNodes.data(), blasNodes.size() * sizeof(RTBVHNode));
+    } else {
+        const RTBVHNode placeholder{};
+        upload(m_blasNodeSSBO, &placeholder, sizeof(placeholder));
+    }
 
     // binding3:BLAS三角形（每三角形3个RTVec4：v0/e1/e2）
     const std::vector<RTVec4>& triangles = tlas.GetTriangles();
@@ -146,11 +169,22 @@ void TLASBuffer::Upload(const SceneTLAS& tlas) {
         const RTVec4 zero[3] = {};
         upload(m_tangentSSBO, zero, sizeof(zero));
     }
+    // 路径追踪binding29:BLAS角点上一帧世界坐标（逐顶点运动向量，支持蒙皮/morph/刚体）
+    const std::vector<RTVec4>& prevPos = tlas.GetTrianglePrevPositions();
+    if (!prevPos.empty()) {
+        upload(m_prevPosSSBO, prevPos.data(), prevPos.size() * sizeof(RTVec4));
+    } else {
+        const RTVec4 zero[3] = {};
+        upload(m_prevPosSSBO, zero, sizeof(zero));
+    }
 
     m_tlasNodeCount = tlasNodes.size();
     m_instanceCount = instances.size();
     m_blasNodeCount = blasNodes.size();
     m_triangleCount = triangles.size() / 3;
+    m_hwVertices = tlas.GetHwTriangleVertices();
+    m_hwInstTriOffsets = tlas.GetHwInstanceTriOffsets();
+    m_hwInstTriCounts = tlas.GetHwInstanceTriCounts();
 
     if (DEBUG_INFO_LV > 0) {
         const double uploadMs = std::chrono::duration<double, std::milli>(
