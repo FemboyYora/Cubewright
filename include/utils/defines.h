@@ -26,8 +26,10 @@
 #define CSH_PATH (Cubewright::Paths::ResourcePath("shaders/compute/"))
 #define PTX_PATH (Cubewright::Paths::ResourcePath("shaders/ptx/"))
 
-// 场景配置文件
-#define SCENE_CONF_PATH (Cubewright::Paths::ResourcePath("scenes/"))
+// 项目根目录（默认位于用户文档目录，可在设置中修改；项目为独立的.cwproj内容包）
+#define PROJECT_DIR (Cubewright::Paths::ProjectsDir())
+#define PROJECT_FILE_EXT ".cwproj"
+#define PROJECT_SCHEMA "cubewright.cwproj/1"
 
 // π单精度
 #define FLOAT_PI 3.1415926535f

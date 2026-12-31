@@ -8,8 +8,8 @@
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "utils/defines.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "prefabs/light_loader.h"
 #include "prefabs/preset_registry.h"
 #include "ui/ui_system.h"
@@ -31,7 +31,7 @@ static timepoint_steady s_ParallelStart;
 
 // 场景模型条目引用共享预制体时：读取resources/prefabs/<prefab>/config.json，
 // 把模型路径/图标/描述以及config.json中的基础缩放/旋转调整叠加到模型配置上。
-static void ApplyPrefabReference(const Scenes::ArchiveModel& m, Utils::ModelConfig& config) {
+static void ApplyPrefabReference(const Projects::ArchiveModel& m, Utils::ModelConfig& config) {
     const fs::path prefabDir = fs::path(PREFAB_PATH) / m.prefab;
     std::error_code ec;
     if (!fs::is_directory(prefabDir, ec) || ec) return;
@@ -79,7 +79,7 @@ static void ApplyPrefabReference(const Scenes::ArchiveModel& m, Utils::ModelConf
 }
 
 // 把场景存档models[]条目转换为运行时模型加载配置（baseDir为场景目录+ "/"）
-static Utils::ModelConfig MakeConfigFromArchive(const Scenes::ArchiveModel& m, const string& baseDir) {
+static Utils::ModelConfig MakeConfigFromArchive(const Projects::ArchiveModel& m, const string& baseDir) {
     Utils::ModelConfig config;
     config.id = m.id;
     config.name = m.name;
@@ -103,7 +103,7 @@ static Utils::ModelConfig MakeConfigFromArchive(const Scenes::ArchiveModel& m, c
 // 光追几何+BVH后台构建任务：IO线程写入CPU结果，主线程在done==true后接管
 struct Loaders::ModelRTBuildJob {
     RT::GeometrySnapshot geometry;
-    RT::SceneTLAS tlas;
+    RT::GeometryTLAS tlas;
     std::atomic<bool> done{false};
     bool ok = false;         // 构建成功（在done的release之前写入）
     bool cancelled = false;  // 因取消标志提前退出
@@ -137,12 +137,12 @@ bool MIL::BeginLoad() {
     if (s_LoadBegun) return true;
 
     // 检查场景库是否已加载并选中场景
-    if (!Scenes::Library().Current()) {
-        throw std::runtime_error("场景未初始化");
+    if (!Projects::Library().Current()) {
+        throw std::runtime_error("项目未初始化");
     }
-    Scenes::Scene* scene = Scenes::Library().Current();
-    if (!scene) {
-        throw std::runtime_error("场景未初始化");
+    Projects::Project* project = Projects::Library().Current();
+    if (!project) {
+        throw std::runtime_error("项目未初始化");
     }
 
     s_LoadStart = steady_clock::now();
@@ -166,9 +166,9 @@ bool MIL::BeginLoad() {
     s_ModelsDoneTime = {};
     s_RTDoneTime = {};
 
-    const auto& info = scene->GetSceneInfo();
-    // 场景模型来自场景文件（.cwscene）的models[]
-    if (const Scenes::SceneArchive* archive = info.archive.get()) {
+    const auto& info = project->GetProjectInfo();
+    // 项目模型来自项目文件（.cwproj）的models[]
+    if (const Projects::ProjectArchive* archive = info.archive.get()) {
         for (const auto& m : archive->models) {
             // 上次保存时处于“已卸载”状态的模型不参与加载：条目仍保留在模型列表，可手动重新加载
             if (!m.loaded) continue;
@@ -261,8 +261,8 @@ void MIL::StartRayTracingBuild() {
     s_RTStage = 0;
     s_RTJob.reset();
 
-    auto* scene = Scenes::Library().Current();
-    if (!scene) {
+    auto* project = Projects::Library().Current();
+    if (!project) {
         s_RTStage = 2; // 无场景：跳过光追阶段
         s_RTDoneTime = steady_clock::now();
         return;
@@ -320,7 +320,7 @@ bool MIL::PollRayTracingBuild() {
     if (s_RTStage == 2) return true;
     if (!s_RTJob || !s_RTJob->done.load(std::memory_order_acquire)) return false;
 
-    auto* scene = Scenes::Library().Current();
+    auto* project = Projects::Library().Current();
 
     const bool ok = s_RTJob->ok;
     const bool cancelled = s_RTJob->cancelled;
@@ -331,11 +331,11 @@ bool MIL::PollRayTracingBuild() {
 
     bool uploaded = false;
     double uploadMs = 0.0;
-    if (scene && ok && !cancelled && !s_CancelFlag.load()) {
+    if (project && ok && !cancelled && !s_CancelFlag.load()) {
         // 主线程接管IO线程构建好的CPU结果（不触碰GPU），随后创建/填充节点与三角形SSBO
         const auto uploadStart = steady_clock::now();
-        scene->GetGeometryUpdater().Install(std::move(s_RTJob->geometry), std::move(s_RTJob->tlas));
-        uploaded = scene->GetGeometryUpdater().Upload();
+        project->GetGeometryUpdater().Install(std::move(s_RTJob->geometry), std::move(s_RTJob->tlas));
+        uploaded = project->GetGeometryUpdater().Upload();
         uploadMs = std::chrono::duration<double, std::milli>(steady_clock::now() - uploadStart).count();
     }
 
@@ -388,27 +388,27 @@ void MIL::EndLoad() {
                   << " ms" << std::endl;
     }
 
-    auto* scene = Scenes::Library().Current();
+    auto* project = Projects::Library().Current();
 
     if (s_RTStage != 2) {
-        if (scene) scene->GetGeometryUpdater().BuildBlocking();
+        if (project) project->GetGeometryUpdater().BuildBlocking();
         s_RTDoneTime = steady_clock::now();
         s_RTStage = 2;
     }
 
-    if (scene) {
-        const auto& info = scene->GetSceneInfo();
-        // 场景灯光来自场景文件（.cwscene）的lights[]（解析时已转换为运行时加载器可读的扁平条目）
-        if (const Scenes::SceneArchive* archive = info.archive.get()) {
+    if (project) {
+        const auto& info = project->GetProjectInfo();
+        // 项目灯光来自项目文件（.cwproj）的lights[]（解析时已转换为运行时加载器可读的扁平条目）
+        if (const Projects::ProjectArchive* archive = info.archive.get()) {
             json lightsArr = json::array();
             for (const auto& l : archive->lights) lightsArr.push_back(l.loaderEntry);
             auto lightResult = Prefabs::LoadLightsFromJson(lightsArr);
 
-            for (auto* light : lightResult.dirLights) scene->AddDirLight(light);
-            for (auto* light : lightResult.pointLights) scene->AddPointLight(light);
-            for (auto* light : lightResult.spotLights) scene->AddSpotLight(light);
-            for (auto* light : lightResult.skyLights) scene->AddSkyLight(light);
-            for (auto* light : lightResult.areaLights) scene->AddAreaLight(light);
+            for (auto* light : lightResult.dirLights) project->AddDirLight(light);
+            for (auto* light : lightResult.pointLights) project->AddPointLight(light);
+            for (auto* light : lightResult.spotLights) project->AddSpotLight(light);
+            for (auto* light : lightResult.skyLights) project->AddSkyLight(light);
+            for (auto* light : lightResult.areaLights) project->AddAreaLight(light);
         }
     }
     const auto lightsDone = steady_clock::now();
@@ -418,7 +418,7 @@ void MIL::EndLoad() {
     const auto panelDone = steady_clock::now();
     std::cout << "[PERF]   面板阶段: " << std::chrono::duration_cast<millisec>(panelDone - lightsDone).count() << " ms" << std::endl;
 
-    glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Captured);
 
     s_isInitPhase = false;
     const auto loadMs = std::chrono::duration_cast<millisec>(steady_clock::now() - s_LoadStart).count();
@@ -548,9 +548,9 @@ void MIL::LoadPrefabModelAsync(const string& objPath, const Utils::ModelConfig& 
     StartAsyncModelLoad(objPath, config, std::move(onDone), true);
 }
 
-uint64_t MIL::LoadArchiveModelAsync(const string& sceneDir, const Scenes::ArchiveModel& entry,
+uint64_t MIL::LoadArchiveModelAsync(const string& projectDir, const Projects::ArchiveModel& entry,
                                     std::function<void(::Cubewright::Model*)> onDone) {
-    const Utils::ModelConfig config = MakeConfigFromArchive(entry, sceneDir + "/");
+    const Utils::ModelConfig config = MakeConfigFromArchive(entry, projectDir + "/");
     const string fullPath = config.baseDir + config.path;
     std::error_code ec;
     if (!fs::is_regular_file(fs::path(fullPath), ec) || ec) {

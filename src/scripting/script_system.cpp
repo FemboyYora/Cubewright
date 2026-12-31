@@ -1,7 +1,7 @@
 // src/scripting/script_system.cpp
 // 场景Lua 5.4脚本系统实现：
-//   - 场景加载完成后加载 <scene>/scripts/main.lua（入口可返回含生命周期的表，或直接定义全局函数）
-//   - 暴露全局Vec3 / Transform（Lua引导代码）、Scene / input / Time与Model用户数据
+//   - 场景加载完成后加载 <project>/scripts/main.lua（入口可返回含生命周期的表，或直接定义全局函数）
+//   - 暴露全局Vec3 / Transform（Lua引导代码）、Project / input / Time与Model用户数据
 //   - 所有pcall包裹并带traceback，脚本错误只记录日志，不使引擎崩溃
 #include "pch.h"
 #include "scripting/script_system.h"
@@ -11,9 +11,9 @@
 
 #include "resources/model.h"
 #include "resources/model_registry.h"
-#include "scenes/scene.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "core/window.h"
 #include "core/inputs.h"
 #include "core/time.h"
@@ -112,11 +112,14 @@ int s_mainRef = LUA_NOREF;
 bool s_loaded = false;
 float s_time = 0.0f;
 uint64_t s_frame = 0;
-std::string s_sceneDir;
+std::string s_projectDir;
 std::string s_playerActor;
 std::unordered_map<int, bool> s_keyPrev;
 std::unordered_map<int, bool> s_keyPrevRelease;
 bool s_launchedFromMainMenu = false;
+// input.mouseDelta 同帧缓存：一帧内多次调用返回同一增量
+float s_mouseDeltaX = 0.0f, s_mouseDeltaY = 0.0f;
+bool s_mouseDeltaCached = false;
 
 struct LuaModelRef {
     Model* ptr = nullptr;
@@ -179,8 +182,8 @@ void ReportLuaError(const char* context, int idx = -1) {
 }
 
 // 在场景scripts/ 目录（也兼容场景根目录）下解析脚本文件；找不到返回空串
-std::string ResolveSceneScriptPath(const std::string& rel) {
-    if (rel.empty() || s_sceneDir.empty()) return {};
+std::string ResolveProjectScriptPath(const std::string& rel) {
+    if (rel.empty() || s_projectDir.empty()) return {};
     std::filesystem::path p(rel);
     auto tryFile = [](const std::filesystem::path& cand) -> std::string {
         std::error_code ec;
@@ -188,13 +191,13 @@ std::string ResolveSceneScriptPath(const std::string& rel) {
         return {};
     };
     if (p.is_absolute()) return tryFile(p);
-    const std::filesystem::path sceneDir(s_sceneDir);
-    const std::filesystem::path scriptsDir = sceneDir / "scripts";
+    const std::filesystem::path projectDir(s_projectDir);
+    const std::filesystem::path scriptsDir = projectDir / "scripts";
     const std::filesystem::path candidates[] = {
         scriptsDir / p,
         p.has_extension() ? scriptsDir / p : scriptsDir / (p.string() + ".lua"),
-        sceneDir / p,
-        p.has_extension() ? sceneDir / p : sceneDir / (p.string() + ".lua"),
+        projectDir / p,
+        p.has_extension() ? projectDir / p : projectDir / (p.string() + ".lua"),
     };
     for (const auto& c : candidates) {
         const std::string hit = tryFile(c);
@@ -206,23 +209,23 @@ std::string ResolveSceneScriptPath(const std::string& rel) {
 // scriptImport路径解析：相对场景目录（优先）或场景scripts/目录；禁止绝对路径与".."越界
 bool ResolveScriptImportPath(const std::string& raw, std::string& out) {
     out.clear();
-    if (raw.empty() || s_sceneDir.empty()) return false;
+    if (raw.empty() || s_projectDir.empty()) return false;
     std::filesystem::path p(raw);
     if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) return false;
     for (const auto& part : p) {
         if (part == "..") return false;
     }
-    const std::filesystem::path sceneDir(s_sceneDir);
+    const std::filesystem::path projectDir(s_projectDir);
     std::error_code rootEc;
-    const auto rootAbs = std::filesystem::weakly_canonical(sceneDir, rootEc);
+    const auto rootAbs = std::filesystem::weakly_canonical(projectDir, rootEc);
     if (rootEc || rootAbs.empty()) return false;
     std::vector<std::filesystem::path> candidates;
     auto addCandidate = [&](const std::filesystem::path& base) {
         candidates.push_back(base / p);
         if (!p.has_extension()) candidates.push_back(base / (p.string() + ".lua"));
     };
-    addCandidate(sceneDir);
-    addCandidate(sceneDir / "scripts");
+    addCandidate(projectDir);
+    addCandidate(projectDir / "scripts");
     for (const auto& cand : candidates) {
         std::error_code ec;
         const auto abs = std::filesystem::weakly_canonical(cand, ec);
@@ -248,8 +251,8 @@ std::string ResolveAnimationManifestPath(const std::string& rel) {
         if (std::filesystem::is_regular_file(p, ec) && !ec) return p.lexically_normal().generic_string();
         return {};
     }
-    if (!s_sceneDir.empty()) {
-        const std::filesystem::path local = std::filesystem::path(s_sceneDir) / "animations" / p;
+    if (!s_projectDir.empty()) {
+        const std::filesystem::path local = std::filesystem::path(s_projectDir) / "animations" / p;
         if (std::filesystem::is_regular_file(local, ec) && !ec) return local.lexically_normal().generic_string();
     }
     const std::filesystem::path pub = std::filesystem::path(Paths::ResourcePath("animations/")) / p;
@@ -482,7 +485,7 @@ int l_model_loadAnimations(lua_State* L) {
     const std::string manifestPath = ResolveAnimationManifestPath(rel);
     if (manifestPath.empty()) {
         lua_pushboolean(L, false);
-        const std::string msg = std::string("未找到动画清单（局部 scenes/<场景>/animations/ 或公共 resources/animations/）: ") + rel;
+        const std::string msg = std::string("未找到动画清单（局部 <项目>/animations/ 或公共 resources/animations/）: ") + rel;
         lua_pushstring(L, msg.c_str());
         return 2;
     }
@@ -718,9 +721,9 @@ void RegisterModelMeta(lua_State* L) {
     lua_pop(L, 1);
 }
 
-// ---------------- Scene / input ----------------
+// ---------------- Project / input ----------------
 int ArgStart(lua_State* L) {
-    // 同时支持Scene.findModel("x") 与Scene:findModel("x")
+    // 同时支持Project.findModel("x") 与Project:findModel("x")
     return lua_istable(L, 1) ? 2 : 1;
 }
 
@@ -739,7 +742,7 @@ Model* FindModelByNameOrId(const std::string& key) {
     return fuzzy;
 }
 
-int l_scene_findModel(lua_State* L) {
+int l_project_findModel(lua_State* L) {
     const int i = ArgStart(L);
     const char* key = luaL_checkstring(L, i);
     Model* m = FindModelByNameOrId(key);
@@ -748,7 +751,7 @@ int l_scene_findModel(lua_State* L) {
     return 1;
 }
 
-int l_scene_getModels(lua_State* L) {
+int l_project_getModels(lua_State* L) {
     const auto& models = ModelRegistry::All();
     lua_createtable(L, static_cast<int>(models.size()), 0);
     int i = 1;
@@ -760,20 +763,20 @@ int l_scene_getModels(lua_State* L) {
     return 1;
 }
 
-int l_scene_getPlayerModel(lua_State* L) {
+int l_project_getPlayerModel(lua_State* L) {
     Model* m = Gameplay::PlayerController::GetPlayerModel();
     if (!m || !IsAliveModelPtr(m)) { lua_pushnil(L); return 1; }
     PushModel(L, m);
     return 1;
 }
 
-int l_scene_getName(lua_State* L) {
-    if (auto* scene = Scenes::Library().Current()) lua_pushstring(L, scene->GetName().c_str());
+int l_project_getName(lua_State* L) {
+    if (auto* project = Projects::Library().Current()) lua_pushstring(L, project->GetName().c_str());
     else lua_pushnil(L);
     return 1;
 }
 
-int l_scene_launchedFromMainMenu(lua_State* L) {
+int l_project_launchedFromMainMenu(lua_State* L) {
     lua_pushboolean(L, s_launchedFromMainMenu ? 1 : 0);
     return 1;
 }
@@ -783,7 +786,7 @@ int l_scriptImport(lua_State* L) {
     const char* raw = luaL_checkstring(L, 1);
     std::string path;
     if (!ResolveScriptImportPath(raw ? raw : "", path)) {
-        return luaL_error(L, "scriptImport: 找不到脚本文件: %s（应位于场景目录或scripts/内）", raw ? raw : "");
+        return luaL_error(L, "scriptImport: 找不到脚本文件: %s（应位于项目目录或scripts/内）", raw ? raw : "");
     }
     std::string source;
     if (!ReadTextFile(path, source)) {
@@ -818,7 +821,7 @@ ScriptObject* FindScriptObject(const char* key) {
     return nullptr;
 }
 
-int l_scene_getObject(lua_State* L) {
+int l_project_getObject(lua_State* L) {
     const int i = ArgStart(L);
     const char* key = luaL_checkstring(L, i);
     ScriptObject* obj = FindScriptObject(key);
@@ -827,7 +830,7 @@ int l_scene_getObject(lua_State* L) {
     return 1;
 }
 
-int l_scene_getObjects(lua_State* L) {
+int l_project_getObjects(lua_State* L) {
     lua_createtable(L, static_cast<int>(s_objects.size()), 0);
     int i = 1;
     for (const ScriptObject& obj : s_objects) {
@@ -938,12 +941,16 @@ int l_input_mouseWheel(lua_State* L) {
     return 1;
 }
 
-// 本帧鼠标移动增量（设计坐标系1920x1080像素，返回dx, dy）
+// 本帧鼠标移动增量（设计坐标系1920x1080像素，返回dx, dy）；同帧多次调用返回同一值
 int l_input_mouseDelta(lua_State* L) {
-    float dx = 0.0f, dy = 0.0f;
-    UI::ScriptOverlay::GetMouseDesignDelta(dx, dy);
-    lua_pushnumber(L, dx);
-    lua_pushnumber(L, dy);
+    if (!s_mouseDeltaCached) {
+        s_mouseDeltaX = 0.0f;
+        s_mouseDeltaY = 0.0f;
+        UI::ScriptOverlay::GetMouseDesignDelta(s_mouseDeltaX, s_mouseDeltaY);
+        s_mouseDeltaCached = true;
+    }
+    lua_pushnumber(L, s_mouseDeltaX);
+    lua_pushnumber(L, s_mouseDeltaY);
     return 2;
 }
 
@@ -966,17 +973,17 @@ void RegisterGlobals(lua_State* L) {
     lua_pushcfunction(L, l_input_mouseDelta); lua_setfield(L, -2, "mouseDelta");
     lua_setglobal(L, "input");
 
-    // Scene
+    // Project
     lua_newtable(L);
-    lua_pushcfunction(L, l_scene_findModel); lua_setfield(L, -2, "findModel");
-    lua_pushcfunction(L, l_scene_findModel); lua_setfield(L, -2, "getModel");
-    lua_pushcfunction(L, l_scene_getModels); lua_setfield(L, -2, "getModels");
-    lua_pushcfunction(L, l_scene_getPlayerModel); lua_setfield(L, -2, "getPlayerModel");
-    lua_pushcfunction(L, l_scene_getName); lua_setfield(L, -2, "getName");
-    lua_pushcfunction(L, l_scene_getObject); lua_setfield(L, -2, "getObject");
-    lua_pushcfunction(L, l_scene_getObjects); lua_setfield(L, -2, "getObjects");
-    lua_pushcfunction(L, l_scene_launchedFromMainMenu); lua_setfield(L, -2, "launchedFromMainMenu");
-    lua_setglobal(L, "Scene");
+    lua_pushcfunction(L, l_project_findModel); lua_setfield(L, -2, "findModel");
+    lua_pushcfunction(L, l_project_findModel); lua_setfield(L, -2, "getModel");
+    lua_pushcfunction(L, l_project_getModels); lua_setfield(L, -2, "getModels");
+    lua_pushcfunction(L, l_project_getPlayerModel); lua_setfield(L, -2, "getPlayerModel");
+    lua_pushcfunction(L, l_project_getName); lua_setfield(L, -2, "getName");
+    lua_pushcfunction(L, l_project_getObject); lua_setfield(L, -2, "getObject");
+    lua_pushcfunction(L, l_project_getObjects); lua_setfield(L, -2, "getObjects");
+    lua_pushcfunction(L, l_project_launchedFromMainMenu); lua_setfield(L, -2, "launchedFromMainMenu");
+    lua_setglobal(L, "Project");
 
     // scriptImport：按路径直接执行场景内Lua文件
     lua_pushcfunction(L, l_scriptImport);
@@ -1108,14 +1115,14 @@ void CloseState() {
     s_keyPrev.clear();
     s_keyPrevRelease.clear();
     s_launchedFromMainMenu = false;
-    s_sceneDir.clear();
+    s_projectDir.clear();
     s_objects.clear();
     s_playerActor.clear();
 }
 
-void AppendPackagePath(const std::string& sceneDir) {
-    const std::string scriptDir = JoinPath(sceneDir, "scripts");
-    const std::string extra = scriptDir + "/?.lua;" + scriptDir + "/?/init.lua;" + sceneDir + "/?.lua";
+void AppendPackagePath(const std::string& projectDir) {
+    const std::string scriptDir = JoinPath(projectDir, "scripts");
+    const std::string extra = scriptDir + "/?.lua;" + scriptDir + "/?/init.lua;" + projectDir + "/?.lua";
     lua_getglobal(s_L, "package");
     if (!lua_istable(s_L, -1)) { lua_pop(s_L, 1); return; }
     lua_getfield(s_L, -1, "path");
@@ -1178,7 +1185,7 @@ void CreateScriptObject(const std::string& key, Model* model, int defIndex) {
             if (lua_isstring(s_L, -1)) {
                 const std::string name = lua_tostring(s_L, -1);
                 lua_pop(s_L, 1);
-                const std::string compPath = ResolveSceneScriptPath(name);
+                const std::string compPath = ResolveProjectScriptPath(name);
                 if (compPath.empty()) {
                     std::cerr << "[Lua] objects: 组件脚本不存在: " << name << std::endl;
                     continue;
@@ -1263,7 +1270,7 @@ void LoadObjectDefinitions() {
     std::string defPath;
     const char* candidates[] = {"scripts/objects.lua", "scripts/prefabs.lua", "scripts/object.lua"};
     for (const char* rel : candidates) {
-        const std::filesystem::path p = std::filesystem::path(s_sceneDir) / rel;
+        const std::filesystem::path p = std::filesystem::path(s_projectDir) / rel;
         std::error_code ec;
         if (std::filesystem::is_regular_file(p, ec) && !ec) {
             defPath = p.generic_string();
@@ -1302,7 +1309,7 @@ void LoadObjectDefinitions() {
 }
 
 void LoadPlayerControllerScript() {
-    const std::string path = ResolveSceneScriptPath("player_controller.lua");
+    const std::string path = ResolveProjectScriptPath("player_controller.lua");
     if (path.empty()) return;
     const int base = lua_gettop(s_L);
     if (!PushLuaFileResult(path)) {
@@ -1350,12 +1357,12 @@ void ShutdownScriptObjects() {
 
 } // namespace
 
-void ScriptSystem::StartScene(Scenes::Scene* scene, bool fromMainMenu) {
+void ScriptSystem::StartProject(Projects::Project* project, bool fromMainMenu) {
     Shutdown();
-    if (!scene) return;
-    const auto& info = scene->GetSceneInfo();
+    if (!project) return;
+    const auto& info = project->GetProjectInfo();
     if (!info.archive) return;
-    const std::string sceneDir = info.resourcePath;
+    const std::string projectDir = info.resourcePath;
 
     std::string entryRel = "scripts/main.lua";
     bool explicitScripts = false;
@@ -1368,11 +1375,11 @@ void ScriptSystem::StartScene(Scenes::Scene* scene, bool fromMainMenu) {
         }
     }
 
-    const std::string entryPath = JoinPath(sceneDir, entryRel);
+    const std::string entryPath = JoinPath(projectDir, entryRel);
     std::error_code ec;
     if (!fs::exists(fs::path(entryPath), ec)) {
         if (explicitScripts && DEBUG_INFO_LV > 0) {
-            std::cerr << "[Lua] 场景脚本入口不存在: " << entryPath << std::endl;
+            std::cerr << "[Lua] 项目脚本入口不存在: " << entryPath << std::endl;
         }
         return; // 无脚本场景：静默跳过
     }
@@ -1381,15 +1388,15 @@ void ScriptSystem::StartScene(Scenes::Scene* scene, bool fromMainMenu) {
         CloseState();
         return;
     }
-    s_sceneDir = sceneDir;
+    s_projectDir = projectDir;
     s_launchedFromMainMenu = fromMainMenu;
-    AppendPackagePath(sceneDir);
+    AppendPackagePath(projectDir);
 
     // 先执行modules（按配置顺序加载模块文件，模块应自行返回表或注册全局）
     if (sc.is_object() && sc.contains("modules") && sc["modules"].is_array()) {
         for (const auto& item : sc["modules"]) {
             if (!item.is_string()) continue;
-            const std::string modPath = JoinPath(sceneDir, item.get<std::string>());
+            const std::string modPath = JoinPath(projectDir, item.get<std::string>());
             if (!RunLuaChunk(modPath, 0, false)) {
                 CloseState();
                 return;
@@ -1416,20 +1423,30 @@ void ScriptSystem::StartScene(Scenes::Scene* scene, bool fromMainMenu) {
     UpdateTimeTable(0.0f);
     CallHook("on_start", 0.0f, false);
     if (DEBUG_INFO_LV > 0) {
-        std::cout << "[Lua] 场景脚本已加载: " << entryRel << std::endl;
+        std::cout << "[Lua] 项目脚本已加载: " << entryRel << std::endl;
     }
 }
 
 void ScriptSystem::Update(float deltaTime) {
     if (!s_L || !s_loaded) return;
-    if (INPUTS::s_isScenePaused || INPUTS::s_UiModalOpen || UI::LoadingScreen::s_isLoading) return;
+    if (INPUTS::s_isProjectPaused || INPUTS::s_UiModalOpen || UI::LoadingScreen::s_isLoading) {
+        // 暂停/模态期间不消费鼠标，周期内位移直接丢弃，避免恢复后视角跳变
+        float discardDx = 0.0f, discardDy = 0.0f;
+        INPUTS::ConsumeMouseDelta(discardDx, discardDy);
+        s_mouseDeltaCached = false;
+        return;
+    }
     if (!std::isfinite(deltaTime) || deltaTime < 0.0f) deltaTime = 0.0f;
     s_time += deltaTime;
     ++s_frame;
     UpdateTimeTable(deltaTime);
     GameServices::Update(deltaTime);
+    s_mouseDeltaCached = false;
     CallHook("on_update", deltaTime, true);
     UpdateScriptObjects(deltaTime);
+    // 丢弃本帧脚本未读取的鼠标位移，保证 input.mouseDelta 只反映当前帧
+    float discardDx = 0.0f, discardDy = 0.0f;
+    INPUTS::ConsumeMouseDelta(discardDx, discardDy);
 }
 
 void ScriptSystem::Shutdown() {

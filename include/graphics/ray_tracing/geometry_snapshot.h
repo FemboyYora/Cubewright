@@ -82,7 +82,7 @@ struct GeometryModelCacheBlock {
     std::vector<RTVec4> tangents;
     std::vector<RTVec2> uvs;
     std::vector<uint32_t> materials; // 每三角形场景材质索引
-    // 硬件光追路径的派生数据（SceneTLAS硬件直拷路径直接复用）：
+    // 硬件光追路径的派生数据（GeometryTLAS硬件直拷路径直接复用）：
     std::vector<RTVec4> packedTris; // 每三角形3个RTVec4：v0/e1/e2（e1.w=材质索引位模式）
     std::vector<float> hwVerts;     // 每三角形9个float：v0,v1,v2展开
     RTBounds bounds;

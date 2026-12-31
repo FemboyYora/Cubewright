@@ -110,11 +110,11 @@ void EnsureFallback(int width, int height) {
 
 HybridRenderer::Settings& HybridRenderer::Params() { return gParams; }
 
-bool HybridRenderer::BeginScene(int width, int height) {
+bool HybridRenderer::BeginProject(int width, int height) {
     if (width <= 0 || height <= 0) return false;
     if (!VK::IsReady()) return false;
     // 开始离屏场景光栅化通道（清除颜色/深度并设置视口；负高度视口对齐GL坐标约定）
-    VK::BeginSceneRaster(width, height);
+    VK::BeginRasterPass(width, height);
     return true;
 }
 
@@ -125,7 +125,7 @@ void HybridRenderer::Composite(const TLASBuffer& tlas, const GeometrySnapshot& g
     (void)env;
     if (!VK::IsReady()) return;
     // 结束光栅化通道：场景颜色转入可采样布局
-    VK::EndSceneRaster();
+    VK::EndRasterPass();
     if (width <= 0 || height <= 0) return;
 
     if (!camera || !tlas.IsValid() || !EnsureCompute(width, height)) {

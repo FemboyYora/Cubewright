@@ -21,7 +21,7 @@ struct AccelObj {
     VkDeviceAddress scratchAddr = 0;
 };
 
-struct AccelScene {
+struct AccelGeometry {
     std::vector<AccelObj> blas;
     AccelObj tlas;
     // 持久顶点/实例缓冲：refit时在原设备地址覆写数据（UPDATE模式要求输入地址与拓扑不变）
@@ -44,7 +44,7 @@ struct AccelScene {
     std::vector<float> cpuVertexShadow;
 };
 
-std::unordered_map<AccelHandle, std::unique_ptr<AccelScene>> s_accel;
+std::unordered_map<AccelHandle, std::unique_ptr<AccelGeometry>> s_accel;
 AccelHandle s_nextAccel = 1;
 
 struct RtProcs {
@@ -138,7 +138,7 @@ void DestroyAccelObj(AccelObj& o) {
     o.scratchAddr = 0;
 }
 
-void DestroyAccelScene(AccelScene& s) {
+void DestroyAccelGeometry(AccelGeometry& s) {
     for (AccelObj& b : s.blas) DestroyAccelObj(b);
     s.blas.clear();
     DestroyAccelObj(s.tlas);
@@ -210,27 +210,27 @@ void DestroyAllAccelerations() {
             DevProc("vkDestroyAccelerationStructureKHR"));
     }
     for (auto& kv : s_accel) {
-        if (kv.second) DestroyAccelScene(*kv.second);
+        if (kv.second) DestroyAccelGeometry(*kv.second);
     }
     s_accel.clear();
 }
 
-AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triangleCount,
+AccelHandle CreateGeometryAcceleration(const float* trianglesWorld, uint32_t triangleCount,
                                     const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
                                     uint32_t instanceCount) {
     if (!g || !g->supportsRayTracing || g->device == VK_NULL_HANDLE || g->uploadCmd == VK_NULL_HANDLE) return 0;
     if (!trianglesWorld || triangleCount == 0 || !instanceTriOffset || !instanceTriCountArr || instanceCount == 0) return 0;
     if (!LoadProcs()) return 0;
 
-    auto scene = std::make_unique<AccelScene>();
-    scene->blas.resize(instanceCount);
-    scene->triangleCount = triangleCount;
-    scene->instanceCount = instanceCount;
-    scene->triOffsets.assign(instanceTriOffset, instanceTriOffset + instanceCount);
-    scene->triCounts.assign(instanceTriCountArr, instanceTriCountArr + instanceCount);
+    auto project = std::make_unique<AccelGeometry>();
+    project->blas.resize(instanceCount);
+    project->triangleCount = triangleCount;
+    project->instanceCount = instanceCount;
+    project->triOffsets.assign(instanceTriOffset, instanceTriOffset + instanceCount);
+    project->triCounts.assign(instanceTriCountArr, instanceTriCountArr + instanceCount);
 
     auto fail = [&]() -> AccelHandle {
-        DestroyAccelScene(*scene);
+        DestroyAccelGeometry(*project);
         return 0;
     };
 
@@ -240,20 +240,20 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       scene->vertexBuf, scene->vertexMem)) {
+                       project->vertexBuf, project->vertexMem)) {
         std::cerr << "[VK] 硬件光追: 顶点缓冲创建失败" << std::endl;
         return fail();
     }
-    if (vkMapMemory(g->device, scene->vertexMem, 0, VK_WHOLE_SIZE, 0, &scene->vertexMap) != VK_SUCCESS || !scene->vertexMap) {
-        scene->vertexMap = nullptr;
+    if (vkMapMemory(g->device, project->vertexMem, 0, VK_WHOLE_SIZE, 0, &project->vertexMap) != VK_SUCCESS || !project->vertexMap) {
+        project->vertexMap = nullptr;
         std::cerr << "[VK] 硬件光追: 顶点缓冲映射失败" << std::endl;
         return fail();
     }
-    std::memcpy(scene->vertexMap, trianglesWorld, static_cast<size_t>(vbBytes));
-    scene->cpuVertexShadow.assign(trianglesWorld, trianglesWorld + static_cast<size_t>(triangleCount) * 9ull);
-    scene->vertexAddr = BufferAddress(scene->vertexBuf);
-    scene->vertexBytes = vbBytes;
-    if (!scene->vertexAddr) return fail();
+    std::memcpy(project->vertexMap, trianglesWorld, static_cast<size_t>(vbBytes));
+    project->cpuVertexShadow.assign(trianglesWorld, trianglesWorld + static_cast<size_t>(triangleCount) * 9ull);
+    project->vertexAddr = BufferAddress(project->vertexBuf);
+    project->vertexBytes = vbBytes;
+    if (!project->vertexAddr) return fail();
 
     // ----------2.每个实例一个持久BLAS（ALLOW_UPDATE，支持后续refit）----------
     std::vector<BlasBuild> blasBuilds(instanceCount);
@@ -273,7 +273,7 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         bb.geom.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         bb.geom.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
         bb.geom.geometry.triangles.vertexData.deviceAddress =
-            scene->vertexAddr + static_cast<VkDeviceAddress>(firstTri) * 3ull * 12ull;
+            project->vertexAddr + static_cast<VkDeviceAddress>(firstTri) * 3ull * 12ull;
         bb.geom.geometry.triangles.vertexStride = 12;
         bb.geom.geometry.triangles.maxVertex = count * 3u;
         bb.geom.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
@@ -292,7 +292,7 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         s_procs.getSizes(g->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bb.info, &bb.primCount, &sizes);
         if (sizes.accelerationStructureSize == 0) return fail();
         if (!AllocAccelStructure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-                                 sizes.accelerationStructureSize, scene->blas[i])) {
+                                 sizes.accelerationStructureSize, project->blas[i])) {
             std::cerr << "[VK] 硬件光追: BLAS 存储分配失败" << std::endl;
             return fail();
         }
@@ -301,11 +301,11 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         if (!MakeRawBuffer(sizes.buildScratchSize + align,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                           scene->blas[i].scratchBuf, scene->blas[i].scratchMem)) {
+                           project->blas[i].scratchBuf, project->blas[i].scratchMem)) {
             return fail();
         }
-        const VkDeviceAddress sa = BufferAddress(scene->blas[i].scratchBuf);
-        scene->blas[i].scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
+        const VkDeviceAddress sa = BufferAddress(project->blas[i].scratchBuf);
+        project->blas[i].scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
     }
 
     // ----------3.持久实例缓冲+ TLAS（实例变换单位阵，顶点已是世界空间）----------
@@ -314,14 +314,14 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       scene->instBuf, scene->instMem)) {
+                       project->instBuf, project->instMem)) {
         return fail();
     }
-    if (vkMapMemory(g->device, scene->instMem, 0, VK_WHOLE_SIZE, 0, &scene->instMap) != VK_SUCCESS || !scene->instMap) {
-        scene->instMap = nullptr;
+    if (vkMapMemory(g->device, project->instMem, 0, VK_WHOLE_SIZE, 0, &project->instMap) != VK_SUCCESS || !project->instMap) {
+        project->instMap = nullptr;
         return fail();
     }
-    auto* insts = static_cast<VkAccelerationStructureInstanceKHR*>(scene->instMap);
+    auto* insts = static_cast<VkAccelerationStructureInstanceKHR*>(project->instMap);
     for (uint32_t i = 0; i < instanceCount; ++i) {
         VkAccelerationStructureInstanceKHR& inst = insts[i];
         std::memset(&inst, 0, sizeof(inst));
@@ -332,11 +332,11 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         inst.mask = 0xFFu;
         inst.instanceShaderBindingTableRecordOffset = 0;
         inst.flags = 0;
-        inst.accelerationStructureReference = scene->blas[i].address;
+        inst.accelerationStructureReference = project->blas[i].address;
     }
-    scene->instAddr = BufferAddress(scene->instBuf);
-    scene->instBytes = instBytes;
-    if (!scene->instAddr) return fail();
+    project->instAddr = BufferAddress(project->instBuf);
+    project->instBytes = instBytes;
+    if (!project->instAddr) return fail();
 
     VkAccelerationStructureGeometryKHR tlasGeom{};
     tlasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
@@ -344,7 +344,7 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
     tlasGeom.flags = 0;
     tlasGeom.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     tlasGeom.geometry.instances.arrayOfPointers = VK_FALSE;
-    tlasGeom.geometry.instances.data.deviceAddress = scene->instAddr;
+    tlasGeom.geometry.instances.data.deviceAddress = project->instAddr;
 
     VkAccelerationStructureBuildGeometryInfoKHR tlasInfo{};
     tlasInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
@@ -360,7 +360,7 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
     s_procs.getSizes(g->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &tlasInfo, &tlasPrimCount, &tlasSizes);
     if (tlasSizes.accelerationStructureSize == 0 ||
         !AllocAccelStructure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-                             tlasSizes.accelerationStructureSize, scene->tlas)) {
+                             tlasSizes.accelerationStructureSize, project->tlas)) {
         std::cerr << "[VK] 硬件光追: TLAS 存储分配失败" << std::endl;
         return fail();
     }
@@ -369,19 +369,19 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         if (!MakeRawBuffer(tlasSizes.buildScratchSize + align,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                           scene->tlas.scratchBuf, scene->tlas.scratchMem)) {
+                           project->tlas.scratchBuf, project->tlas.scratchMem)) {
             return fail();
         }
-        const VkDeviceAddress sa = BufferAddress(scene->tlas.scratchBuf);
-        scene->tlas.scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
+        const VkDeviceAddress sa = BufferAddress(project->tlas.scratchBuf);
+        project->tlas.scratchAddr = (sa + align - 1ull) & ~(align - 1ull);
     }
 
     // ----------4.提交GPU构建（BLAS → 屏障 → TLAS → 屏障）----------
     const bool submitted = SubmitImmediate([&](VkCommandBuffer cmd) {
         for (uint32_t i = 0; i < instanceCount; ++i) {
             BlasBuild& bb = blasBuilds[i];
-            bb.info.dstAccelerationStructure = scene->blas[i].as;
-            bb.info.scratchData.deviceAddress = scene->blas[i].scratchAddr;
+            bb.info.dstAccelerationStructure = project->blas[i].as;
+            bb.info.scratchData.deviceAddress = project->blas[i].scratchAddr;
             bb.range.primitiveOffset = 0;
             bb.range.primitiveCount = bb.primCount;
             bb.range.firstVertex = 0;
@@ -403,8 +403,8 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
         tlasRange.primitiveCount = instanceCount;
         tlasRange.firstVertex = 0;
         tlasRange.transformOffset = 0;
-        tlasInfo.dstAccelerationStructure = scene->tlas.as;
-        tlasInfo.scratchData.deviceAddress = scene->tlas.scratchAddr;
+        tlasInfo.dstAccelerationStructure = project->tlas.as;
+        tlasInfo.scratchData.deviceAddress = project->tlas.scratchAddr;
         const VkAccelerationStructureBuildRangeInfoKHR* tlasRanges = &tlasRange;
         s_procs.buildAS(cmd, 1, &tlasInfo, &tlasRanges);
 
@@ -423,16 +423,16 @@ AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triang
     }
 
     const AccelHandle h = s_nextAccel++;
-    s_accel[h] = std::move(scene);
+    s_accel[h] = std::move(project);
     return h;
 }
 
-bool UpdateSceneAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
+bool UpdateGeometryAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
                              const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
                              uint32_t instanceCount) {
     auto it = s_accel.find(h);
     if (it == s_accel.end() || !it->second) return false;
-    AccelScene& sc = *it->second;
+    AccelGeometry& sc = *it->second;
     if (!g || !g->supportsRayTracing || g->device == VK_NULL_HANDLE || g->uploadCmd == VK_NULL_HANDLE) return false;
     if (!LoadProcs()) return false;
     if (!trianglesWorld || triangleCount == 0 || !instanceTriOffset || !instanceTriCountArr || instanceCount == 0) return false;
@@ -562,7 +562,7 @@ bool UpdateSceneAcceleration(AccelHandle h, const float* trianglesWorld, uint32_
 void DestroyAcceleration(AccelHandle h) {
     auto it = s_accel.find(h);
     if (it == s_accel.end()) return;
-    if (it->second) DestroyAccelScene(*it->second);
+    if (it->second) DestroyAccelGeometry(*it->second);
     s_accel.erase(it);
 }
 

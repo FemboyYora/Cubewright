@@ -196,7 +196,7 @@ struct Backend {
     VkDescriptorSet arenaSet = VK_NULL_HANDLE;
 
     // 离屏通道
-    RenderTarget scene;
+    RenderTarget project;
     RenderTarget preview;
     RenderTarget postTarget; // 混合渲染合成的线性HDR中间目标（供Bloom+统一显示）
     VkDescriptorSet previewImguiSet = VK_NULL_HANDLE;
@@ -289,7 +289,7 @@ bool ComputePostFx(VkImageView sourceView, VkImageView depthView, VkImageView mo
                    int motionSource, int width, int height, const DisplaySetup& display,
                    const PostProcessContext& post, bool useAccum, VkImageView* outView);
 bool ComputeBloom(VkImageView sourceView, int width, int height, const DisplaySetup& display);
-bool PrepareHybridComposite(VkImageView sceneView, VkImageView occlusionView,
+bool PrepareHybridComposite(VkImageView colorSourceView, VkImageView occlusionView,
                             int width, int height, float shadowStrength, float aoStrength);
 void DestroyPostProcess();
 

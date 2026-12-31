@@ -8,8 +8,8 @@ namespace Cubewright {
 class Model;
 }
 
-namespace Cubewright::Scenes {
-class Scene;
+namespace Cubewright::Projects {
+class Project;
 }
 
 namespace Cubewright::Scripting {
@@ -17,9 +17,9 @@ namespace Cubewright::Scripting {
 class ScriptSystem {
 public:
     // 场景资源与预制体就绪后调用：重建Lua状态并执行入口脚本（on_start）。
-    // fromMainMenu标记本次是否由主菜单“加载场景”进入（供Scene.launchedFromMainMenu() 查询）。
+    // fromMainMenu标记本次是否由主菜单“加载场景”进入（供Project.launchedFromMainMenu() 查询）。
     // 若场景无脚本配置且不存在默认scripts/main.lua，则静默跳过。
-    static void StartScene(Scenes::Scene* scene, bool fromMainMenu = false);
+    static void StartProject(Projects::Project* project, bool fromMainMenu = false);
     // 每帧调用（场景渲染前）：推进Time并调用入口脚本的on_update(dt)。
     static void Update(float deltaTime);
     // 场景清理/切换前调用：执行on_shutdown并销毁Lua状态（此时模型仍有效）。

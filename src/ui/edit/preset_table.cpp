@@ -188,54 +188,12 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
     Prefabs::PresetParams p = inst.params;
     static bool lockScale = true, lockRot = true;
 
-    const ImVec2 containerSize = ImGui::GetContentRegionAvail();
-    const float previewHeight = containerSize.y * 0.4f;
-
     // 顶部返回按钮（与模型列表一致）
     if (WrappedButton((string(ICON_FA_ARROW_LEFT " ") + L("edit.back_to_list")).c_str(),
                       US::S(180.0f, 50.0f))) {
         s_SelectedIndex = -1;
         return;
     }
-    // 居中标题
-    float textWidth = ImGui::CalcTextSize(inst.name.c_str()).x;
-    ImGui::SetCursorPosX((containerSize.x - textWidth) * 0.5f);
-    ImGui::Text("%s", inst.name.c_str());
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // 预览区（几何体复用模型列表的FBO预览；光源显示提示）
-    ImGui::BeginChild("PresetPreview", ImVec2(containerSize.x, previewHeight), true);
-    if (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel) {
-        CMTP::RenderPreviewFor(static_cast<Model*>(inst.handle.object));
-    } else {
-        // 光源：绘制对应类型的预览图（无模型实时预览）
-        const unsigned long long previewId = PrefabPreviews::ImGuiTextureIdForInstance(inst);
-        if (previewId != 0) {
-            const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const float side = std::max(1.0f, std::min(avail.x, avail.y) * 0.86f);
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const ImVec2 imgMin(p.x + (avail.x - side) * 0.5f, p.y + (avail.y - side) * 0.5f);
-            ImGui::GetWindowDrawList()->AddImageRounded((ImTextureID)(intptr_t)previewId,
-                imgMin, ImVec2(imgMin.x + side, imgMin.y + side),
-                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(8.0f));
-        } else {
-            ImGui::SetCursorPosY((previewHeight - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).y) * 0.5f);
-            ImGui::SetCursorPosX((containerSize.x - ImGui::CalcTextSize(L("edit.light_no_preview").c_str()).x) * 0.5f);
-            ImGui::TextColored(Theme::TextMuted(), L("edit.light_no_preview").c_str());
-        }
-    }
-    ImGui::EndChild();
-    ImGui::Spacing();
-
-    // 基本信息（与模型列表TransformCtrls一致：灰字ID/类型）
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    ImGui::TextDisabled(L("edit.id").c_str(), inst.id.c_str());
-    ImGui::TextDisabled(L("edit.type_label").c_str(), inst.typeName.c_str());
-    ImGui::TextDisabled(L("edit.name_label").c_str(), inst.name.c_str());
 
     // 描述+打开文件夹：自定义模型指向模型所在目录，内置几何体/光源指向预设资源目录
     const auto& presets = Prefabs::AllPresets();
@@ -262,8 +220,69 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
         prefabDesc = L("edit.prefab_desc_light");
         prefabFolder = fs::path(PREFAB_PATH);
     }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 双栏布局：左侧预览（上）+ 名称（下）；右侧 ID/类型/描述/打开文件夹
+    const float gap = US::S(12.0f);
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float leftW = std::max(US::S(110.0f), (width - gap) * 0.46f);
+    const float rightW = std::max(US::S(110.0f), width - gap - leftW);
+    const float previewH = std::max(US::S(130.0f), leftW * 0.92f);
+    const float nameH = US::S(56.0f);
+    const float vGap = US::S(8.0f);
+
+    ImGui::BeginGroup();
+    ImGui::BeginChild("PresetPreview", ImVec2(leftW, previewH), false);
+    if (inst.type == Prefabs::PresetType::Primitive || inst.type == Prefabs::PresetType::CustomModel) {
+        CMTP::RenderPreviewFor(static_cast<Model*>(inst.handle.object));
+    } else {
+        // 光源：绘制对应类型的预览图（无模型实时预览）
+        const unsigned long long previewId = PrefabPreviews::ImGuiTextureIdForInstance(inst);
+        if (previewId != 0) {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float side = std::max(1.0f, std::min(avail.x, avail.y) * 0.86f);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const ImVec2 imgMin(p.x + (avail.x - side) * 0.5f, p.y + (avail.y - side) * 0.5f);
+            ImGui::GetWindowDrawList()->AddImageRounded((ImTextureID)(intptr_t)previewId,
+                imgMin, ImVec2(imgMin.x + side, imgMin.y + side),
+                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, US::S(8.0f));
+        } else {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const string hint = L("edit.light_no_preview");
+            const ImVec2 hintSize = ImGui::CalcTextSize(hint.c_str());
+            ImGui::SetCursorPosY(std::max(0.0f, (avail.y - hintSize.y) * 0.5f));
+            ImGui::SetCursorPosX(std::max(0.0f, (avail.x - hintSize.x) * 0.5f));
+            ImGui::TextColored(Theme::TextMuted(), "%s", hint.c_str());
+        }
+    }
+    ImGui::EndChild();
+    ImGui::BeginChild("PresetNameBox", ImVec2(leftW, nameH), false);
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        const float maxW = std::max(ws.x - US::S(20.0f), US::S(20.0f));
+        const ImVec2 textSize = ImGui::CalcTextSize(inst.name.c_str(), nullptr, false, maxW);
+        const float topY = wp.y + std::max((ws.y - textSize.y) * 0.5f, US::S(4.0f));
+        DrawCenteredWrappedText(dl, inst.name.c_str(), wp.x + ws.x * 0.5f, topY, maxW,
+                                ImGui::GetColorU32(Theme::Text()));
+    }
+    ImGui::EndChild();
+    ImGui::EndGroup();
+    ImGui::SameLine(0.0f, gap);
+    ImGui::BeginGroup();
+    ImGui::BeginChild("PresetInfoBox", ImVec2(rightW, previewH + vGap + nameH), false);
+    ImGui::PushStyleColor(ImGuiCol_Text, Theme::TextMuted());
     ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextWrapped(L("edit.id").c_str(), inst.id.c_str());
+    ImGui::TextWrapped(L("edit.type_label").c_str(), inst.typeName.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
     ImGui::TextDisabled("%s", L("edit.description_label").c_str());
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextWrapped("%s", prefabDesc.empty() ? L("menu.no_description").c_str() : prefabDesc.c_str());
     ImGui::PopTextWrapPos();
     {
@@ -274,7 +293,7 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
             ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
-            if (WrappedButton(openLabel.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, US::S(44.0f)))) {
+            if (WrappedButton(openLabel.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, US::S(42.0f)))) {
                 if (!Paths::OpenDirectory(prefabFolder.generic_string())) {
                     std::cerr << "[PresetTable] 无法打开模型文件夹: " << prefabFolder.generic_string() << std::endl;
                 }
@@ -284,6 +303,8 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
             ImGui::PopStyleVar();
         }
     }
+    ImGui::EndChild();
+    ImGui::EndGroup();
     ImGui::Spacing();
 
     const float columnWidth = ImGui::GetContentRegionAvail().x * 0.7f;
@@ -391,22 +412,27 @@ static void DrawInstanceDetail(size_t index, Camera* camera) {
         }
     }
 
-    // 操作按钮组（与模型列表ModelActions一致，全宽单行）
+    // 操作按钮组：两列布局（一行两个按钮）
     ImGui::Spacing();
     ImGui::Separator();
-    const float buttonWidth = ImGui::GetContentRegionAvail().x;
-    const auto buttonSize = ImVec2(buttonWidth, US::S(50.0f));
+    const float rowGap = US::S(10.0f);
+    const float buttonWidth = (ImGui::GetContentRegionAvail().x - rowGap) * 0.5f;
+    const ImVec2 buttonSize(buttonWidth, US::S(50.0f));
+    // 第一行：传送实例至相机位置 | 传送相机至实例位置
     if (WrappedButton((string(ICON_FA_ARROW_RIGHT " ") + L("edit.teleport_instance")).c_str(), buttonSize)) {
         Prefabs::TeleportInstanceToCamera(index, camera);
     }
+    ImGui::SameLine(0.0f, rowGap);
     if (WrappedButton((string(ICON_FA_ARROW_LEFT " ") + L("edit.teleport_camera_instance")).c_str(), buttonSize)) {
         Prefabs::TeleportCameraToInstance(index, camera);
     }
+    // 第二行：删除 | 克隆
     if (WrappedButton((string(ICON_FA_TRASH " ") + L("edit.delete_instance")).c_str(), buttonSize)) {
         Prefabs::DeleteInstance(index);
         s_SelectedIndex = -1;
         return;
     }
+    ImGui::SameLine(0.0f, rowGap);
     if (WrappedButton((string(ICON_FA_CLONE " ") + L("edit.clone_instance")).c_str(), buttonSize)) {
         Prefabs::CloneInstance(index);
     }

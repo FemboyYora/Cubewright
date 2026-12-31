@@ -40,7 +40,7 @@ AppSettings MakeDefaultSettings() {
     d.invertMouseY = false;
     d.theme = 0;               // 默认深色
     d.renderPipeline = 0;      // 默认光栅化
-    d.hardwareAcceleration = false; // 默认关闭硬件加速
+    d.hardwareAcceleration = true;  // 默认开启硬件光追加速（设备不支持RT Core时引擎自动回退软件BVH）
     d.denoiseMode = 0;              // 默认NRD REBLUR降噪
     d.language = "zh_cn";      // 默认简体中文
     for (int i = 0; i < ACTION_COUNT; ++i) d.keys[i] = DEFAULT_KEYS[i];
@@ -90,6 +90,7 @@ bool Settings::Load() {
         if (j.contains("hardwareAcceleration")) d.hardwareAcceleration = j["hardwareAcceleration"].get<bool>();
         if (j.contains("denoiseMode"))    d.denoiseMode    = j["denoiseMode"].get<int>();
         if (j.contains("language"))       d.language       = j["language"].get<string>();
+        if (j.contains("projectDir") && j["projectDir"].is_string()) d.projectDir = j["projectDir"].get<string>();
 
         // 范围收敛，防止损坏配置导致异常行为
         d.resolution = std::clamp(d.resolution, 0, RESOLUTION_COUNT - 1);
@@ -130,6 +131,7 @@ bool Settings::Save() {
     j["hardwareAcceleration"] = d.hardwareAcceleration;
     j["denoiseMode"]      = d.denoiseMode;
     j["language"]         = d.language;
+    j["projectDir"]       = d.projectDir;
     json keys = json::array();
     for (int i = 0; i < ACTION_COUNT; ++i) keys.push_back(d.keys[i]);
     j["keys"] = keys;
@@ -177,6 +179,14 @@ void Settings::ApplyLoading() {
     DEBUG_SYNC_MODE = !Data().asyncLoading;
 }
 
+void Settings::ApplyProjects() {
+    Paths::SetProjectsDirOverride(Data().projectDir);
+    std::string err;
+    if (!Paths::EnsureUserDirs(&err)) {
+        std::cerr << "[Settings] " << err << std::endl;
+    }
+}
+
 int Settings::ApplyRenderPipeline() {
     AppSettings& d = Data();
     const int pipeline = std::clamp(d.renderPipeline, 0, 2);
@@ -212,6 +222,7 @@ void Settings::ApplyAll(Camera* camera) {
     ApplyVideo();
     ApplyControl(camera);
     ApplyLoading();
+    ApplyProjects();
     ApplyPathTracing();
     ApplyRenderPipeline();
 }

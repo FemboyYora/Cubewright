@@ -1,15 +1,15 @@
-// src/scenes/model_importer.cpp
+// src/projects/model_importer.cpp
 // 模型导入：直接选择模型文件后自动扫描依赖（OBJ→MTL/贴图、glTF→bin/贴图、同目录/ textures图片），
-// 将模型、附属文件、贴图与预览图复制进场景models/<id>/，并追加到场景文件（.cwscene）的models[]。
+// 将模型、附属文件、贴图与预览图复制进场景models/<id>/，并追加到场景文件（.cwproj）的models[]。
 #include "pch.h"
-#include "scenes/model_importer.h"
-#include "scenes/scene_archive.h"
-#include "scenes/scene_library.h"
+#include "projects/model_importer.h"
+#include "projects/project_archive.h"
+#include "projects/project_library.h"
 #include "loaders/image.h"
 #include "loaders/resource.h"
 #include "stb/stb_image_write.h"
 
-namespace Cubewright::Scenes {
+namespace Cubewright::Projects {
 
 namespace {
 
@@ -419,7 +419,7 @@ struct ModelImportJob {
     bool success = false;
     string error;
     ArchiveModel entry;
-    string sceneDir;
+    string projectDir;
     string modelId;
     fs::path destDir;
 };
@@ -487,11 +487,11 @@ bool CopyFileChunked(const fs::path& src, const fs::path& dst, std::atomic<float
 } // namespace
 
 std::shared_ptr<ModelImportJob> StartImportModelPackage(
-    const string& sceneDir, const ModelPackage& pkg,
+    const string& projectDir, const ModelPackage& pkg,
     const string& displayName, const string& description,
     const vec3& worldPosition, string& error) {
     error.clear();
-    SceneArchive* archive = Library().ArchiveByDirMutable(sceneDir);
+    ProjectArchive* archive = Library().ArchiveByDirMutable(projectDir);
     if (!archive || !archive->valid || !archive->raw.is_object()) {
         error = L("import_model.err_archive_invalid");
         return nullptr;
@@ -512,8 +512,8 @@ std::shared_ptr<ModelImportJob> StartImportModelPackage(
     }
 
     std::error_code ec;
-    const fs::path sceneRoot(sceneDir);
-    const fs::path modelsRoot = sceneRoot / "models";
+    const fs::path projectRoot(projectDir);
+    const fs::path modelsRoot = projectRoot / "models";
     fs::create_directories(modelsRoot, ec);
     if (ec) {
         error = LF("import_model.err_models_dir", modelsRoot.generic_string());
@@ -578,7 +578,7 @@ std::shared_ptr<ModelImportJob> StartImportModelPackage(
     ArchiveModel am;
     am.id = modelId;
     am.name = finalName;
-    am.type = "model.scene";
+    am.type = "model.project";
     am.path = modelRel;
     am.description = description;
     am.vertexShader = "model/generic.slang";
@@ -589,7 +589,7 @@ std::shared_ptr<ModelImportJob> StartImportModelPackage(
 
     auto job = std::make_shared<ModelImportJob>();
     job->entry = am;
-    job->sceneDir = sceneDir;
+    job->projectDir = projectDir;
     job->modelId = modelId;
     job->destDir = destDir;
 
@@ -648,7 +648,7 @@ std::shared_ptr<ModelImportJob> StartImportModelPackage(
     return job;
 }
 
-bool CommitImportModelPackage(const string& sceneDir, const std::shared_ptr<ModelImportJob>& job,
+bool CommitImportModelPackage(const string& projectDir, const std::shared_ptr<ModelImportJob>& job,
                               ArchiveModel& outEntry, string& error) {
     error.clear();
     if (!job) {
@@ -665,8 +665,8 @@ bool CommitImportModelPackage(const string& sceneDir, const std::shared_ptr<Mode
         error = jobErr.empty() ? L("import_model.err_copy_failed") : jobErr;
         return false;
     }
-    SceneArchive* archive = Library().ArchiveByDirMutable(sceneDir);
-    const fs::path sceneRoot(sceneDir);
+    ProjectArchive* archive = Library().ArchiveByDirMutable(projectDir);
+    const fs::path projectRoot(projectDir);
     const auto cleanup = [&]() {
         std::error_code rec;
         fs::remove_all(job->destDir, rec);
@@ -689,7 +689,7 @@ bool CommitImportModelPackage(const string& sceneDir, const std::shared_ptr<Mode
     json refArr;
     if (modelsSec.is_object() && modelsSec.contains("$ref") && modelsSec["$ref"].is_string()) {
         isRef = true;
-        refPath = sceneRoot / modelsSec["$ref"].get<string>();
+        refPath = projectRoot / modelsSec["$ref"].get<string>();
         if (!ReadJsonArrayFile(refPath, refArr)) {
             cleanup();
             error = LF("import_model.err_models_ref", refPath.generic_string());
@@ -713,9 +713,9 @@ bool CommitImportModelPackage(const string& sceneDir, const std::shared_ptr<Mode
     }
     {
         string saveErr;
-        if (!SaveSceneFile(sceneDir, newRaw, saveErr)) {
+        if (!SaveProjectFile(projectDir, newRaw, saveErr)) {
             cleanup();
-            error = saveErr.empty() ? LF("import_model.err_write_path", SceneFilePath(sceneDir)) : saveErr;
+            error = saveErr.empty() ? LF("import_model.err_write_path", ProjectFilePath(projectDir)) : saveErr;
             return false;
         }
     }
@@ -727,20 +727,20 @@ bool CommitImportModelPackage(const string& sceneDir, const std::shared_ptr<Mode
     return true;
 }
 
-bool AddModelEntryToScene(const string& sceneDir, const ArchiveModel& am, string& error) {
+bool AddModelEntryToProject(const string& projectDir, const ArchiveModel& am, string& error) {
     error.clear();
-    SceneArchive* archive = Library().ArchiveByDirMutable(sceneDir);
+    ProjectArchive* archive = Library().ArchiveByDirMutable(projectDir);
     if (!archive || !archive->valid || !archive->raw.is_object()) {
         error = L("import_model.err_archive_invalid");
         return false;
     }
-    const fs::path sceneRoot(sceneDir);
+    const fs::path projectRoot(projectDir);
     json newRaw = archive->raw;
     if (!newRaw.contains("models") || newRaw["models"].is_null()) newRaw["models"] = json::array();
     json& modelsSec = newRaw["models"];
     const json entry = ArchiveModelToJson(am);
     if (modelsSec.is_object() && modelsSec.contains("$ref") && modelsSec["$ref"].is_string()) {
-        const fs::path refPath = sceneRoot / modelsSec["$ref"].get<string>();
+        const fs::path refPath = projectRoot / modelsSec["$ref"].get<string>();
         json refArr;
         if (!ReadJsonArrayFile(refPath, refArr)) {
             error = LF("import_model.err_models_ref", refPath.generic_string());
@@ -758,7 +758,7 @@ bool AddModelEntryToScene(const string& sceneDir, const ArchiveModel& am, string
         return false;
     }
     string saveErr;
-    if (!SaveSceneFile(sceneDir, newRaw, saveErr)) {
+    if (!SaveProjectFile(projectDir, newRaw, saveErr)) {
         error = saveErr;
         return false;
     }
@@ -767,14 +767,14 @@ bool AddModelEntryToScene(const string& sceneDir, const ArchiveModel& am, string
     return true;
 }
 
-bool RemoveModelEntryFromScene(const string& sceneDir, const string& modelId, string& error) {
+bool RemoveModelEntryFromProject(const string& projectDir, const string& modelId, string& error) {
     error.clear();
-    SceneArchive* archive = Library().ArchiveByDirMutable(sceneDir);
+    ProjectArchive* archive = Library().ArchiveByDirMutable(projectDir);
     if (!archive || !archive->valid || !archive->raw.is_object()) {
         error = L("import_model.err_archive_invalid");
         return false;
     }
-    const fs::path sceneRoot(sceneDir);
+    const fs::path projectRoot(projectDir);
     json newRaw = archive->raw;
     if (!newRaw.contains("models") || newRaw["models"].is_null()) {
         error = L("import_model.err_models_section");
@@ -797,7 +797,7 @@ bool RemoveModelEntryFromScene(const string& sceneDir, const string& modelId, st
     json& modelsSec = newRaw["models"];
     int removed = 0;
     if (modelsSec.is_object() && modelsSec.contains("$ref") && modelsSec["$ref"].is_string()) {
-        const fs::path refPath = sceneRoot / modelsSec["$ref"].get<string>();
+        const fs::path refPath = projectRoot / modelsSec["$ref"].get<string>();
         json refArr;
         if (!ReadJsonArrayFile(refPath, refArr)) {
             error = LF("import_model.err_models_ref", refPath.generic_string());
@@ -823,7 +823,7 @@ bool RemoveModelEntryFromScene(const string& sceneDir, const string& modelId, st
         return false;
     }
     string saveErr;
-    if (!SaveSceneFile(sceneDir, newRaw, saveErr)) {
+    if (!SaveProjectFile(projectDir, newRaw, saveErr)) {
         error = saveErr;
         return false;
     }
@@ -834,4 +834,4 @@ bool RemoveModelEntryFromScene(const string& sceneDir, const string& modelId, st
     return true;
 }
 
-} // namespace Cubewright::Scenes
+} // namespace Cubewright::Projects

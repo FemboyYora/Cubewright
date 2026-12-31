@@ -21,7 +21,7 @@ public:
     HybridRenderer() = delete;
 
     // 每帧开始：开启离屏场景光栅化通道（光栅化画面将画到这里），返回是否可用
-    static bool BeginScene(int width, int height);
+    static bool BeginProject(int width, int height);
     // 每帧结束：结束光栅通道→遮蔽计算→提交帧末混合呈现
     static void Composite(const TLASBuffer& tlas, const GeometrySnapshot& geometry,
                           const Camera* camera, const PathTracerEnv& env,

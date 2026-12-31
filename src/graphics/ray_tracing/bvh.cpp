@@ -143,7 +143,7 @@ RefBounds BuildTLASNode(TLASBuildContext& ctx, size_t begin, size_t end, size_t 
 
 } // namespace
 
-void SceneTLAS::Clear() {
+void GeometryTLAS::Clear() {
     std::vector<RTBVHNode>().swap(m_tlasNodes);
     std::vector<RTInstance>().swap(m_instances);
     std::vector<RTInstanceSnapshot>().swap(m_instanceSnapshots);
@@ -160,7 +160,7 @@ void SceneTLAS::Clear() {
     m_ready = false;
 }
 
-void SceneTLAS::Build(const GeometrySnapshot& geometry, bool buildCpuBvh) {
+void GeometryTLAS::Build(const GeometrySnapshot& geometry, bool buildCpuBvh) {
     Clear();
     const auto start = std::chrono::steady_clock::now();
 

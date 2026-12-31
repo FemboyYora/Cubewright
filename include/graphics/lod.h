@@ -3,7 +3,7 @@
 
 namespace Cubewright {
 
-// LOD配置：每个模型可单独覆盖（见.cwscene的models[].lod字段）
+// LOD配置：每个模型可单独覆盖（见.cwproj的models[].lod字段）
 struct LODConfig {
     bool enabled = true;
     // 相对原始顶点数的保留比例，LOD0恒为1.0（原始网格）

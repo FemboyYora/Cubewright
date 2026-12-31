@@ -1,12 +1,12 @@
 // src/graphics/vulkan/raster.cpp
-// 离屏光栅通道与模型绘制：场景/预览RenderTarget创建与按需重建、Begin/EndSceneRaster、模型网格绘制记录、当前激活着色器，以及GPU计时。
+// 离屏光栅通道与模型绘制：场景/预览RenderTarget创建与按需重建、Begin/EndRasterPass、模型网格绘制记录、当前激活着色器，以及GPU计时。
 #include "pch.h"
 #include "graphics/vulkan/internal.h"
 
 namespace Cubewright::VK {
 
-namespace { float g_SceneClearColor[3] = {0.1f, 0.1f, 0.1f}; }
-void SetSceneClearColor(float r, float g, float b) { g_SceneClearColor[0] = r; g_SceneClearColor[1] = g; g_SceneClearColor[2] = b; }
+namespace { float g_RasterClearColor[3] = {0.1f, 0.1f, 0.1f}; }
+void SetRasterClearColor(float r, float g, float b) { g_RasterClearColor[0] = r; g_RasterClearColor[1] = g; g_RasterClearColor[2] = b; }
 
 // 离屏目标管理
 namespace {
@@ -53,9 +53,9 @@ bool EnsurePreviewTargets() {
     return true;
 }
 
-bool EnsureSceneTargets(int w, int h) {
+bool EnsureProjectTargets(int w, int h) {
     if (!g) return false;
-    RenderTarget& t = g->scene;
+    RenderTarget& t = g->project;
     if (t.color != VK_NULL_HANDLE && t.w == w && t.h == h) return true;
     // 旧目标可能被上一帧的绘制引用，但上一帧在BeginFrame已等待围栏完成
     DestroyTarget(t);
@@ -65,15 +65,15 @@ bool EnsureSceneTargets(int w, int h) {
 } // namespace
 
 // 场景/预览通道与模型绘制
-void BeginSceneRaster(int width, int height) {
+void BeginRasterPass(int width, int height) {
     if (!g || !g->frameActive || width <= 0 || height <= 0) return;
     if (g->passActive) {
         // 隐式结束上一个通道
         if (g->passPreview) EndPreviewRaster();
-        else EndSceneRaster();
+        else EndRasterPass();
     }
-    if (!EnsureSceneTargets(width, height)) return;
-    RenderTarget& t = g->scene;
+    if (!EnsureProjectTargets(width, height)) return;
+    RenderTarget& t = g->project;
     VkCommandBuffer cmd = g->cmd;
     if (t.colorLayout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
         BarrierImage(cmd, t.color, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1,
@@ -86,9 +86,9 @@ void BeginSceneRaster(int width, int height) {
         t.depthLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     }
     VkClearValue clear{};
-    clear.color.float32[0] = g_SceneClearColor[0];
-    clear.color.float32[1] = g_SceneClearColor[1];
-    clear.color.float32[2] = g_SceneClearColor[2];
+    clear.color.float32[0] = g_RasterClearColor[0];
+    clear.color.float32[1] = g_RasterClearColor[1];
+    clear.color.float32[2] = g_RasterClearColor[2];
     clear.color.float32[3] = 1.0f;
     BeginRendering(cmd, t.colorView, t.depthView, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
                    clear, true, true);
@@ -98,11 +98,11 @@ void BeginSceneRaster(int width, int height) {
     g->passH = height;
 }
 
-void EndSceneRaster() {
+void EndRasterPass() {
     if (!g || !g->frameActive || !g->passActive || g->passPreview) return;
     vkCmdEndRendering(g->cmd);
     g->passActive = false;
-    RenderTarget& t = g->scene;
+    RenderTarget& t = g->project;
     if (t.color != VK_NULL_HANDLE) {
         BarrierImage(g->cmd, t.color, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

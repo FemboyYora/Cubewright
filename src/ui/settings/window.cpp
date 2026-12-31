@@ -8,6 +8,10 @@
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 #include "ui/toast.h"
+#include "utils/paths.h"
+#include "utils/defines.h"
+#include "projects/project_library.h"
+#include "ui/main_menu/panel.h"
 
 namespace Cubewright::UI {
 
@@ -111,9 +115,15 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonPrimaryHovered());
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonPrimaryActive());
     if (WrappedButton((string(ICON_FA_CHECK " ") + L("pause.apply")).c_str(), US::S(200.0f, 56.0f))) {
+        const string beforeProjects = Paths::ProjectsDir();
         Settings::ApplyAll(Camera::GetCamera());
         Settings::Save();
-        Toast::Show(L("pause.apply_success"));
+        if (Paths::ProjectsDir() != beforeProjects) {
+            MainMenuPanel::RequestProjectsReload();
+            Toast::Show(L("settings.generic.project_dir_changed"));
+        } else {
+            Toast::Show(L("pause.apply_success"));
+        }
     }
     ImGui::PopStyleColor(3);
 
@@ -123,10 +133,16 @@ void SettingsWindow::DrawBottomBar(GLFWwindow* window) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
     if (WrappedButton((string(ICON_FA_UNDO " ") + L("pause.reset")).c_str(), US::S(200.0f, 56.0f))) {
+        const string beforeProjects = Paths::ProjectsDir();
         Settings::ResetAndApply(Camera::GetCamera());
         Settings::Save();
         SetTheme(Settings::Data().theme);
-        Toast::Show(L("pause.reset_success"));
+        if (Paths::ProjectsDir() != beforeProjects) {
+            MainMenuPanel::RequestProjectsReload();
+            Toast::Show(L("settings.generic.project_dir_changed"));
+        } else {
+            Toast::Show(L("pause.reset_success"));
+        }
     }
     ImGui::PopStyleColor(3);
 

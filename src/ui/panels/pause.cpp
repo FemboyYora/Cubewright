@@ -130,9 +130,9 @@ void PausePanel::DrawMenuButtons(GLFWwindow* window) {
 
     // 回到场景
     placeBtn(0);
-    if (DrawMenuButton("resume", ICON_FA_PLAY, L("pause.back_to_scene").c_str(), ImVec2(btnW, btnH), ImColor(Theme::Accent()))) {
-        INPUTS::s_isScenePaused = false;
-        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (DrawMenuButton("resume", ICON_FA_PLAY, L("pause.back_to_project").c_str(), ImVec2(btnW, btnH), ImColor(Theme::Accent()))) {
+        // 恢复脚本/玩法上次请求的光标模式（捕获或普通），而不是一律强制锁定
+        INPUTS::SetPaused(window, false);
         ImGui::CloseCurrentPopup();
     }
 

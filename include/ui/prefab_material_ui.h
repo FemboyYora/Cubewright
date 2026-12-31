@@ -48,17 +48,17 @@ inline void ApplyMaterialPreset(Prefabs::PresetParams& p, int which) {
     }
 }
 
-// 单行参数控件（须在已设置的2列表格内调用）：左侧标签列、右侧滑条占满剩余宽度。
-// 避免SliderFloat自带标签绘制在滑条右侧被窄面板裁掉的问题。
+// 单行参数控件（须在已设置的2列表格内调用）：左侧滑条（列0固定宽度，适当缩短）、右侧文字标签（列1）。
 inline bool LabeledSliderRow(const char* label, const char* id, float* value,
                              float minV, float maxV, const char* fmt) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
+    ImGui::SetNextItemWidth(-1.0f);
+    const bool changed = ImGui::SliderFloat(id, value, minV, maxV, fmt);
+    ImGui::TableSetColumnIndex(1);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
-    ImGui::TableSetColumnIndex(1);
-    ImGui::SetNextItemWidth(-1.0f);
-    return ImGui::SliderFloat(id, value, minV, maxV, fmt);
+    return changed;
 }
 
 // 计算一组标签中最宽文本宽度（用于表格标签列宽）
@@ -103,10 +103,13 @@ inline bool DrawPrimitiveMaterialControls(Prefabs::PresetParams& p) {
     };
     const float labelW = std::min(MaxLabelWidth(labelKeys, 8) + spacing,
                                   std::max(spacing, avail * 0.48f));
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.45f));
+    // 滑条占据左侧约一半宽度并适当缩短，文字标签放在右侧；两列之间留出明显间距
+    const float cellPadX = spacing * 0.85f;
+    const float sliderW = std::max(60.0f, std::min(avail * 0.52f, avail - labelW - spacing - cellPadX * 2.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(cellPadX, ImGui::GetStyle().ItemSpacing.y * 0.45f));
     if (ImGui::BeginTable("##MatSliderTable", 2, ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthFixed, labelW);
-        ImGui::TableSetupColumn("ctl", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("ctl", ImGuiTableColumnFlags_WidthFixed, sliderW);
+        ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthStretch);
         if (LabeledSliderRow(L("preset.metallic").c_str(), "##Metallic", &p.metallic, 0.0f, 1.0f, "%.2f")) changed = true;
         if (LabeledSliderRow(L("preset.roughness").c_str(), "##Roughness", &p.roughness, 0.02f, 1.0f, "%.3f")) changed = true;
         if (LabeledSliderRow(L("preset.reflectivity").c_str(), "##Reflectivity", &p.specular, 0.0f, 1.0f, "%.2f")) changed = true;
@@ -140,10 +143,12 @@ inline bool DrawLightExtraControls(Prefabs::PresetParams& p, Prefabs::PresetType
         const float avail = ImGui::GetContentRegionAvail().x;
         const float labelW = std::min(MaxLabelWidth(keys, 2) + ImGui::GetStyle().ItemSpacing.x,
                                       std::max(ImGui::GetStyle().ItemSpacing.x, avail * 0.5f));
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.45f));
+        const float cellPadX = ImGui::GetStyle().ItemSpacing.x * 0.85f;
+        const float sliderW = std::max(60.0f, std::min(avail * 0.52f, avail - labelW - ImGui::GetStyle().ItemSpacing.x - cellPadX * 2.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(cellPadX, ImGui::GetStyle().ItemSpacing.y * 0.45f));
         if (ImGui::BeginTable("##SpotSliderTable", 2, ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthFixed, labelW);
-            ImGui::TableSetupColumn("ctl", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("ctl", ImGuiTableColumnFlags_WidthFixed, sliderW);
+            ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthStretch);
             if (LabeledSliderRow(L(keys[0]).c_str(), "##SpotInner", &p.spotCutOff, 1.0f, 89.0f, "%.1f")) changed = true;
             if (LabeledSliderRow(L(keys[1]).c_str(), "##SpotOuter", &p.spotOuterCutOff, 1.0f, 89.5f, "%.1f")) changed = true;
             ImGui::EndTable();

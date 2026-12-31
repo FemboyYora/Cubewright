@@ -99,15 +99,15 @@ void MaL::WaitForCompletion(const std::shared_ptr<AsyncTextureBatch>& batch) {
             << batch->pendingCount.load() << std::endl;
     }
 }
-void MaL::ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync) {
+void MaL::ProcMaterial(aiMesh** mesh, const aiScene** project, TexPtrArray& textures, bool is_aync) {
 
     // 同步加载模式的材质索引检查
-    if (is_aync && (*mesh)->mMaterialIndex < 0 || (*mesh)->mMaterialIndex >= (*scene)->mNumMaterials) {
+    if (is_aync && (*mesh)->mMaterialIndex < 0 || (*mesh)->mMaterialIndex >= (*project)->mNumMaterials) {
         std::cerr << "无效的材质索引: " << (*mesh)->mMaterialIndex << std::endl;
         return;
     }
 
-    aiMaterial* material = (*scene)->mMaterials[(*mesh)->mMaterialIndex];
+    aiMaterial* material = (*project)->mMaterials[(*mesh)->mMaterialIndex];
     // 加载策略：类型+后备类型
     // MTL贴图映射：map_Kd/map_Ks/map_Ka/map_Ke/map_d/map_Bump(法线或高程)/map_refl/map_Pr(粗糙度)
     // 各类型独立加载，避免旧版把SHININESS回退成镜面贴图导致map_Pr被误当作map_Ks。

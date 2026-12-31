@@ -9,7 +9,7 @@ namespace Cubewright {
 class Loaders::Material {
 public:
     string Directory;
-    void ProcMaterial(aiMesh** mesh, const aiScene** scene, TexPtrArray& textures, bool is_aync);
+    void ProcMaterial(aiMesh** mesh, const aiScene** project, TexPtrArray& textures, bool is_aync);
     MaterialPtr CreateMaterial(aiMaterial* aiMat, const TexPtrArray* textures = nullptr);
     // 扫描OBJ引用的MTL，读取注释形式的扩展PBR键（# CW_Xc/Xcr/Xcc/Xccr/Xan/Xanr/Xfur/Tf/Ni）
     static void LoadMtlExtensions(const string& assetPath);

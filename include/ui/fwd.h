@@ -18,7 +18,7 @@ namespace Cubewright::UI {
     class AboutSection; class AudioSettings; class VideoSettings; class CtrlSettings; class GenericSettings; class SettingPanel;
 
     // 编辑模式面板及子功能类
-    class EditPanel; class ScenePanel; class PresetTable; class ModelTablePanel;
+    class EditPanel; class ProjectPanel; class PresetTable; class ModelTablePanel;
 }
 // 乱七八糟的别名
 using CMTP = Cubewright::UI::ModelTablePanel;

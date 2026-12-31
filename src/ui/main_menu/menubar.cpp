@@ -5,12 +5,12 @@
 #include "ui/main_menu/menubar.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
-#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/new_project_dialog.h"
 #include "ui/main_menu/panel.h"
 #include "ui/ui_system.h"
 #include "ui/toast.h"
-#include "scenes/scene_importer.h"
-#include "scenes/scene_library.h"
+#include "projects/project_importer.h"
+#include "projects/project_library.h"
 #include "utils/defines.h"
 #include "utils/font_defines.h"
 #include "utils/string_conv.h"
@@ -23,16 +23,16 @@ namespace Cubewright::UI::MainMenu {
 
 namespace {
 
-// 系统文件选择对话框：选择.cwscene场景交换清单；返回UTF-8路径
-bool PickCwsceneFile(string& outPath) {
+// 系统文件选择对话框：选择.cwproj项目文件；返回UTF-8路径
+bool PickCwprojFile(string& outPath) {
 #ifdef _WIN32
     wchar_t buf[1024] = L"";
-    const std::wstring title = StringConvertor::U8_to_Wstring(L("import_scene.choose_title"));
-    const std::wstring label = StringConvertor::U8_to_Wstring(L("import_scene.filter"));
+    const std::wstring title = StringConvertor::U8_to_Wstring(L("import_project.choose_title"));
+    const std::wstring label = StringConvertor::U8_to_Wstring(L("import_project.filter"));
     std::wstring filter;
-    filter += label + L" (*.cwscene)";
+    filter += label + L" (*.cwproj)";
     filter.push_back(L'\0');
-    filter += L"*.cwscene";
+    filter += L"*.cwproj";
     filter.push_back(L'\0');
     filter += L"*.*";
     filter.push_back(L'\0');
@@ -69,22 +69,22 @@ void Menubar::Render() {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + US::S(5.0f));
         
         if (ImGui::BeginMenu(L("menu.file").c_str())) {
-            if (ImGui::MenuItem(L("menu.new_scene").c_str())) {
-                NewSceneDialog::Open();
+            if (ImGui::MenuItem(L("menu.new_project").c_str())) {
+                NewProjectDialog::Open();
             }
-            if (ImGui::MenuItem(L("menu.import_scene").c_str())) {
+            if (ImGui::MenuItem(L("menu.import_project").c_str())) {
                 string picked;
-                if (PickCwsceneFile(picked)) {
-                    Scenes::SceneImportResult res;
+                if (PickCwprojFile(picked)) {
+                    Projects::ProjectImportResult res;
                     string err;
-                    if (Scenes::ImportScenePackage(picked, SCENE_CONF_PATH, res, err)) {
-                        // 重新扫描场景库（新增场景目录），刷新主菜单列表并选中新场景
-                        Scenes::Library().Load(SCENE_CONF_PATH);
-                        MainMenuPanel::RefreshSceneList(res.sceneId);
-                        UI::Toast::Show(L("import_scene.success"));
+                    if (Projects::ImportProjectPackage(picked, PROJECT_DIR, res, err)) {
+                        // 重新扫描项目库（新增项目目录），刷新主菜单列表并选中新项目
+                        Projects::Library().Load(PROJECT_DIR);
+                        MainMenuPanel::RefreshProjectList(res.projectId);
+                        UI::Toast::Show(L("import_project.success"));
                     } else {
-                        std::cerr << "[SceneImport] 导入场景失败: " << err << std::endl;
-                        UI::Toast::Show(err.empty() ? L("import_scene.failed") : err, true);
+                        std::cerr << "[ProjectImport] 导入项目失败: " << err << std::endl;
+                        UI::Toast::Show(err.empty() ? L("import_project.failed") : err, true);
                     }
                 }
             }

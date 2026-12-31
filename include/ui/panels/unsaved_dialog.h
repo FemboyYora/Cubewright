@@ -5,12 +5,12 @@
 namespace Cubewright::UI {
 
 namespace UnsavedDialog {
-enum class Action { None, Quit, SwitchScene, BackToMenu };
+enum class Action { None, Quit, SwitchProject, BackToMenu };
 
 // 请求退出（若场景dirty则弹窗，否则直接退出）
 void RequestQuit();
 // 请求切换场景（若场景dirty则弹窗，否则直接切换）
-void RequestSwitch(const std::string& sceneID, bool fromMainMenu = false);
+void RequestSwitch(const std::string& projectID, bool fromMainMenu = false);
 // 请求返回主菜单（若有未保存改动则弹窗）
 void RequestBackToMenu();
 // 主循环检测窗口关闭请求时调用：dirty时取消关闭并弹窗

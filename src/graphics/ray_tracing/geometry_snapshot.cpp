@@ -37,7 +37,7 @@ void ExpandBounds(RTBounds& bounds, const vec4& p) {
 } // namespace
 
 void GeometrySnapshot::Clear() {
-    // 场景切换后旧场景对象仍驻留在SceneLibrary中，swap释放大块CPU快照内存
+    // 场景切换后旧场景对象仍驻留在ProjectLibrary中，swap释放大块CPU快照内存
     std::vector<RTVec4>().swap(m_triangleVertices);
     std::vector<RTVec4>().swap(m_triangleNormals);
     std::vector<RTVec4>().swap(m_triangleTangents);

@@ -649,7 +649,7 @@ void Shutdown() {
 
     if (g->device != VK_NULL_HANDLE) {
         DestroyStaging(g->captureStaging);
-        DestroyTarget(g->scene);
+        DestroyTarget(g->project);
         DestroyTarget(g->preview);
 
         auto killPipe = [](VkPipeline& p) { if (p) { vkDestroyPipeline(g->device, p, nullptr); p = VK_NULL_HANDLE; } };

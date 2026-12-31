@@ -7,7 +7,7 @@
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "loaders/texture.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "utils/defines.h"
 #include "utils/font_defines.h"
 #include "utils/graphic_drawing.inl"
@@ -15,7 +15,7 @@
 #include "prefabs/preset_registry.h"
 #include "graphics/vk.h"
 #include "loaders/model_initer.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_archive.h"
 #include "ui/dialogs/model_import_dialog.h"
 #include "ui/dialogs/model_delete_dialog.h"
 #include "ui/operations/model_operations.h"
@@ -39,10 +39,10 @@ bool CMTP::s_FBO_Inited = false;
 
 namespace {
 // 在当前场景存档models[]中按显示名查找模型条目（未加载模型的重载依据）
-const Scenes::ArchiveModel* FindArchiveModelByName(const string& name) {
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return nullptr;
-    const auto* archive = scene->GetSceneInfo().archive.get();
+const Projects::ArchiveModel* FindArchiveModelByName(const string& name) {
+    auto* project = Projects::Library().Current();
+    if (!project) return nullptr;
+    const auto* archive = project->GetProjectInfo().archive.get();
     if (!archive) return nullptr;
     for (const auto& m : archive->models) {
         if ((m.name.empty() ? m.id : m.name) == name) return &m;
@@ -53,7 +53,7 @@ const Scenes::ArchiveModel* FindArchiveModelByName(const string& name) {
 
 // 重新加载当前场景中模型的预览图
 // 预览图统一使用模型目录下的preview.png（仅支持方形图），按以下顺序查找：
-//   1.resources/scenes/<当前场景>/models/<模型文件夹>/preview.png（或存档icon_path）
+//   1.项目目录/<当前项目>/models/<模型文件夹>/preview.png（或存档icon_path）
 //   2.resources/prefabs/<模型文件夹>/preview.png（预设库回退）
 // 已缓存且仍在列表中的预览不重复加载；已卸载模型保留原预览缓存。
 void CMTP::LoadPreviews() {
@@ -70,11 +70,11 @@ void CMTP::LoadPreviews() {
 void CMTP::LoadPreviewFor(const string& name) {
     if (name.empty() || s_PreviewTextures.find(name) != s_PreviewTextures.end()) return;
     std::vector<fs::path> candidates;
-    auto* scene = Scenes::Library().Current();
-    const fs::path sceneDir = scene ? fs::path(scene->GetSceneInfo().resourcePath) : fs::path();
-    const Scenes::ArchiveModel* am = FindArchiveModelByName(name);
+    auto* project = Projects::Library().Current();
+    const fs::path projectDir = project ? fs::path(project->GetProjectInfo().resourcePath) : fs::path();
+    const Projects::ArchiveModel* am = FindArchiveModelByName(name);
     // 1. 场景存档显式指定的图标优先：同一目录下的多个模型（如拆分后的场景物品）可各自拥有缩略图
-    if (scene && am && !am->iconPath.empty()) candidates.push_back(sceneDir / am->iconPath);
+    if (project && am && !am->iconPath.empty()) candidates.push_back(projectDir / am->iconPath);
     // 2. 已加载模型：回退到模型所在目录的preview.png（或预制库同名目录）
     for (auto* model : ModelRegistry::All()) {
         if (model == nullptr || model->IsPrefabInstance()) continue;
@@ -85,8 +85,8 @@ void CMTP::LoadPreviewFor(const string& name) {
         break;
     }
     // 3. 未加载（已卸载/尚未载入）模型：按场景存档条目的目录定位默认预览
-    if (scene && am) {
-        const fs::path modelDir = (sceneDir / am->path).parent_path();
+    if (project && am) {
+        const fs::path modelDir = (projectDir / am->path).parent_path();
         candidates.push_back(modelDir / "preview.png");
         if (!modelDir.empty()) candidates.push_back(fs::path(PREFAB_PATH) / modelDir.filename() / "preview.png");
     }
@@ -129,8 +129,8 @@ void CMTP::RebuildAvailableModelList() {
     const string prevSelected = m_SelectedModel;
     s_AvailableModels.clear();
     // 场景存档models[]是模型列表的完整集合：已卸载/尚未载入的模型也保留卡片，详情页可重新加载
-    if (auto* scene = Scenes::Library().Current()) {
-        if (const Scenes::SceneArchive* archive = scene->GetSceneInfo().archive.get()) {
+    if (auto* project = Projects::Library().Current()) {
+        if (const Projects::ProjectArchive* archive = project->GetProjectInfo().archive.get()) {
             for (const auto& m : archive->models) EnsureModelInList(m.name.empty() ? m.id : m.name);
         }
     }
@@ -370,33 +370,12 @@ void CMTP::ModelCard(const string& model_name, float width, float height) {
 
 // 二级界面：模型详情
 void CMTP::RenderModelDetail(Camera* camera) {
-    // 获取容器尺寸用于布局
-    const ImVec2 containerSize = ImGui::GetContentRegionAvail();
-    const float previewHeight = containerSize.y * 0.4f; // 调整为40%
-    
     // 顶部返回按钮
     if (WrappedButton((string(ICON_FA_ARROW_LEFT " ") + L("edit.back_to_list")).c_str(), US::S(180.0f, 50.0f))) {
         m_SelectedModel.clear(); // 清除选中状态
     }
-    
-    // 模型名称标题
-    float textWidth = ImGui::CalcTextSize(m_SelectedModel.c_str()).x;
-    ImGui::SetCursorPosX((containerSize.x - textWidth) * 0.5f);
-    ImGui::Text("%s", m_SelectedModel.c_str());
-    
-    ImGui::Spacing(); // 减少间距
-    ImGui::Separator();
-    ImGui::Spacing(); // 减少间距
-    
-    // 模型预览区域-使用固定高度
-    ImGui::BeginChild("ModelPreview", ImVec2(containerSize.x, previewHeight), true);
-    RenderModelPreview();
-    ImGui::EndChild();
-    
-    ImGui::Spacing(); // 减少间距
-    
-    // 模型控制区域
-    // 查找对应的模型实例
+
+    // 查找对应的模型实例与项目存档条目
     Model* targetModel = nullptr;
     for (auto* model : ModelRegistry::All()) {
         if (model->GetName() == m_SelectedModel) {
@@ -404,8 +383,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
             break;
         }
     }
-    // 基本信息：ID / 类型 / 描述 / 打开模型文件夹（已加载与已卸载模型都显示）
-    const Scenes::ArchiveModel* archiveEntry = FindArchiveModelByName(m_SelectedModel);
+    const Projects::ArchiveModel* archiveEntry = FindArchiveModelByName(m_SelectedModel);
     string infoId, infoType, infoDesc;
     fs::path infoFolder;
     if (targetModel) {
@@ -419,11 +397,45 @@ void CMTP::RenderModelDetail(Camera* camera) {
         if (infoType.empty()) infoType = archiveEntry->type;
         if (infoDesc.empty()) infoDesc = archiveEntry->description;
         if (infoFolder.empty()) {
-            if (auto* scene = Scenes::Library().Current()) {
-                infoFolder = (fs::path(scene->GetSceneInfo().resourcePath) / archiveEntry->path).parent_path();
+            if (auto* project = Projects::Library().Current()) {
+                infoFolder = (fs::path(project->GetProjectInfo().resourcePath) / archiveEntry->path).parent_path();
             }
         }
     }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // 双栏布局：左侧预览（上）+ 名称（下）；右侧 ID/类型/描述/打开文件夹
+    const float gap = US::S(12.0f);
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float leftW = std::max(US::S(110.0f), (width - gap) * 0.46f);
+    const float rightW = std::max(US::S(110.0f), width - gap - leftW);
+    const float previewH = std::max(US::S(130.0f), leftW * 0.92f);
+    const float nameH = US::S(56.0f);
+    const float vGap = US::S(8.0f);
+
+    ImGui::BeginGroup();
+    ImGui::BeginChild("ModelPreview", ImVec2(leftW, previewH), false);
+    RenderModelPreview();
+    ImGui::EndChild();
+    ImGui::BeginChild("ModelNameBox", ImVec2(leftW, nameH), false);
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        const float maxW = std::max(ws.x - US::S(20.0f), US::S(20.0f));
+        const ImVec2 textSize = ImGui::CalcTextSize(m_SelectedModel.c_str(), nullptr, false, maxW);
+        const float topY = wp.y + std::max((ws.y - textSize.y) * 0.5f, US::S(4.0f));
+        DrawCenteredWrappedText(dl, m_SelectedModel.c_str(), wp.x + ws.x * 0.5f, topY, maxW,
+                                ImGui::GetColorU32(Theme::Text()));
+    }
+    ImGui::EndChild();
+    ImGui::EndGroup();
+    ImGui::SameLine(0.0f, gap);
+    ImGui::BeginGroup();
+    ImGui::BeginChild("ModelInfoBox", ImVec2(rightW, previewH + vGap + nameH), false);
     ImGui::TextDisabled(L("edit.id").c_str(), infoId.c_str());
     ImGui::TextDisabled(L("edit.type_label").c_str(), infoType.c_str());
     ImGui::TextDisabled("%s", L("edit.description_label").c_str());
@@ -436,7 +448,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
         ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
-        if (WrappedButton(openLabel.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, US::S(44.0f)))) {
+        if (WrappedButton(openLabel.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, US::S(42.0f)))) {
             if (!Paths::OpenDirectory(infoFolder.generic_string())) {
                 std::cerr << "[ModelTable] 无法打开模型文件夹: " << infoFolder.generic_string() << std::endl;
             }
@@ -445,6 +457,8 @@ void CMTP::RenderModelDetail(Camera* camera) {
         ImGui::PopStyleColor(3);
         ImGui::PopStyleVar();
     }
+    ImGui::EndChild();
+    ImGui::EndGroup();
     ImGui::Spacing();
 
     // 渲染变换控件和操作按钮
@@ -454,7 +468,7 @@ void CMTP::RenderModelDetail(Camera* camera) {
         ImGui::Spacing();
         ModelActions(targetModel, camera);
     } else {
-        // 已卸载/尚未加载的模型：显示提示与“加载该模型”按钮（按场景存档条目重新载入）
+        // 已卸载/尚未加载的模型：显示提示与“加载该模型”按钮（按项目存档条目重新载入）
         ImGui::Text(L("edit.model_not_loaded").c_str(), m_SelectedModel.c_str());
         ImGui::Spacing();
         if (!archiveEntry) {
@@ -488,8 +502,8 @@ void CMTP::RenderModelDetail(Camera* camera) {
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonDangerActive());
             if (loading) ImGui::BeginDisabled();
             if (WrappedButton(trashLabel.c_str(), ImVec2(buttonWidth, buttonHeight))) {
-                if (auto* scene = Scenes::Library().Current()) {
-                    ModelDeleteDialog::Open(scene->GetSceneInfo().resourcePath, archiveEntry->id, m_SelectedModel);
+                if (auto* project = Projects::Library().Current()) {
+                    ModelDeleteDialog::Open(project->GetProjectInfo().resourcePath, archiveEntry->id, m_SelectedModel);
                 }
             }
             if (loading) ImGui::EndDisabled();
@@ -509,20 +523,20 @@ void CMTP::RenderModelDetail(Camera* camera) {
 // 把当前选中的未加载模型按场景存档条目异步载入运行时（不阻塞UI帧）
 void CMTP::StartLoadSelectedModel() {
     if (m_SelectedModel.empty() || s_LoadingModel == m_SelectedModel) return;
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return;
-    const Scenes::ArchiveModel* entry = FindArchiveModelByName(m_SelectedModel);
+    auto* project = Projects::Library().Current();
+    if (!project) return;
+    const Projects::ArchiveModel* entry = FindArchiveModelByName(m_SelectedModel);
     if (!entry) {
         s_LoadFailedModel = m_SelectedModel;
         return;
     }
-    const string sceneDir = scene->GetSceneInfo().resourcePath;
+    const string projectDir = project->GetProjectInfo().resourcePath;
     const string name = m_SelectedModel;
-    const Scenes::ArchiveModel entryCopy = *entry; // 异步加载期间存档可能变化，先拷贝
+    const Projects::ArchiveModel entryCopy = *entry; // 异步加载期间存档可能变化，先拷贝
     s_LoadingModel = name;
     s_LoadFailedModel.clear();
     // 走带全屏进度条与分帧上传的模型操作流程（大模型不再卡死界面）
-    const bool started = ModelOps::StartLoadModel(sceneDir, entryCopy, name, [name](bool ok) {
+    const bool started = ModelOps::StartLoadModel(projectDir, entryCopy, name, [name](bool ok) {
         if (ModelTablePanel::s_LoadingModel == name) ModelTablePanel::s_LoadingModel.clear();
         if (!ok) {
             ModelTablePanel::s_LoadFailedModel = name;
@@ -533,7 +547,7 @@ void CMTP::StartLoadSelectedModel() {
         ModelTablePanel::LoadPreviews();
         ModelTablePanel::SelectModelByName(name);
         // 重新加载属于场景编辑状态变更：退出场景/切换场景时需要提示保存
-        Prefabs::MarkSceneDirty();
+        Prefabs::MarkProjectDirty();
         UI::Toast::Show(L("edit.model_loaded"));
         std::cout << "[ModelTable] 模型已重新加载: " << name << std::endl;
     });
@@ -657,7 +671,7 @@ void CMTP::TransformCtrls(Model* model) {
     if (ImGui::DragFloat3(string("##Pos_" + model->m_ID).c_str(),
                            &pos.x, 0.05f, -50.0f, 50.0f, "%.2f")) {
         model->SetPosition(pos);
-        Prefabs::MarkSceneDirty();
+        Prefabs::MarkProjectDirty();
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, US::S(120.0f, 50.0f))) {
@@ -672,7 +686,7 @@ void CMTP::TransformCtrls(Model* model) {
     if (ImGui::DragFloat3(string("##Rot_" + model->m_ID).c_str(),
                            &rot.x, 0.01f, 0.0f, 6.28f, "%.2f")) {
         model->SetRotation(rot);
-        Prefabs::MarkSceneDirty();
+        Prefabs::MarkProjectDirty();
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, US::S(120.0f, 50.0f))) {
@@ -680,14 +694,35 @@ void CMTP::TransformCtrls(Model* model) {
     }
     ImGui::PopID();
 
-    // 缩放控件
+    // 缩放控件（默认锁定长宽高比，等比例联动）
+    static bool s_LockModelScale = true;
     ImGui::Text(L("edit.scale").c_str());
+    ImGui::SameLine();
+    ImGui::Checkbox(L("edit.lock_ratio").c_str(), &s_LockModelScale);
     ImGui::PushID(("Scale" + model->m_ID).c_str());
     ImGui::SetNextItemWidth(columnWidth);
-    if (ImGui::DragFloat3(string("##Scl_" + model->m_ID).c_str(),
-                           &scl.x, 0.01f, 0.1f, 10.0f, "%.2f")) {
-        model->SetScale(scl);
-        Prefabs::MarkSceneDirty();
+    {
+        vec3 before = scl;
+        const bool edited = ImGui::DragFloat3(string("##Scl_" + model->m_ID).c_str(),
+                                              &scl.x, 0.01f, 0.1f, 10.0f, "%.2f");
+        if (edited) {
+            if (s_LockModelScale) {
+                for (int i = 0; i < 3; ++i) {
+                    if (std::fabs(scl[i] - before[i]) > 1e-6f) {
+                        const float ref = std::fabs(before[i]) > 1e-6f ? before[i] : scl[i];
+                        if (std::fabs(ref) > 1e-6f) {
+                            const float ratio = scl[i] / ref;
+                            for (int j = 0; j < 3; ++j) {
+                                if (j != i) scl[j] = before[j] * ratio;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            model->SetScale(scl);
+            Prefabs::MarkProjectDirty();
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_UNDO, US::S(120.0f, 50.0f))) {
@@ -709,21 +744,39 @@ void CMTP::AnimationCtrls(Model* model) {
     ImGui::Text(L("edit.animation_title").c_str());
     ImGui::Spacing();
 
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float labelW = std::max(ImGui::CalcTextSize(L("edit.anim_clip").c_str()).x,
+                                  ImGui::CalcTextSize(L("edit.anim_expression").c_str()).x) + style.ItemSpacing.x;
+    auto setupRowColumns = [&]() {
+        ImGui::TableSetupColumn("ctl", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthFixed, labelW);
+    };
+    const ImGuiTableFlags rowFlags = ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_SizingFixedFit;
+
     if (hasAnim) {
         const auto names = model->GetAnimationNames();
         const int cur = model->GetCurrentAnimationIndex();
-        ImGui::TextUnformatted(L("edit.anim_clip").c_str());
-        ImGui::SetNextItemWidth(-1.0f);
         const char* curName = (cur >= 0 && cur < static_cast<int>(names.size())) ? names[cur].c_str() : "";
-        if (ImGui::BeginCombo("##AnimClip", curName)) {
-            for (int i = 0; i < static_cast<int>(names.size()); ++i) {
-                const bool selected = (i == cur);
-                if (ImGui::Selectable(names[i].c_str(), selected)) {
-                    if (i != cur) model->PlayAnimationIndex(i, true, 0.35f);
+        // 左：动画剪辑下拉框；右：说明文字
+        if (ImGui::BeginTable("##AnimClipRow", 2, rowFlags)) {
+            setupRowColumns();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##AnimClip", curName)) {
+                for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+                    const bool selected = (i == cur);
+                    if (ImGui::Selectable(names[i].c_str(), selected)) {
+                        if (i != cur) model->PlayAnimationIndex(i, true, 0.35f);
+                    }
+                    if (selected) ImGui::SetItemDefaultFocus();
                 }
-                if (selected) ImGui::SetItemDefaultFocus();
+                ImGui::EndCombo();
             }
-            ImGui::EndCombo();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(L("edit.anim_clip").c_str());
+            ImGui::EndTable();
         }
         ImGui::TextDisabled("%s", L("edit.anim_blend_hint").c_str());
         ImGui::Spacing();
@@ -749,60 +802,62 @@ void CMTP::AnimationCtrls(Model* model) {
         }
         static int s_selectedExpr = 0;
         if (s_selectedExpr < 0 || s_selectedExpr >= static_cast<int>(available.size())) s_selectedExpr = 0;
-        ImGui::TextUnformatted(L("edit.anim_expression").c_str());
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::BeginCombo("##MorphExpr", available[s_selectedExpr].first.c_str())) {
-            for (int i = 0; i < static_cast<int>(available.size()); ++i) {
-                const bool selected = (i == s_selectedExpr);
-                if (ImGui::Selectable(available[i].first.c_str(), selected)) {
-                    s_selectedExpr = i;
-                    // 清除所有预设表情目标，再设置新表情权重
-                    for (const auto& pr : kPresets) model->SetMorphWeight(pr.target, 0.0f);
-                    if (available[i].second[0] != '\0') model->SetMorphWeight(available[i].second, 1.0f);
+        // 左：表情预设下拉框；右：说明文字
+        if (ImGui::BeginTable("##MorphExprRow", 2, rowFlags)) {
+            setupRowColumns();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##MorphExpr", available[s_selectedExpr].first.c_str())) {
+                for (int i = 0; i < static_cast<int>(available.size()); ++i) {
+                    const bool selected = (i == s_selectedExpr);
+                    if (ImGui::Selectable(available[i].first.c_str(), selected)) {
+                        s_selectedExpr = i;
+                        // 清除所有预设表情目标，再设置新表情权重
+                        for (const auto& pr : kPresets) model->SetMorphWeight(pr.target, 0.0f);
+                        if (available[i].second[0] != '\0') model->SetMorphWeight(available[i].second, 1.0f);
+                    }
+                    if (selected) ImGui::SetItemDefaultFocus();
                 }
-                if (selected) ImGui::SetItemDefaultFocus();
+                ImGui::EndCombo();
             }
-            ImGui::EndCombo();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(L("edit.anim_expression").c_str());
+            ImGui::EndTable();
         }
         ImGui::TextDisabled("%s", (std::to_string(morphs.size()) + " morph targets").c_str());
     }
     ImGui::Spacing();
 }
 
-// 模型操作按钮组
+// 模型操作按钮组：两列布局（一行两个按钮）
 void CMTP::ModelActions(Model* model, Camera* camera) {
-
-    // 原两列布局下，“传送相机至模型”文字宽度超过半个面板宽度，
-    // WrappedButton自动换行后第二行会溢出按钮底部（表现为文字偏移）。
-    // 这里改为单列全宽按钮，保证所有操作按钮都能单行完整显示。
-    const float buttonWidth = ImGui::GetContentRegionAvail().x;
+    const float rowGap = US::S(10.0f);
+    const float buttonWidth = (ImGui::GetContentRegionAvail().x - rowGap) * 0.5f;
     const float buttonHeight = US::S(50.0f);
-    const auto buttonSize = ImVec2(buttonWidth, buttonHeight);
+    const ImVec2 buttonSize(buttonWidth, buttonHeight);
 
-    // 传送模型到相机位置
-    ImGui::PushID(("##TPModel_toCam_"+ model->m_ID).c_str());
+    // 第一行：传送模型到相机位置 | 传送相机到模型位置
+    ImGui::PushID(("##TPModel_toCam_" + model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_ARROW_RIGHT " ") + L("edit.teleport_model")).c_str(), buttonSize)) {
-        if(camera != nullptr) model->SetPosition(camera->Position - vec3(0.0f, 4.5f, 0.0f));
+        if (camera != nullptr) model->SetPosition(camera->Position - vec3(0.0f, 4.5f, 0.0f));
     }
     ImGui::PopID();
-
-    // 传送相机到模型位置
-    ImGui::PushID(("##TPtoModel_"+ model->m_ID).c_str());
+    ImGui::SameLine(0.0f, rowGap);
+    ImGui::PushID(("##TPtoModel_" + model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_ARROW_LEFT " ") + L("edit.teleport_camera")).c_str(), buttonSize)) {
-        if (camera != nullptr) camera->TeleportTo(model->m_Position, 4.5f);  // 引擎集成点
+        if (camera != nullptr) camera->TeleportTo(model->m_Position, 4.5f);
     }
     ImGui::PopID();
 
-    // 卸载按钮：仅从运行时卸载该模型（场景存档models[]保留，可在模型详情页“加载该模型”重新载入）
-    ImGui::PushID(("##Unload_"+ model->m_ID).c_str());
+    // 第二行：卸载模型 | 克隆模型
+    ImGui::PushID(("##Unload_" + model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_POWER_OFF " ") + L("edit.unload_model")).c_str(), buttonSize)) {
-        m_SelectedModel.clear(); // 先清空选中，卸载后本函数立刻返回，避免继续访问已卸载的model
-        // 若该模型意外属于某个预制体实例（正常不会出现在模型列表），同步移除实例记录，防止预制体列表悬空指针
+        m_SelectedModel.clear();
         Prefabs::ForgetModelInstance(model);
         PresetTable::ResetSelection();
-        // 卸载状态需持久化到场景文件：标记未保存，退出/切换场景/关闭程序时弹出“是否保存”确认
-        Prefabs::MarkSceneDirty();
-        // 卸载并进入全屏进度条：等待延迟释放、几何重建与纹理数组分帧更新完成，避免大模型卡死界面
+        Prefabs::MarkProjectDirty();
         if (!ModelOps::StartUnloadModel(model, []() { UI::Toast::Show(L("edit.model_unloaded")); })) {
             model->Unload();
             UI::Toast::Show(L("edit.model_unloaded"));
@@ -811,9 +866,8 @@ void CMTP::ModelActions(Model* model, Camera* camera) {
         return;
     }
     ImGui::PopID();
-
-    // 克隆按钮
-    ImGui::PushID(("##Clone_"+ model->m_ID).c_str());
+    ImGui::SameLine(0.0f, rowGap);
+    ImGui::PushID(("##Clone_" + model->m_ID).c_str());
     if (WrappedButton((string(ICON_FA_CLONE " ") + L("edit.clone_model")).c_str(), buttonSize)) {
         // 克隆模型逻辑
     }

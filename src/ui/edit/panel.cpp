@@ -2,7 +2,7 @@
 // 编辑模式主面板：布局与标签页调度（场景管理/模型列表/预制体列表），处理鼠标拾取与面板切换。
 #include "pch.h"
 #include "ui/edit/panel.h"
-#include "ui/edit/scene.h"
+#include "ui/edit/project.h"
 #include "ui/edit/preset_table.h"
 #include "ui/edit/script_table.h"
 #include "ui/edit/model_table.h"
@@ -72,8 +72,10 @@ void EditPanel::Render(Camera* camera) {
     const float height = ImGui::GetContentRegionAvail().y;
     const float panel_width = width * 0.35f; // 比例（加宽编辑面板）
 
-    // 鼠标点选：在左侧3D视口区点击时拾取模型并跳转到对应详情（导入弹窗打开时不响应）
-    if (ImGui::IsMouseClicked(0) && !ModelImportDialog::IsOpen()) {
+    // 鼠标点选：在左侧3D视口区点击时拾取模型并跳转到对应详情
+    // 导入弹窗/暂停菜单打开时不响应，避免点击暂停界面按钮时误选视口模型
+    if (ImGui::IsMouseClicked(0) && !ModelImportDialog::IsOpen() &&
+        !INPUTS::s_isProjectPaused && !INPUTS::s_UiModalOpen) {
         const ImVec2 mp = ImGui::GetMousePos();
         const float panelLeft = width - panel_width - 20.0f;
         if (mp.x < panelLeft && mp.y > 20.0f && mp.y < height - 20.0f) {
@@ -161,8 +163,8 @@ void EditPanel::CtrlPanel(Camera* camera) {
     // 创建选项卡栏：ImGui的核心布局组件，用于组织多个功能面板
     if (ImGui::BeginTabBar("ModelTabs", ImGuiTabBarFlags_None)) {
         // 场景管理
-        if (ImGui::BeginTabItem((string(ICON_FA_EDIT " ") + L("edit.tab.scene")).c_str(), nullptr, tabFlag(0))) {
-            ScenePanel::Render();
+        if (ImGui::BeginTabItem((string(ICON_FA_EDIT " ") + L("edit.tab.project")).c_str(), nullptr, tabFlag(0))) {
+            ProjectPanel::Render();
             ImGui::EndTabItem();
         }
         

@@ -1,6 +1,6 @@
 // src/ui/dialogs/model_import_dialog.cpp
 // “导入模型”对话框：选择模型文件 → 预览识别结果（模型/附属文件/贴图/预览图）→
-// 确认名称与描述 → 复制进当前场景models/<id>/、写入场景文件（.cwscene）并异步载入模型列表。
+// 确认名称与描述 → 复制进当前场景models/<id>/、写入场景文件（.cwproj）并异步载入模型列表。
 #include "pch.h"
 #include "ui/dialogs/model_import_dialog.h"
 #include "ui/theme.h"
@@ -13,8 +13,8 @@
 #include "loaders/texture.h"
 #include "loaders/model_initer.h"
 #include "resources/model.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "loaders/resource.h"
 #include "ui/operations/model_operations.h"
 #include "ui/uiscale.h"
@@ -76,7 +76,7 @@ string DisplayFileName(const string& path, float maxWidth) {
 }
 
 // 列表摘要：最多显示maxShow项文件名，其余以 “等N个” 提示
-string SummarizeFiles(const std::vector<Scenes::PackageFile>& files, size_t maxShow = 5) {
+string SummarizeFiles(const std::vector<Projects::PackageFile>& files, size_t maxShow = 5) {
     if (files.empty()) return L("import_model.pkg_none");
     string out;
     for (size_t i = 0; i < files.size() && i < maxShow; ++i) {
@@ -173,7 +173,7 @@ void ModelImportDialog::Close() {
     s_Scanning = false;
     ClearPreview();
     s_SourcePath.clear();
-    s_Pkg = Scenes::ModelPackage{};
+    s_Pkg = Projects::ModelPackage{};
     s_PkgValid = false;
     s_ErrorKey.clear();
     s_ErrorDetail.clear();
@@ -186,7 +186,7 @@ void ModelImportDialog::ResetState() {
     s_NameBuf[0] = '\0';
     s_DescBuf[0] = '\0';
     s_SourcePath.clear();
-    s_Pkg = Scenes::ModelPackage{};
+    s_Pkg = Projects::ModelPackage{};
     s_PkgValid = false;
     s_ScanJob.reset();
     s_Scanning = false;
@@ -218,7 +218,7 @@ void ModelImportDialog::LoadPreviewTexture(const string& path) {
 
 void ModelImportDialog::SetSource(const string& path) {
     s_SourcePath = path;
-    s_Pkg = Scenes::ModelPackage{};
+    s_Pkg = Projects::ModelPackage{};
     s_PkgValid = false;
     s_ErrorDetail.clear();
     if (!IsNameErrorKey(s_ErrorKey)) s_ErrorKey.clear();
@@ -231,7 +231,7 @@ void ModelImportDialog::SetSource(const string& path) {
         bool ok = false;
         string err;
         try {
-            ok = Scenes::BuildModelPackage(path, job->pkg, err);
+            ok = Projects::BuildModelPackage(path, job->pkg, err);
         } catch (const std::exception& e) {
             ok = false;
             err = e.what();
@@ -293,13 +293,13 @@ bool ModelImportDialog::TryImport() {
             return false;
         }
     }
-    auto* scene = Scenes::Library().Current();
-    if (!scene) {
+    auto* project = Projects::Library().Current();
+    if (!project) {
         s_ErrorKey = "import_model.err_import";
-        s_ErrorDetail = "当前没有打开的场景";
+        s_ErrorDetail = "当前没有打开的项目";
         return false;
     }
-    const string sceneDir = scene->GetSceneInfo().resourcePath;
+    const string projectDir = project->GetProjectInfo().resourcePath;
 
     // 默认落位：相机前方3米
     vec3 place(0.0f, 1.0f, 0.0f);
@@ -309,10 +309,10 @@ bool ModelImportDialog::TryImport() {
 
     // 复制任务所需数据，然后先关闭对话框（释放模态与预览纹理），再进入全屏进度导入流程：
     // 后台复制文件 → 主线程写入场景文件 → 分帧上传模型/纹理 → 等待光追同步 → 刷新并选中新模型。
-    const Scenes::ModelPackage pkgCopy = s_Pkg;
+    const Projects::ModelPackage pkgCopy = s_Pkg;
     Close();
     string err;
-    if (!ModelOps::StartImport(sceneDir, pkgCopy, name, desc, place, err)) {
+    if (!ModelOps::StartImport(projectDir, pkgCopy, name, desc, place, err)) {
         std::cerr << "[ModelImport] 启动导入失败: " << err << std::endl;
         UI::Toast::Show(L("import_model.err_import") + " " + err, true);
     }

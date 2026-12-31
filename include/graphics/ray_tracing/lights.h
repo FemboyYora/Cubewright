@@ -40,11 +40,17 @@ std::vector<RTLight> BuildLightList(
     const std::vector<Prefabs::SpotLight*>& spotLights,
     const std::vector<Prefabs::AreaLight*>& areaLights);
 
-// 由方向光环境项与天空光合成路径追踪的环境辐射；sceneResourcePath用于读取场景存档中的
+// 由方向光环境项与天空光合成路径追踪的环境辐射；projectResourcePath用于读取场景存档中的
 // 模型着色器配置（night场景按0.08缩放环境项，与光栅着色器保持一致）。
 PathTracerEnv BuildEnvironment(
     const std::vector<Prefabs::DirLight*>& dirLights,
     const std::vector<Prefabs::SkyLight*>& skyLights,
-    const string& sceneResourcePath);
+    const string& projectResourcePath);
+
+// 脚本天空环境覆盖（Lua Game.setSkyColor）：开启后路径追踪的逃逸射线天空/地面辐射直接使用指定颜色，
+// 不再由场景方向光/天空光推导；ground 按 groundScale 比例由 sky 推导。enabled=false 恢复场景灯光推导。
+void SetEnvironmentOverride(bool enabled, const vec3& sky = vec3(1.0f), float groundScale = 0.3f);
+// 把当前环境覆盖应用到给定环境参数（未开启覆盖时原样返回）
+PathTracerEnv ApplyEnvironmentOverride(const PathTracerEnv& env);
 
 } // namespace Cubewright::RT

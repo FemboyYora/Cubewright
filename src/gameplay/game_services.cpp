@@ -12,6 +12,7 @@
 #include <vector>
 #include <fstream>
 #include <filesystem>
+#include <cctype>
 
 #include "audio/audio_system.h"
 #include "ui/overlays/script_overlay.h"
@@ -22,10 +23,12 @@
 #include "loaders/texture.h"
 #include "graphics/vk.h"
 #include "graphics/ray_tracing/path_tracer.h"
+#include "graphics/ray_tracing/lights.h"
 #include "core/camera.h"
+#include "ui/screens/loading.h"
 #include "core/inputs.h"
 #include "core/window.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "ui/main_menu/panel.h"
 #include "utils/defines.h"
 #include "utils/paths.h"
@@ -82,16 +85,16 @@ RGBA ReadColor(lua_State* L, int idx, RGBA def) {
     return def;
 }
 
-std::string SceneDir() {
-    if (auto* scene = Scenes::Library().Current()) return scene->GetSceneInfo().resourcePath;
+std::string ProjectDir() {
+    if (auto* project = Projects::Library().Current()) return project->GetProjectInfo().resourcePath;
     return {};
 }
 
-std::string ResolveScenePath(const std::string& rel) {
+std::string ResolveProjectPath(const std::string& rel) {
     if (rel.empty()) return rel;
     std::filesystem::path p(rel);
     if (p.is_absolute()) return p.lexically_normal().generic_string();
-    const std::string dir = SceneDir();
+    const std::string dir = ProjectDir();
     if (dir.empty()) return p.lexically_normal().generic_string();
     return (std::filesystem::path(dir) / p).lexically_normal().generic_string();
 }
@@ -749,7 +752,7 @@ int l_builder_build(lua_State* L) {
 
     TexPtrArray textures;
     if (!texRel.empty()) {
-        const std::string full = ResolveScenePath(texRel);
+        const std::string full = ResolveProjectPath(texRel);
         TexturePtr tex = TL::LoadSync(full, "texture_diffuse");
         if (tex && tex->State.load() == Texture::LoadState::Ready) {
             material->baseColorMap = tex;
@@ -761,7 +764,7 @@ int l_builder_build(lua_State* L) {
     }
     auto loadMap = [&](const std::string& rel, const char* type, const char* label) -> TexturePtr {
         if (rel.empty()) return nullptr;
-        const std::string full = ResolveScenePath(rel);
+        const std::string full = ResolveProjectPath(rel);
         TexturePtr tex = TL::LoadSync(full, type);
         if (tex && tex->State.load() == Texture::LoadState::Ready) return tex;
         std::cerr << "[Mesh] " << label << "加载失败: " << full << std::endl;
@@ -866,7 +869,7 @@ int l_ui_rectOutline(lua_State* L) {
 int l_ui_image(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     const RGBA tint = lua_istable(L, 7) ? ReadColor(L, 7, RGBA{1, 1, 1, 1}) : RGBA{1, 1, 1, 1};
-    UI::ScriptOverlay::Image(ResolveScenePath(path), static_cast<float>(luaL_checknumber(L, 2)),
+    UI::ScriptOverlay::Image(ResolveProjectPath(path), static_cast<float>(luaL_checknumber(L, 2)),
                              static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
                              static_cast<float>(luaL_checknumber(L, 5)),
                              static_cast<float>(luaL_optnumber(L, 6, 1.0)) * tint.a,
@@ -878,7 +881,7 @@ int l_ui_imageTint(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     const RGBA tint = ReadColor(L, 6, RGBA{1, 1, 1, 1});
     const float alpha = static_cast<float>(luaL_optnumber(L, 7, 1.0)) * tint.a;
-    UI::ScriptOverlay::Image(ResolveScenePath(path), static_cast<float>(luaL_checknumber(L, 2)),
+    UI::ScriptOverlay::Image(ResolveProjectPath(path), static_cast<float>(luaL_checknumber(L, 2)),
                              static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
                              static_cast<float>(luaL_checknumber(L, 5)), alpha, tint.r, tint.g, tint.b);
     return 0;
@@ -887,7 +890,7 @@ int l_ui_imageTint(lua_State* L) {
 int l_ui_imageRect(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     const RGBA tint = lua_istable(L, 11) ? ReadColor(L, 11, RGBA{1, 1, 1, 1}) : RGBA{1, 1, 1, 1};
-    UI::ScriptOverlay::ImageRect(ResolveScenePath(path),
+    UI::ScriptOverlay::ImageRect(ResolveProjectPath(path),
                                  static_cast<float>(luaL_checknumber(L, 2)),
                                  static_cast<float>(luaL_checknumber(L, 3)),
                                  static_cast<float>(luaL_checknumber(L, 4)),
@@ -904,7 +907,7 @@ int l_ui_imageRect(lua_State* L) {
 int l_ui_imageRot(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     const RGBA tint = lua_istable(L, 8) ? ReadColor(L, 8, RGBA{1, 1, 1, 1}) : RGBA{1, 1, 1, 1};
-    UI::ScriptOverlay::ImageRot(ResolveScenePath(path),
+    UI::ScriptOverlay::ImageRot(ResolveProjectPath(path),
                                 static_cast<float>(luaL_checknumber(L, 2)),
                                 static_cast<float>(luaL_checknumber(L, 3)),
                                 static_cast<float>(luaL_checknumber(L, 4)),
@@ -1092,7 +1095,7 @@ int l_ui_mouseY(lua_State* L) {
 
 int l_ui_background(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
-    UI::ScriptOverlay::Background(ResolveScenePath(path), static_cast<float>(luaL_optnumber(L, 2, 1.0)));
+    UI::ScriptOverlay::Background(ResolveProjectPath(path), static_cast<float>(luaL_optnumber(L, 2, 1.0)));
     return 0;
 }
 
@@ -1201,7 +1204,7 @@ void RegisterUI(lua_State* L) {
 int l_audio_load(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
     const char* rel = luaL_checkstring(L, 2);
-    lua_pushboolean(L, Audio::LoadSound(name, ResolveScenePath(rel)) ? 1 : 0);
+    lua_pushboolean(L, Audio::LoadSound(name, ResolveProjectPath(rel)) ? 1 : 0);
     return 1;
 }
 
@@ -1397,36 +1400,91 @@ int l_game_setGameplayMode(lua_State* L) {
     return 0;
 }
 
-int l_game_setCursorCaptured(lua_State* L) {
-    GLFWwindow* win = WINDOW::GetWindow();
-    if (!win) return 0;
-    const bool captured = lua_isnoneornil(L, 1) ? true : (lua_toboolean(L, 1) != 0);
-    if (captured) {
-        INPUTS::CaptureCursor(win, true);
-    } else {
-        glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+namespace {
+const char* CursorModeName(INPUTS::CursorMode mode) {
+    switch (mode) {
+        case INPUTS::CursorMode::Normal: return "normal";
+        case INPUTS::CursorMode::Hidden: return "hidden";
+        case INPUTS::CursorMode::Captured: return "captured";
     }
+    return "normal";
+}
+
+// 解析光标模式参数：支持 "normal"/"visible"、"hidden"、"captured"/"locked"/"disabled"
+bool ParseCursorModeArg(lua_State* L, int idx, INPUTS::CursorMode& out) {
+    if (lua_isboolean(L, idx)) {
+        out = lua_toboolean(L, idx) ? INPUTS::CursorMode::Captured : INPUTS::CursorMode::Normal;
+        return true;
+    }
+    if (!lua_isstring(L, idx)) return false;
+    std::string mode = lua_tostring(L, idx);
+    for (char& c : mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (mode == "normal" || mode == "visible" || mode == "show" || mode == "free") out = INPUTS::CursorMode::Normal;
+    else if (mode == "hidden" || mode == "hide") out = INPUTS::CursorMode::Hidden;
+    else if (mode == "captured" || mode == "capture" || mode == "locked" || mode == "lock" || mode == "disabled") out = INPUTS::CursorMode::Captured;
+    else return false;
+    return true;
+}
+} // namespace
+
+int l_game_setCursorMode(lua_State* L) {
+    const int i = 1;
+    INPUTS::CursorMode mode = INPUTS::CursorMode::Normal;
+    if (!ParseCursorModeArg(L, i, mode)) {
+        return luaL_error(L, "Game.setCursorMode: 无效模式 \"%s\"（支持 normal / hidden / captured）", lua_tostring(L, i));
+    }
+    INPUTS::SetCursorMode(mode);
+    // 返回应用后的实际生效模式（面板/Alt临时占用光标时可能为normal）
+    lua_pushstring(L, CursorModeName(INPUTS::GetEffectiveCursorMode()));
+    return 1;
+}
+
+int l_game_getCursorMode(lua_State* L) {
+    lua_pushstring(L, CursorModeName(INPUTS::GetEffectiveCursorMode()));
+    return 1;
+}
+
+int l_game_isCursorCaptured(lua_State* L) {
+    lua_pushboolean(L, INPUTS::IsCursorCaptured() ? 1 : 0);
+    return 1;
+}
+
+int l_game_isCursorVisible(lua_State* L) {
+    lua_pushboolean(L, INPUTS::GetEffectiveCursorMode() == INPUTS::CursorMode::Normal ? 1 : 0);
+    return 1;
+}
+
+int l_game_isWindowFocused(lua_State* L) {
+    GLFWwindow* win = WINDOW::GetWindow();
+    lua_pushboolean(L, (win && glfwGetWindowAttrib(win, GLFW_FOCUSED) == GLFW_TRUE) ? 1 : 0);
+    return 1;
+}
+
+int l_game_setCursorCaptured(lua_State* L) {
+    const bool captured = lua_isnoneornil(L, 1) ? true : (lua_toboolean(L, 1) != 0);
+    INPUTS::SetCursorMode(captured ? INPUTS::CursorMode::Captured : INPUTS::CursorMode::Normal);
     return 0;
 }
 
 int l_game_setCursorHidden(lua_State* L) {
-    GLFWwindow* win = WINDOW::GetWindow();
-    if (!win) return 0;
     const bool hidden = lua_isnoneornil(L, 1) ? true : (lua_toboolean(L, 1) != 0);
-    glfwSetInputMode(win, GLFW_CURSOR, hidden ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL);
+    // 隐藏/显示仅影响常规模式；已捕获(锁定)时保持捕获，避免把FPS视角模式降级为可移出窗口的隐藏模式
+    if (hidden) {
+        if (INPUTS::GetCursorMode() == INPUTS::CursorMode::Normal) INPUTS::SetCursorMode(INPUTS::CursorMode::Hidden);
+    } else {
+        if (INPUTS::GetCursorMode() != INPUTS::CursorMode::Captured) INPUTS::SetCursorMode(INPUTS::CursorMode::Normal);
+    }
     return 0;
 }
 
 int l_game_exitToMainMenu(lua_State*) {
     Audio::StopAll();
     UI::ScriptOverlay::Reset();
-    if (GLFWwindow* win = WINDOW::GetWindow()) {
-        glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    }
     INPUTS::s_GameplayActive = false;
-    INPUTS::s_isScenePaused = false;
+    INPUTS::s_isProjectPaused = false;
     INPUTS::s_isEditMode = false;
     INPUTS::s_isPresetVsble = false;
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Normal);
     UI::MainMenuPanel::s_isMainMenuPhase = true;
     return 0;
 }
@@ -1436,8 +1494,8 @@ bool s_DofSaved = false;
 bool s_DofOriginal = true;
 
 int l_game_addPointLight(lua_State* L) {
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return 0;
+    auto* project = Projects::Library().Current();
+    if (!project) return 0;
     const float x = static_cast<float>(luaL_checknumber(L, 1));
     const float y = static_cast<float>(luaL_checknumber(L, 2));
     const float z = static_cast<float>(luaL_checknumber(L, 3));
@@ -1461,17 +1519,17 @@ int l_game_addPointLight(lua_State* L) {
     light->constant = 1.0f;
     light->linear = linear;
     light->quadratic = quadratic;
-    scene->AddPointLight(light);
+    project->AddPointLight(light);
     s_RuntimeLights.push_back(light);
     lua_pushinteger(L, static_cast<lua_Integer>(s_RuntimeLights.size()));
     return 1;
 }
 
 int l_game_clearLights(lua_State*) {
-    if (auto* scene = Scenes::Library().Current()) {
+    if (auto* project = Projects::Library().Current()) {
         for (Prefabs::PointLight* l : s_RuntimeLights) {
             if (!l) continue;
-            scene->RemoveLight(l);
+            project->RemoveLight(l);
             delete l;
         }
     } else {
@@ -1514,14 +1572,29 @@ int l_game_setRenderPipeline(lua_State* L) {
 }
 
 int l_game_setBackground(lua_State* L) {
-    VK::SetSceneClearColor(static_cast<float>(luaL_optnumber(L, 1, 0.02)),
+    VK::SetRasterClearColor(static_cast<float>(luaL_optnumber(L, 1, 0.02)),
                            static_cast<float>(luaL_optnumber(L, 2, 0.025)),
                            static_cast<float>(luaL_optnumber(L, 3, 0.045)));
     return 0;
 }
 
+// 路径追踪天空环境颜色：设置后逃逸射线看到的环境天空/地面辐射使用该颜色（不再由场景灯光推导）；
+// 不传参数或传nil恢复为场景灯光推导的环境辐射。
+int l_game_setSkyColor(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        RT::SetEnvironmentOverride(false);
+        return 0;
+    }
+    const float r = std::max(0.0f, static_cast<float>(luaL_optnumber(L, 1, 0.0)));
+    const float g = std::max(0.0f, static_cast<float>(luaL_optnumber(L, 2, 0.0)));
+    const float b = std::max(0.0f, static_cast<float>(luaL_optnumber(L, 3, 0.0)));
+    const float groundScale = std::max(0.0f, static_cast<float>(luaL_optnumber(L, 4, 0.3)));
+    RT::SetEnvironmentOverride(true, vec3(r, g, b), groundScale);
+    return 0;
+}
+
 // ============================================================================
-// Storage：场景级键值持久化（resources/saves/<场景目录名>.json）
+// Storage：项目级键值持久化（<用户数据>/Saves/<项目目录名>.json）
 // ============================================================================
 
 bool s_StorageLoaded = false;
@@ -1545,7 +1618,7 @@ std::string SanitizeScopeName(const std::string& raw) {
 }
 
 std::string CurrentStorageScope() {
-    const std::string dir = SceneDir();
+    const std::string dir = ProjectDir();
     if (dir.empty()) return "global";
     std::error_code ec;
     std::filesystem::path p(dir);
@@ -1554,7 +1627,7 @@ std::string CurrentStorageScope() {
 }
 
 std::string StorageFilePath(const std::string& scope) {
-    return Paths::ResourcePath("saves/" + scope + ".json");
+    return Paths::SavesDir() + "/" + scope + ".json";
 }
 
 bool FlushStorage() {
@@ -1814,10 +1887,16 @@ void RegisterStorage(lua_State* L) {
 void RegisterGame(lua_State* L) {
     lua_newtable(L);
     lua_pushcfunction(L, l_game_setGameplayMode); lua_setfield(L, -2, "setGameplayMode");
+    lua_pushcfunction(L, l_game_setCursorMode); lua_setfield(L, -2, "setCursorMode");
+    lua_pushcfunction(L, l_game_getCursorMode); lua_setfield(L, -2, "getCursorMode");
+    lua_pushcfunction(L, l_game_isCursorCaptured); lua_setfield(L, -2, "isCursorCaptured");
+    lua_pushcfunction(L, l_game_isCursorVisible); lua_setfield(L, -2, "isCursorVisible");
+    lua_pushcfunction(L, l_game_isWindowFocused); lua_setfield(L, -2, "isWindowFocused");
     lua_pushcfunction(L, l_game_setCursorCaptured); lua_setfield(L, -2, "setCursorCaptured");
     lua_pushcfunction(L, l_game_setCursorHidden); lua_setfield(L, -2, "setCursorHidden");
     lua_pushcfunction(L, l_game_exitToMainMenu); lua_setfield(L, -2, "exitToMainMenu");
     lua_pushcfunction(L, l_game_setBackground); lua_setfield(L, -2, "setBackground");
+    lua_pushcfunction(L, l_game_setSkyColor); lua_setfield(L, -2, "setSkyColor");
     lua_pushcfunction(L, l_game_setRenderPipeline); lua_setfield(L, -2, "setRenderPipeline");
     lua_pushcfunction(L, l_game_addPointLight); lua_setfield(L, -2, "addPointLight");
     lua_pushcfunction(L, l_game_clearLights); lua_setfield(L, -2, "clearLights");
@@ -1835,10 +1914,9 @@ void RegisterGame(lua_State* L) {
 void OnMainMenuFrame() {
     if (INPUTS::s_GameplayActive) {
         INPUTS::s_GameplayActive = false;
-        if (GLFWwindow* win = WINDOW::GetWindow()) {
-            glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-        }
     }
+    // 主菜单显示并释放光标；加载过程中不要覆盖加载器/场景脚本设置的光标模式
+    if (!UI::LoadingScreen::s_isLoading) INPUTS::SetCursorMode(INPUTS::CursorMode::Normal);
     Audio::StopAll();
     UI::ScriptOverlay::ClearCommands();
     if (s_StorageLoaded && s_StorageDirty) FlushStorage();
@@ -1869,10 +1947,10 @@ void OnLuaClose() {
     Audio::StopAll();
     UI::ScriptOverlay::Reset();
     // 移除本场景运行时创建的点光源并恢复景深设置
-    if (auto* scene = Scenes::Library().Current()) {
+    if (auto* project = Projects::Library().Current()) {
         for (Prefabs::PointLight* l : s_RuntimeLights) {
             if (!l) continue;
-            scene->RemoveLight(l);
+            project->RemoveLight(l);
             delete l;
         }
     } else {
@@ -1891,12 +1969,10 @@ void OnLuaClose() {
     s_Char = Character{};
     if (INPUTS::s_GameplayActive) {
         INPUTS::s_GameplayActive = false;
-        if (GLFWwindow* win = WINDOW::GetWindow()) {
-            glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-        }
     }
-    // 恢复默认清屏底色与用户设置的渲染管线，避免影响其他场景
-    VK::SetSceneClearColor(0.1f, 0.1f, 0.1f);
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Normal);
+    RT::SetEnvironmentOverride(false);
+    VK::SetRasterClearColor(0.1f, 0.1f, 0.1f);
     Settings::ApplyRenderPipeline();
 }
 

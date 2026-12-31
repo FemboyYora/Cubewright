@@ -1,6 +1,6 @@
 // include/graphics/ray_tracing/geometry_updater.h
 // 当前场景的光追几何同步器：持有世界空间几何快照（GeometrySnapshot）、CPU侧TLAS/BLAS
-// （SceneTLAS）与GPU缓冲（TLASBuffer）；检测模型/变换/材质变化后在IO线程后台重建，
+// （GeometryTLAS）与GPU缓冲（TLASBuffer）；检测模型/变换/材质变化后在IO线程后台重建，
 // 主线程接管并上传。场景本身不关心重建细节，只通过本类读写光追几何。
 #pragma once
 #include <cstdint>
@@ -23,7 +23,7 @@ public:
     // 阻塞入口（主线程）：用当前ModelRegistry重建几何快照+BVH并上传
     void BuildBlocking();
     // 接管IO线程构建好的CPU结果（纯数据移交，不触碰GPU）
-    void Install(GeometrySnapshot&& geometry, SceneTLAS&& tlas);
+    void Install(GeometrySnapshot&& geometry, GeometryTLAS&& tlas);
     // 把已安装的TLAS/BLAS上传为GPU缓冲，并记录当前场景签名
     bool Upload();
 
@@ -41,20 +41,20 @@ public:
 
     bool IsReady() const { return m_buffer.IsValid(); }
     // 几何快照是否已与当前场景完全同步（无在途重建、当前快照签名等于最新观察签名）
-    bool IsSyncedToScene() const {
-        return m_hasSignature && !m_job && m_observedSignature == m_sceneSignature;
+    bool IsSyncedToGeometry() const {
+        return m_hasSignature && !m_job && m_observedSignature == m_geometrySignature;
     }
     const GeometrySnapshot& Geometry() const { return m_geometry; }
     const TLASBuffer& GpuBuffer() const { return m_buffer; }
 
 private:
     GeometrySnapshot m_geometry;
-    SceneTLAS m_tlas;
+    GeometryTLAS m_tlas;
     TLASBuffer m_buffer;
 
     // 当前快照签名vs最近观察到的场景签名（模型列表/矩阵/网格/材质）
     bool m_hasSignature = false;
-    uint64_t m_sceneSignature = 0;
+    uint64_t m_geometrySignature = 0;
     uint64_t m_observedSignature = 0;
     std::chrono::steady_clock::time_point m_observedChangeTime{};
     std::shared_ptr<GeometryRebuildJob> m_job;

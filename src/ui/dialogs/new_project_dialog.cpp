@@ -1,7 +1,7 @@
-// src/ui/dialogs/new_scene_dialog.cpp
-// 新建场景对话框：响应式表单+预览图选择/预览；确认后在resources/scenes/<id>/生成<id>.cwscene。
+// src/ui/dialogs/new_project_dialog.cpp
+// 新建项目对话框：响应式表单+预览图选择/预览；确认后在项目根目录/<id>/生成<id>.cwproj。
 #include "pch.h"
-#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/new_project_dialog.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 #include "ui/toast.h"
@@ -10,8 +10,8 @@
 #include "loaders/font.h"
 #include "loaders/image.h"
 #include "loaders/texture.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "utils/defines.h"
 #include "utils/font_defines.h"
 #include "utils/paths.h"
@@ -31,10 +31,10 @@ namespace Cubewright::UI {
 
 namespace {
 
-constexpr const char* kPopupId = "NewSceneDialog";
+constexpr const char* kPopupId = "NewProjectDialog";
 
 bool IsNameErrorKey(const string& key) {
-    return key.rfind("new_scene.err_name", 0) == 0;
+    return key.rfind("new_project.err_name", 0) == 0;
 }
 
 string TrimCopy(const string& s) {
@@ -64,20 +64,20 @@ string DisplayFileName(const string& path, float maxWidth) {
 
 // 查找与给定名称重名的其他场景（忽略大小写与首尾空白；编辑模式排除自身目录）。
 // 返回重名场景的显示名称；无重名返回空串。
-string FindDuplicateSceneName(const string& name, const string& excludeSceneDir) {
+string FindDuplicateProjectName(const string& name, const string& excludeProjectDir) {
     const string key = Utils::ToLower(TrimCopy(name));
     if (key.empty()) return {};
-    for (const auto& kv : Scenes::Library().All()) {
-        Scenes::Scene* scene = kv.second;
-        if (!scene) continue;
-        const Scenes::SceneInfo& info = scene->GetSceneInfo();
-        if (!excludeSceneDir.empty()) {
+    for (const auto& kv : Projects::Library().All()) {
+        Projects::Project* project = kv.second;
+        if (!project) continue;
+        const Projects::ProjectInfo& info = project->GetProjectInfo();
+        if (!excludeProjectDir.empty()) {
             // 编辑模式排除被编辑场景自身（比较规范化路径；回退比较场景目录名，避免路径分隔符差异误判重名）
             std::error_code ec;
-            if (info.resourcePath == excludeSceneDir ||
-                fs::path(info.resourcePath).lexically_normal() == fs::path(excludeSceneDir).lexically_normal() ||
-                fs::equivalent(fs::path(info.resourcePath), fs::path(excludeSceneDir), ec) ||
-                fs::path(info.resourcePath).filename() == fs::path(excludeSceneDir).filename()) {
+            if (info.resourcePath == excludeProjectDir ||
+                fs::path(info.resourcePath).lexically_normal() == fs::path(excludeProjectDir).lexically_normal() ||
+                fs::equivalent(fs::path(info.resourcePath), fs::path(excludeProjectDir), ec) ||
+                fs::path(info.resourcePath).filename() == fs::path(excludeProjectDir).filename()) {
                 continue;
             }
         }
@@ -87,8 +87,8 @@ string FindDuplicateSceneName(const string& name, const string& excludeSceneDir)
     return {};
 }
 
-// 场景名称 -> 合法且唯一的目录id（小写字母开头，仅[a-z0-9_]）；中文名生成scene、scene_2...
-string MakeUniqueSceneId(const string& name, const fs::path& scenesRoot) {
+// 场景名称 -> 合法且唯一的目录id（小写字母开头，仅[a-z0-9_]）；中文名生成project、project_2...
+string MakeUniqueProjectId(const string& name, const fs::path& projectsRoot) {
     string slug;
     for (unsigned char ch : name) {
         if (ch < 128 && std::isalnum(ch)) {
@@ -98,10 +98,10 @@ string MakeUniqueSceneId(const string& name, const fs::path& scenesRoot) {
         }
     }
     while (!slug.empty() && slug.back() == '_') slug.pop_back();
-    if (slug.empty()) slug = "scene";
-    if (!(slug[0] >= 'a' && slug[0] <= 'z')) slug = "scene_" + slug;
+    if (slug.empty()) slug = "project";
+    if (!(slug[0] >= 'a' && slug[0] <= 'z')) slug = "project_" + slug;
     string candidate = slug;
-    for (int n = 2; fs::exists(scenesRoot / candidate); ++n) {
+    for (int n = 2; fs::exists(projectsRoot / candidate); ++n) {
         candidate = slug + "_" + std::to_string(n);
     }
     return candidate;
@@ -111,8 +111,8 @@ string MakeUniqueSceneId(const string& name, const fs::path& scenesRoot) {
 bool PickImageFile(string& outPath) {
 #ifdef _WIN32
     wchar_t buf[1024] = L"";
-    const std::wstring title = StringConvertor::U8_to_Wstring(L("new_scene.choose_title"));
-    const std::wstring label = StringConvertor::U8_to_Wstring(L("new_scene.file_filter"));
+    const std::wstring title = StringConvertor::U8_to_Wstring(L("new_project.choose_title"));
+    const std::wstring label = StringConvertor::U8_to_Wstring(L("new_project.file_filter"));
     std::wstring filter;
     filter += label + L" (*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.webp)";
     filter.push_back(L'\0');
@@ -178,17 +178,17 @@ void EndInputStyle() {
 
 } // namespace
 
-void NewSceneDialog::Open() {
+void NewProjectDialog::Open() {
     ResetState();
     s_OpenRequested = true;
     INPUTS::s_UiModalOpen = true;
 }
 
-void NewSceneDialog::Close() {
+void NewProjectDialog::Close() {
     s_OpenRequested = false;
     s_IsShowing = false;
     s_EditMode = false;
-    s_EditSceneDir.clear();
+    s_EditProjectDir.clear();
     s_PreviewChanged = false;
     s_PreviewTex.reset();
     s_PreviewPath.clear();
@@ -197,15 +197,15 @@ void NewSceneDialog::Close() {
     INPUTS::s_UiModalOpen = false;
 }
 
-void NewSceneDialog::OpenEdit(const string& sceneDir) {
-    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+void NewProjectDialog::OpenEdit(const string& projectDir) {
+    const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(projectDir);
     if (!archive) {
-        std::cerr << "[SceneEdit] 无法编辑场景：存档不存在 " << sceneDir << std::endl;
+        std::cerr << "[ProjectEdit] 无法编辑场景：存档不存在 " << projectDir << std::endl;
         return;
     }
     ResetState();
     s_EditMode = true;
-    s_EditSceneDir = sceneDir;
+    s_EditProjectDir = projectDir;
     auto copyBuf = [](char* buf, size_t cap, const string& text) {
         const size_t n = std::min(text.size(), cap - 1);
         std::memcpy(buf, text.data(), n);
@@ -216,7 +216,7 @@ void NewSceneDialog::OpenEdit(const string& sceneDir) {
     copyBuf(s_DescBuf, sizeof(s_DescBuf), archive->meta.description);
     // 现有预览图：存在且可读时作为当前预览显示
     if (!archive->meta.preview.empty()) {
-        const fs::path previewAbs = fs::path(sceneDir) / archive->meta.preview;
+        const fs::path previewAbs = fs::path(projectDir) / archive->meta.preview;
         std::error_code ec;
         if (fs::is_regular_file(previewAbs, ec) && !ec) {
             LoadPreviewTexture(previewAbs.string());
@@ -229,9 +229,9 @@ void NewSceneDialog::OpenEdit(const string& sceneDir) {
     INPUTS::s_UiModalOpen = true;
 }
 
-bool NewSceneDialog::IsOpen() { return s_IsShowing || s_OpenRequested; }
+bool NewProjectDialog::IsOpen() { return s_IsShowing || s_OpenRequested; }
 
-void NewSceneDialog::ResetState() {
+void NewProjectDialog::ResetState() {
     s_NameBuf[0] = '\0';
     s_AuthorBuf[0] = '\0';
     s_DescBuf[0] = '\0';
@@ -241,11 +241,11 @@ void NewSceneDialog::ResetState() {
     s_ErrorKey.clear();
     s_FocusNameNext = true;
     s_EditMode = false;
-    s_EditSceneDir.clear();
+    s_EditProjectDir.clear();
     s_PreviewChanged = false;
 }
 
-void NewSceneDialog::LoadPreviewTexture(const string& path) {
+void NewProjectDialog::LoadPreviewTexture(const string& path) {
     s_PreviewTex.reset();
     s_PreviewPath.clear();
     s_PreviewW = s_PreviewH = 0;
@@ -254,33 +254,33 @@ void NewSceneDialog::LoadPreviewTexture(const string& path) {
         if (!data || !data->data || data->width <= 0 || data->height <= 0) {
             throw std::runtime_error("无效的图像数据");
         }
-        s_PreviewTex = TL::CreateFromData(data, path, "ui_new_scene_preview");
+        s_PreviewTex = TL::CreateFromData(data, path, "ui_new_project_preview");
         s_PreviewW = data->width;
         s_PreviewH = data->height;
         s_PreviewPath = path;
-        if (s_ErrorKey == "new_scene.err_preview_load") s_ErrorKey.clear();
+        if (s_ErrorKey == "new_project.err_preview_load") s_ErrorKey.clear();
     } catch (const std::exception& e) {
-        std::cerr << "[NewScene] 预览图读取失败: " << e.what() << std::endl;
+        std::cerr << "[NewProject] 预览图读取失败: " << e.what() << std::endl;
         s_PreviewTex.reset();
         s_PreviewPath.clear();
-        s_ErrorKey = "new_scene.err_preview_load";
+        s_ErrorKey = "new_project.err_preview_load";
     }
 }
 
 // 编辑模式保存：更新场景meta（名称/作者/描述/预览图），可选替换或移除预览图
-bool NewSceneDialog::TrySaveEdit() {
-    if (s_EditSceneDir.empty()) return false;
-    Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDirMutable(s_EditSceneDir);
+bool NewProjectDialog::TrySaveEdit() {
+    if (s_EditProjectDir.empty()) return false;
+    Projects::ProjectArchive* archive = Projects::Library().ArchiveByDirMutable(s_EditProjectDir);
     if (!archive || !archive->raw.is_object()) {
-        s_ErrorKey = "new_scene.err_create";
+        s_ErrorKey = "new_project.err_create";
         return false;
     }
-    const fs::path sceneDir(s_EditSceneDir);
+    const fs::path projectDir(s_EditProjectDir);
     const string name = TrimCopy(s_NameBuf);
     const string author = TrimCopy(s_AuthorBuf);
     const string desc = TrimCopy(UnwrapWrappedText(s_DescBuf));
-    if (!FindDuplicateSceneName(name, s_EditSceneDir).empty()) {
-        s_ErrorKey = "new_scene.err_name_duplicate";
+    if (!FindDuplicateProjectName(name, s_EditProjectDir).empty()) {
+        s_ErrorKey = "new_project.err_name_duplicate";
         return false;
     }
 
@@ -291,7 +291,7 @@ bool NewSceneDialog::TrySaveEdit() {
             newPreviewRel.clear(); // 移除预览图
         } else {
             if (!s_PreviewTex || s_PreviewTex->State.load() != Texture::LoadState::Ready) {
-                s_ErrorKey = "new_scene.err_preview_load";
+                s_ErrorKey = "new_project.err_preview_load";
                 return false;
             }
             string ext = fs::path(s_PreviewPath).extension().string();
@@ -299,7 +299,7 @@ bool NewSceneDialog::TrySaveEdit() {
             if (ext.empty()) ext = ".png";
             newPreviewRel = "preview" + ext;
             std::error_code ec;
-            const fs::path dst = sceneDir / newPreviewRel;
+            const fs::path dst = projectDir / newPreviewRel;
             fs::path srcPath(s_PreviewPath);
             bool sameFile = false;
             std::error_code eqEc;
@@ -307,14 +307,14 @@ bool NewSceneDialog::TrySaveEdit() {
             if (!sameFile) {
                 fs::copy_file(srcPath, dst, fs::copy_options::overwrite_existing, ec);
                 if (ec) {
-                    s_ErrorKey = "new_scene.err_preview_copy";
+                    s_ErrorKey = "new_project.err_preview_copy";
                     return false;
                 }
             }
         }
     }
 
-    // ---- 写回场景文件（只改meta字段，保留其余段落；assets由SaveSceneFile重新扫描）----
+    // ---- 写回场景文件（只改meta字段，保留其余段落；assets由SaveProjectFile重新扫描）----
     json newRaw = archive->raw;
     if (!newRaw.contains("meta") || !newRaw["meta"].is_object()) newRaw["meta"] = json::object();
     json& meta = newRaw["meta"];
@@ -327,92 +327,92 @@ bool NewSceneDialog::TrySaveEdit() {
     const string oldPreview = archive->meta.preview;
     if (s_PreviewChanged && !oldPreview.empty() && oldPreview != newPreviewRel) {
         std::error_code ec;
-        fs::remove(sceneDir / oldPreview, ec);
+        fs::remove(projectDir / oldPreview, ec);
     }
     {
         string saveErr;
-        if (!Scenes::SaveSceneFile(s_EditSceneDir, newRaw, saveErr)) {
-            std::cerr << "[SceneEdit] 写入场景文件失败: " << saveErr << std::endl;
-            s_ErrorKey = "new_scene.err_save";
+        if (!Projects::SaveProjectFile(s_EditProjectDir, newRaw, saveErr)) {
+            std::cerr << "[ProjectEdit] 写入场景文件失败: " << saveErr << std::endl;
+            s_ErrorKey = "new_project.err_save";
             return false;
         }
     }
 
-    // ---- 同步内存存档与场景库中的SceneInfo ----
+    // ---- 同步内存存档与场景库中的ProjectInfo ----
     archive->raw = std::move(newRaw);
     archive->meta.name = name;
     archive->meta.author = author;
     archive->meta.description = desc;
     archive->meta.preview = newPreviewRel;
-    for (const auto& [sceneKey, scenePtr] : Scenes::Library().All()) {
-        if (scenePtr && scenePtr->GetSceneInfo().archive.get() == archive) scenePtr->SyncInfoFromArchive();
+    for (const auto& [projectKey, projectPtr] : Projects::Library().All()) {
+        if (projectPtr && projectPtr->GetProjectInfo().archive.get() == archive) projectPtr->SyncInfoFromArchive();
     }
 
     // 刷新主菜单列表并保持选中被编辑的场景
-    const string sceneKey = fs::path(s_EditSceneDir).filename().string();
-    const string editedDir = s_EditSceneDir;
+    const string projectKey = fs::path(s_EditProjectDir).filename().string();
+    const string editedDir = s_EditProjectDir;
     Close();
-    MainMenuPanel::RefreshSceneList(sceneKey);
-    UI::Toast::Show(L("edit_scene.success"));
-    std::cout << "[SceneEdit] 已更新场景信息: " << editedDir << std::endl;
+    MainMenuPanel::RefreshProjectList(projectKey);
+    UI::Toast::Show(L("edit_project.success"));
+    std::cout << "[ProjectEdit] 已更新场景信息: " << editedDir << std::endl;
     return true;
 }
 
-bool NewSceneDialog::TryCreate() {
+bool NewProjectDialog::TryCreate() {
     const string name = TrimCopy(s_NameBuf);
     const string author = TrimCopy(s_AuthorBuf);
     const string desc = TrimCopy(UnwrapWrappedText(s_DescBuf));
 
     if (name.empty()) {
-        s_ErrorKey = "new_scene.err_name_empty";
+        s_ErrorKey = "new_project.err_name_empty";
         s_FocusNameNext = true;
         return false;
     }
     for (unsigned char ch : name) {
         static constexpr const char* kInvalid = "\\/:*?\"<>|";
         if (ch < 0x20 || std::strchr(kInvalid, static_cast<int>(ch)) != nullptr) {
-            s_ErrorKey = "new_scene.err_name_invalid";
+            s_ErrorKey = "new_project.err_name_invalid";
             s_FocusNameNext = true;
             return false;
         }
     }
-    if (!FindDuplicateSceneName(name, string()).empty()) {
-        s_ErrorKey = "new_scene.err_name_duplicate";
+    if (!FindDuplicateProjectName(name, string()).empty()) {
+        s_ErrorKey = "new_project.err_name_duplicate";
         s_FocusNameNext = true;
         return false;
     }
 
     std::error_code ec;
-    const fs::path scenesRoot(SCENE_CONF_PATH);
-    fs::create_directories(scenesRoot, ec);
+    const fs::path projectsRoot(PROJECT_DIR);
+    fs::create_directories(projectsRoot, ec);
     if (ec) {
-        s_ErrorKey = "new_scene.err_create";
+        s_ErrorKey = "new_project.err_create";
         return false;
     }
-    const string id = MakeUniqueSceneId(name, scenesRoot);
-    const fs::path sceneDir = scenesRoot / id;
-    if (!fs::create_directories(sceneDir, ec) || ec) {
-        s_ErrorKey = "new_scene.err_create";
+    const string id = MakeUniqueProjectId(name, projectsRoot);
+    const fs::path projectDir = projectsRoot / id;
+    if (!fs::create_directories(projectDir, ec) || ec) {
+        s_ErrorKey = "new_project.err_create";
         return false;
     }
 
     auto failCleanup = [&](const char* key) {
         std::error_code rec;
-        fs::remove_all(sceneDir, rec);
+        fs::remove_all(projectDir, rec);
         s_ErrorKey = key;
         return false;
     };
 
     // 可选预览图：复制到场景目录并保持原扩展名（meta.preview指向它）
     string previewRel;
-    if (!s_PreviewPath.empty() && !s_PreviewTex) return failCleanup("new_scene.err_preview_load");
+    if (!s_PreviewPath.empty() && !s_PreviewTex) return failCleanup("new_project.err_preview_load");
     if (!s_PreviewPath.empty()) {
         string ext = fs::path(s_PreviewPath).extension().string();
         for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (ext.empty()) ext = ".png";
         previewRel = "preview" + ext;
-        fs::copy_file(fs::path(s_PreviewPath), sceneDir / previewRel, fs::copy_options::overwrite_existing, ec);
-        if (ec) return failCleanup("new_scene.err_preview_copy");
+        fs::copy_file(fs::path(s_PreviewPath), projectDir / previewRel, fs::copy_options::overwrite_existing, ec);
+        if (ec) return failCleanup("new_project.err_preview_copy");
     }
 
     // 默认棋盘地板：从共享模板复制到场景models/checker_floor/（新场景自带UE风格棋盘地板）
@@ -421,9 +421,9 @@ bool NewSceneDialog::TryCreate() {
         const fs::path floorTemplate = fs::path(PREFAB_PATH) / "CheckerFloor";
         std::error_code floorEc;
         if (fs::is_regular_file(floorTemplate / "floor.obj", floorEc)) {
-            const fs::path dstDir = sceneDir / "models" / "checker_floor";
+            const fs::path dstDir = projectDir / "models" / "checker_floor";
             fs::create_directories(dstDir / "textures", ec);
-            if (ec) return failCleanup("new_scene.err_create");
+            if (ec) return failCleanup("new_project.err_create");
             const char* floorFiles[][2] = {
                 {"floor.obj", "floor.obj"},
                 {"floor.mtl", "floor.mtl"},
@@ -434,14 +434,14 @@ bool NewSceneDialog::TryCreate() {
                 std::error_code copyEc;
                 fs::copy_file(floorTemplate / f[0], dstDir / f[1], fs::copy_options::overwrite_existing, copyEc);
                 if (copyEc) {
-                    std::cerr << "[NewScene] 复制默认棋盘地板失败: " << (floorTemplate / f[0]).generic_string() << std::endl;
-                    return failCleanup("new_scene.err_create");
+                    std::cerr << "[NewProject] 复制默认棋盘地板失败: " << (floorTemplate / f[0]).generic_string() << std::endl;
+                    return failCleanup("new_project.err_create");
                 }
             }
             defaultModels.push_back(json{
                 {"id", "checker_floor"},
                 {"name", "棋盘地板"},
-                {"type", "model.scene"},
+                {"type", "model.project"},
                 {"path", "models/checker_floor/floor.obj"},
                 {"icon_path", "models/checker_floor/preview.png"},
                 {"description", "默认棋盘格地板（40m×40m，每格2m）."},
@@ -449,7 +449,7 @@ bool NewSceneDialog::TryCreate() {
                 {"transform", {{"position", {0.0f, 0.0f, 0.0f}}, {"rotation", {0.0f, 0.0f, 0.0f}}, {"scale", {1.0f, 1.0f, 1.0f}}}},
             });
         } else {
-            std::cerr << "[NewScene] 未找到默认棋盘地板模板: " << floorTemplate.generic_string() << std::endl;
+            std::cerr << "[NewProject] 未找到默认棋盘地板模板: " << floorTemplate.generic_string() << std::endl;
         }
     }
 
@@ -488,11 +488,11 @@ bool NewSceneDialog::TryCreate() {
             {"sheen", 0.0f},
             {"fur", 0.0f},
         }},
-        {"description", "模拟太阳的默认方向光，照亮新场景（白天）."},
+        {"description", "模拟太阳的默认方向光，照亮新项目（白天）."},
     });
 
     json doc = {
-        {"schema", "cubewright.cwscene/1"},
+        {"schema", PROJECT_SCHEMA},
         {"id", id},
         {"meta", {
             {"name", name},
@@ -512,25 +512,25 @@ bool NewSceneDialog::TryCreate() {
         {"lights", json::array()},
         {"prefabs", defaultPrefabs},
     };
-    // 场景文件即<id>.cwscene（包含完整场景数据与assets文件列表）
+    // 项目文件即<id>.cwproj（包含完整项目数据与assets文件列表）
     {
         string saveErr;
-        if (!Scenes::SaveSceneFile(sceneDir.string(), doc, saveErr)) {
-            std::cerr << "[NewScene] 写入场景文件失败: " << saveErr << std::endl;
-            return failCleanup("new_scene.err_save");
+        if (!Projects::SaveProjectFile(projectDir.string(), doc, saveErr)) {
+            std::cerr << "[NewProject] 写入场景文件失败: " << saveErr << std::endl;
+            return failCleanup("new_project.err_save");
         }
     }
 
     // 刷新场景库与主菜单列表，并选中最新建的场景
-    Scenes::Library().Load(SCENE_CONF_PATH);
-    MainMenuPanel::RefreshSceneList(id);
-    UI::Toast::Show(L("new_scene.success"));
-    std::cout << "[NewScene] 已创建场景: " << Scenes::SceneFilePath(sceneDir.string()) << std::endl;
+    Projects::Library().Load(PROJECT_DIR);
+    MainMenuPanel::RefreshProjectList(id);
+    UI::Toast::Show(L("new_project.success"));
+    std::cout << "[NewProject] 已创建场景: " << Projects::ProjectFilePath(projectDir.string()) << std::endl;
     Close();
     return true;
 }
 
-void NewSceneDialog::Render() {
+void NewProjectDialog::Render() {
     if (s_OpenRequested) {
         ImGui::OpenPopup(kPopupId);
         s_OpenRequested = false;
@@ -563,7 +563,7 @@ void NewSceneDialog::Render() {
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
         // 实时重名校验：输入名称与其它已有场景重名时，输入框红框+下方提示，并禁用创建/保存按钮
-        const string dupName = FindDuplicateSceneName(s_NameBuf, s_EditMode ? s_EditSceneDir : string());
+        const string dupName = FindDuplicateProjectName(s_NameBuf, s_EditMode ? s_EditProjectDir : string());
         const bool nameDuplicate = !dupName.empty();
 
         // ---- 窗口底色与描边（全部使用主题语义色）----
@@ -582,12 +582,12 @@ void NewSceneDialog::Render() {
             if (headerFont) ImGui::PushFont(headerFont, 0.0f);
             ImGui::TextColored(Theme::Accent(), "%s", s_EditMode ? ICON_FA_EDIT : ICON_FA_FILE_CIRCLE_PLUS);
             ImGui::SameLine(0, US::S(10.0f));
-            ImGui::TextColored(Theme::Text(), "%s", (s_EditMode ? L("edit_scene.title") : L("new_scene.title")).c_str());
+            ImGui::TextColored(Theme::Text(), "%s", (s_EditMode ? L("edit_project.title") : L("new_project.title")).c_str());
             if (headerFont) ImGui::PopFont();
             ImGui::EndGroup();
         }
         // 副标题：按窗口宽度自动换行（英文较长时会折成两行），并据此动态下移分隔线与内容区
-        const string subtitleText = s_EditMode ? L("edit_scene.subtitle") : L("new_scene.subtitle");
+        const string subtitleText = s_EditMode ? L("edit_project.subtitle") : L("new_project.subtitle");
         const float subtitleY = US::S(72.0f);
         const float subtitleWrapW = W - pad * 2.0f;
         const float subtitleH = ImGui::CalcTextSize(subtitleText.c_str(), nullptr, false, subtitleWrapW).y;
@@ -629,21 +629,21 @@ void NewSceneDialog::Render() {
 
         ImGui::SetCursorPos(ImVec2(pad, contentTop + US::S(6.0f)));
         // 编辑模式允许名称留空（主菜单会显示“未知”），因此不显示“必填”标签
-        FieldLabel("new_scene.name", s_EditMode ? nullptr : "new_scene.required", Theme::ErrorText());
+        FieldLabel("new_project.name", s_EditMode ? nullptr : "new_project.required", Theme::ErrorText());
         BeginInputStyle(nameDuplicate);
         ImGui::SetNextItemWidth(leftW);
         if (s_FocusNameNext) {
             ImGui::SetKeyboardFocusHere();
             s_FocusNameNext = false;
         }
-        if (ImGui::InputTextWithHint("##ns_name", L("new_scene.name_hint").c_str(),
+        if (ImGui::InputTextWithHint("##ns_name", L("new_project.name_hint").c_str(),
                                      s_NameBuf, IM_ARRAYSIZE(s_NameBuf))) {
             if (IsNameErrorKey(s_ErrorKey)) s_ErrorKey.clear();
         }
         EndInputStyle();
         {
             string nameErrorText;
-            if (nameDuplicate) nameErrorText = LF("new_scene.err_name_duplicate", dupName);
+            if (nameDuplicate) nameErrorText = LF("new_project.err_name_duplicate", dupName);
             else if (IsNameErrorKey(s_ErrorKey)) nameErrorText = L(s_ErrorKey.c_str());
             if (!nameErrorText.empty()) {
                 ImGui::Dummy(US::S(0.0f, 4.0f));
@@ -654,15 +654,15 @@ void NewSceneDialog::Render() {
         }
         ImGui::Dummy(US::S(0.0f, 16.0f));
 
-        FieldLabel("new_scene.author", "new_scene.optional", Theme::TextFaint());
+        FieldLabel("new_project.author", "new_project.optional", Theme::TextFaint());
         BeginInputStyle();
         ImGui::SetNextItemWidth(leftW);
-        ImGui::InputTextWithHint("##ns_author", L("new_scene.author_hint").c_str(),
+        ImGui::InputTextWithHint("##ns_author", L("new_project.author_hint").c_str(),
                                  s_AuthorBuf, IM_ARRAYSIZE(s_AuthorBuf));
         EndInputStyle();
         ImGui::Dummy(US::S(0.0f, 16.0f));
 
-        FieldLabel("new_scene.description", "new_scene.optional", Theme::TextFaint());
+        FieldLabel("new_project.description", "new_project.optional", Theme::TextFaint());
         BeginInputStyle();
         ImGui::SetNextItemWidth(leftW);
         InputTextMultilineWrapped("##ns_desc", s_DescBuf, IM_ARRAYSIZE(s_DescBuf),
@@ -675,11 +675,11 @@ void NewSceneDialog::Render() {
         const float rowX = panelX + pp;
         const float rowW = rightW - pp * 2.0f;
         const bool hasPreview = s_PreviewTex && s_PreviewTex->State.load() == Texture::LoadState::Ready;
-        const string& previewHint = L("new_scene.preview_hint");
+        const string& previewHint = L("new_project.preview_hint");
         ImGui::SetCursorPos(ImVec2(panelX + pp, panelY + US::S(16.0f)));
         ImGui::TextColored(Theme::AccentText(), "%s", ICON_FA_IMAGE);
         ImGui::SameLine(0, US::S(8.0f));
-        ImGui::TextColored(Theme::Text(), "%s", L("new_scene.preview").c_str());
+        ImGui::TextColored(Theme::Text(), "%s", L("new_project.preview").c_str());
 
         // 预览框下方信息行高度：有预览图时只显示单行文件名（不显示建议说明）；无预览图时显示可换行的建议说明
         const float infoTextH = hasPreview
@@ -724,7 +724,7 @@ void NewSceneDialog::Render() {
             const ImVec2 iconDim = ImGui::GetFont()->CalcTextSizeA(iconSize, FLT_MAX, 0.0f, ICON_FA_IMAGE);
             const ImVec2 c = ImVec2(boxMin.x + boxW * 0.5f, boxMin.y + boxH * 0.5f);
             const float maxTextW = std::max(boxW - US::S(24.0f), 1.0f);
-            const string& hintRef = L("new_scene.no_preview");
+            const string& hintRef = L("new_project.no_preview");
             const float textH = ImGui::CalcTextSize(hintRef.c_str(), nullptr, false, maxTextW).y;
             const float iconTextGap = US::S(6.0f);
             const float topY = c.y - (iconDim.y + iconTextGap + textH) * 0.5f;
@@ -743,7 +743,7 @@ void NewSceneDialog::Render() {
         const float removeW = hasPreview ? (rowW - gap - chooseW) : 0.0f;
 
         ImGui::SetCursorPos(ImVec2(rowX, btnY));
-        const string chooseKey = hasPreview ? "new_scene.change_preview" : "new_scene.choose_preview";
+        const string chooseKey = hasPreview ? "new_project.change_preview" : "new_project.choose_preview";
         const string chooseLabel = string(ICON_FA_IMAGE " ") + L(chooseKey.c_str());
         if (ActionButton(chooseLabel.c_str(), ImVec2(chooseW, btnH),
                          Theme::Button(), Theme::ButtonHovered(), Theme::ButtonActive())) {
@@ -756,14 +756,14 @@ void NewSceneDialog::Render() {
         }
         if (hasPreview) {
             ImGui::SetCursorPos(ImVec2(rowX + chooseW + gap, btnY));
-            const string removeLabel = string(ICON_FA_TRASH " ") + L("new_scene.remove_preview");
+            const string removeLabel = string(ICON_FA_TRASH " ") + L("new_project.remove_preview");
             if (ActionButton(removeLabel.c_str(), ImVec2(removeW, btnH),
                              Theme::ButtonDanger(), Theme::ButtonDangerHovered(), Theme::ButtonDangerActive())) {
                 s_PreviewTex.reset();
                 s_PreviewPath.clear();
                 s_PreviewW = s_PreviewH = 0;
                 s_PreviewChanged = true;
-                if (s_ErrorKey == "new_scene.err_preview_load" || s_ErrorKey == "new_scene.err_preview_copy") {
+                if (s_ErrorKey == "new_project.err_preview_load" || s_ErrorKey == "new_project.err_preview_copy") {
                     s_ErrorKey.clear();
                 }
             }
@@ -790,11 +790,11 @@ void NewSceneDialog::Render() {
         ImGui::Separator();
         const float footerBtnY = H - US::S(76.0f);
         const float footerBtnH = US::S(50.0f);
-        const string createLabel = string(ICON_FA_CHECK " ") + (s_EditMode ? L("edit_scene.save") : L("new_scene.create"));
+        const string createLabel = string(ICON_FA_CHECK " ") + (s_EditMode ? L("edit_project.save") : L("new_project.create"));
         // 按钮宽度按文字实际宽度自适应（英文标签较长时不再换行/裁切）
         const float fgap = US::S(12.0f);
         const float createW = std::max(US::S(190.0f), ImGui::CalcTextSize(createLabel.c_str()).x + US::S(44.0f));
-        const float cancelW = std::max(US::S(140.0f), ImGui::CalcTextSize(L("new_scene.cancel").c_str()).x + US::S(44.0f));
+        const float cancelW = std::max(US::S(140.0f), ImGui::CalcTextSize(L("new_project.cancel").c_str()).x + US::S(44.0f));
         const float createX = W - pad - createW;
         const float cancelX = createX - fgap - cancelW;
 
@@ -806,7 +806,7 @@ void NewSceneDialog::Render() {
         }
 
         ImGui::SetCursorPos(ImVec2(cancelX, footerBtnY));
-        if (ActionButton(L("new_scene.cancel").c_str(), ImVec2(cancelW, footerBtnH),
+        if (ActionButton(L("new_project.cancel").c_str(), ImVec2(cancelW, footerBtnH),
                          Theme::Button(), Theme::ButtonHovered(), Theme::ButtonActive())) {
             Close();
             ImGui::CloseCurrentPopup();
@@ -831,7 +831,7 @@ void NewSceneDialog::Render() {
         // 模态被外部关闭：同步状态，避免残留全局快捷键屏蔽
         s_IsShowing = false;
         s_EditMode = false;
-        s_EditSceneDir.clear();
+        s_EditProjectDir.clear();
         s_PreviewChanged = false;
         INPUTS::s_UiModalOpen = false;
         s_PreviewTex.reset();

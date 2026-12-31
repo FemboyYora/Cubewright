@@ -15,9 +15,9 @@ bool RT_INTERACTIVE_EDIT = false;
 // LOD系统总开关（默认开启；-nolod关闭以便性能对比）
 bool DEBUG_LOD_ENABLED = true;
 unsigned int DEBUG_INFO_LV = 0;
-// 自动化截图/启动命令行选项（-scene/-cam/-shot/-frames）：空/默认表示不启用
-string CLI_SCENE_ID;          // 启动后自动进入的场景ID（-scene <id>）
-string CLI_OPEN_SCENE_FILE;   // 双击关联.cwscene时传入的场景文件路径
+// 自动化截图/启动命令行选项（-project/-cam/-shot/-frames）：空/默认表示不启用
+string CLI_PROJECT_ID;          // 启动后自动进入的场景ID（-project <id>）
+string CLI_OPEN_PROJECT_FILE;   // 双击关联.cwproj时传入的场景文件路径
 bool CLI_HAS_CAM = false;     // 是否用-cam覆盖相机
 vec3 CLI_CAM_POS{0.0f};       // -cam x y z yaw pitch
 float CLI_CAM_YAW = 90.0f, CLI_CAM_PITCH = 0.0f;

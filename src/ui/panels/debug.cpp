@@ -5,8 +5,8 @@
 #include "ui/panels/debug.h"
 #include "core/monitor.h"
 #include "graphics/ray_tracing/path_tracer.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene.h"
+#include "projects/project_library.h"
+#include "projects/project.h"
 #include "prefabs/lights.h"
 #include "core/camera.h"
 #include "ui/edit/model_table.h"
@@ -97,8 +97,8 @@ void DebugPanel::Render(Camera* camera) {
 // F3“显示光源”：将场景全部直接光源位置投影到屏幕，绘制高亮立方体线框（背景DrawList，位于场景之上/UI窗口之下）
 void DebugPanel::RenderLightGizmos(Camera* camera) {
     if (!s_ShowLights || !camera) return;
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return;
+    auto* project = Projects::Library().Current();
+    if (!project) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     if (!vp || vp->Size.x <= 1.0f || vp->Size.y <= 1.0f) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -153,21 +153,21 @@ void DebugPanel::RenderLightGizmos(Camera* camera) {
     };
 
     // 方向光（含环境微光）：在光源位置绘制；普通方向光可能位于高处/远处
-    for (auto* L : scene->GetDirLights()) {
+    for (auto* L : project->GetDirLights()) {
         if (!L) continue;
         drawCube(L->position, L->diffuse, 0.16f);
     }
-    for (auto* L : scene->GetPointLights()) {
+    for (auto* L : project->GetPointLights()) {
         if (!L) continue;
         const vec3 c = (glm::length(L->diffuse) > 1e-6f) ? L->diffuse : L->color;
         drawCube(L->position, c, 0.14f);
     }
-    for (auto* L : scene->GetSpotLights()) {
+    for (auto* L : project->GetSpotLights()) {
         if (!L) continue;
         const vec3 c = (glm::length(L->diffuse) > 1e-6f) ? L->diffuse : L->color;
         drawCube(L->position, c, 0.14f);
     }
-    for (auto* L : scene->GetAreaLights()) {
+    for (auto* L : project->GetAreaLights()) {
         if (!L) continue;
         const float hs = std::max(L->halfSize.x, L->halfSize.y);
         drawCube(L->position, L->color, glm::clamp(hs * 0.35f, 0.12f, 0.5f));
@@ -176,8 +176,8 @@ void DebugPanel::RenderLightGizmos(Camera* camera) {
 // 鼠标选中对象的高亮线框：按模型局部AABB变换到世界空间，投影后绘制描边+亮色棱线。
 void DebugPanel::RenderSelectionGizmo(Camera* camera) {
     if (!camera) return;
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return;
+    auto* project = Projects::Library().Current();
+    if (!project) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     if (!vp || vp->Size.x <= 1.0f || vp->Size.y <= 1.0f) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();

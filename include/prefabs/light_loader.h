@@ -12,7 +12,7 @@ struct LightLoadResult {
     std::vector<AL*> areaLights;
 };
 
-// 解析JSON数组形式的灯光条目（SceneArchive已转换为运行时可读的扁平条目）；未知类型打印警告并忽略
+// 解析JSON数组形式的灯光条目（ProjectArchive已转换为运行时可读的扁平条目）；未知类型打印警告并忽略
 LightLoadResult LoadLightsFromJson(const json& config);
 
 } // namespace Cubewright::Prefabs

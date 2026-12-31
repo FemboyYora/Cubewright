@@ -3,13 +3,13 @@
 #include "pch.h"
 #include "main/loop.h"
 #include "ui/ui_system.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
-#include "ui/dialogs/new_scene_dialog.h"
-#include "ui/dialogs/scene_delete_dialog.h"
+#include "ui/dialogs/new_project_dialog.h"
+#include "ui/dialogs/project_delete_dialog.h"
 #include "ui/overlays/task_overlay.h"
 #include "ui/overlays/player_hud.h"
 #include "ui/overlays/script_overlay.h"
@@ -38,15 +38,15 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
 
     // 开始主循环
     extern unsigned int DEBUG_INFO_LV;
-    extern string CLI_SCENE_ID, CLI_SHOT_PATH;
+    extern string CLI_PROJECT_ID, CLI_SHOT_PATH;
     extern bool CLI_HAS_CAM;
     extern vec3 CLI_CAM_POS;
     extern float CLI_CAM_YAW, CLI_CAM_PITCH;
     extern int CLI_SHOT_FRAMES;
     unsigned int lodReportFrame = 0;
-    // 自动化流程：-scene自动进入场景；加载完成后应用-cam；等待-frames帧后-shot并退出
-    const bool cliAuto = !CLI_SCENE_ID.empty() || !CLI_SHOT_PATH.empty();
-    if (!CLI_SCENE_ID.empty()) UI::LoadingScreen::RequestSwitch(CLI_SCENE_ID, true);
+    // 自动化流程：-project自动进入场景；加载完成后应用-cam；等待-frames帧后-shot并退出
+    const bool cliAuto = !CLI_PROJECT_ID.empty() || !CLI_SHOT_PATH.empty();
+    if (!CLI_PROJECT_ID.empty()) UI::LoadingScreen::RequestSwitch(CLI_PROJECT_ID, true);
     bool cliWasLoading = true;
     bool cliReady = false;
     bool cliShotRequested = false;
@@ -71,7 +71,7 @@ void MainLoop(GLFWwindow* window, Camera* camera) {
         /* 场景加载：逐帧推进状态机（主线程执行GL操作，UI保持响应）*/
         UI::LoadingScreen::Tick();
 
-        // 命令行自动化（-scene/-cam/-frames/-shot）：加载完成→覆盖相机→等待稳定→截图→退出
+        // 命令行自动化（-project/-cam/-frames/-shot）：加载完成→覆盖相机→等待稳定→截图→退出
         if (cliAuto) {
             const bool loadingNow = UI::LoadingScreen::s_isLoading;
             if (cliWasLoading && !loadingNow) {
@@ -163,8 +163,8 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
         // 设置界面与“关于Cubewright”窗口是独立Modal，主菜单阶段也需渲染（帮助菜单可打开它们）
         UI::SettingsWindow::Render();
         UI::AboutWindow::Render();
-        UI::NewSceneDialog::Render();
-        UI::SceneDeleteDialog::Render();
+        UI::NewProjectDialog::Render();
+        UI::ProjectDeleteDialog::Render();
         UI::TaskOverlay::Render();
         return;
     }
@@ -179,7 +179,7 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
     /* 模型状态更新*/
 
     /* 渲染场景*/
-    render_scene(window, camera);
+    render_frame(window, camera);
     /* 玩家模式HUD/准星：绘制在场景与面板之上 */
     UI::PlayerHud::Render();
     /* 场景脚本驱动的2D界面（Lua UI指令，如主菜单/结算/血条HUD）：最上层 */
@@ -187,9 +187,9 @@ void rendering_judgment(GLFWwindow* window, Camera* camera) {
 }
 
 /* <------------渲染循环------------>*/
-void render_scene(GLFWwindow* window, Camera* camera) {
+void render_frame(GLFWwindow* window, Camera* camera) {
     // 场景渲染（光栅化/混合/路径追踪由场景与渲染后端决定）
-    if(auto* scene = Scenes::Library().Current()) scene->Render(window, camera);
+    if(auto* project = Projects::Library().Current()) project->Render(window, camera);
 }
 
 // 输入管理

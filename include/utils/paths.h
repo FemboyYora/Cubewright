@@ -20,6 +20,25 @@ const std::string& ResourcesDir();
 // 拼接resources下的相对路径（relativePath使用'/'或'\\'分隔；保留末尾斜杠）
 std::string ResourcePath(const std::string& relativePath);
 
+// 用户文档目录（Windows: 文档文件夹；macOS/Linux: ~/Documents；失败时退回可执行文件目录）
+std::string DocumentsDir();
+
+// Cubewright用户数据根目录：<Documents>/Cubewright（保存项目与存档）
+std::string UserDataDir();
+
+// 默认项目根目录：<用户数据>/Projects
+std::string DefaultProjectsDir();
+
+// 当前生效的项目根目录：settings.json中的projectDir非空时使用该目录，否则为默认项目根目录
+const std::string& ProjectsDir();
+// 设置项目根目录覆盖（传空串恢复默认）；切换后需重新扫描项目列表
+void SetProjectsDirOverride(const std::string& dir);
+// 确保项目根目录与存档目录存在（失败返回false并可选输出错误）
+bool EnsureUserDirs(std::string* error = nullptr);
+
+// 用户存档目录：<用户数据>/Saves（Storage持久化文件）
+std::string SavesDir();
+
 // 在系统文件管理器中打开指定目录（Windows: ShellExecuteW；macOS: open；Linux: xdg-open）。
 // 目录不存在或启动失败返回false。
 bool OpenDirectory(const std::string& dir);

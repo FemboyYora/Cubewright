@@ -21,7 +21,7 @@ namespace Cubewright::RT {
 // 后台重建任务：IO线程写CPU结果，主线程轮询done后接管并上传
 struct GeometryRebuildJob {
     GeometrySnapshot geometry;
-    SceneTLAS tlas;
+    GeometryTLAS tlas;
     std::atomic<bool> done{false};
     bool ok = false;
     bool cancelled = false;
@@ -50,7 +50,7 @@ uint64_t HashBytes(uint64_t hash, const void* data, size_t bytes) {
 }
 
 // 场景签名：模型列表（指针/顺序）+各模型矩阵+网格数据地址/规模+材质/纹理版本；任一变化即需重建快照
-uint64_t ComputeSceneSignature() {
+uint64_t ComputeGeometrySignature() {
     uint64_t hash = 1469598103934665603ull;
     const size_t count = ModelRegistry::All().size();
     hash = HashBytes(hash, &count, sizeof(count));
@@ -141,7 +141,7 @@ void GeometryUpdater::BuildBlocking() {
 }
 
 // 接管IO线程完成的CPU结果（主线程调用，纯数据移交，不触碰GPU）
-void GeometryUpdater::Install(GeometrySnapshot&& geometry, SceneTLAS&& tlas) {
+void GeometryUpdater::Install(GeometrySnapshot&& geometry, GeometryTLAS&& tlas) {
     m_geometry = std::move(geometry);
     m_tlas = std::move(tlas);
 }
@@ -154,8 +154,8 @@ bool GeometryUpdater::Upload() {
     // 新场景几何/材质就绪：通知路径追踪器清空HDR累积重新采样
     if (m_buffer.IsValid()) PathTracer::RequestReset();
     const auto now = Clock::now();
-    const uint64_t sig = ComputeSceneSignature();
-    m_sceneSignature = sig;
+    const uint64_t sig = ComputeGeometrySignature();
+    m_geometrySignature = sig;
     m_observedSignature = sig;
     m_observedChangeTime = now;
     m_visualRevision = ComputeVisualRevision();
@@ -171,7 +171,7 @@ bool GeometryUpdater::TickForLoad() {
     if (!m_hasSignature) return true;
     Update(true);
     // 完成一次安装后若无在途任务且签名一致，则当前GPU快照已与场景同步
-    return !m_job && m_observedSignature == m_sceneSignature;
+    return !m_job && m_observedSignature == m_geometrySignature;
 }
 
 // 每帧主线程调用：完成在途动态重建任务，或在签名变化稳定后发起新任务
@@ -179,7 +179,7 @@ void GeometryUpdater::Update(bool immediate, bool continuous) {
     if (!m_hasSignature) return; // 首次场景加载尚未完成（由加载状态机安装并上传快照）
     m_continuous = continuous;
     const auto now = Clock::now();
-    const uint64_t sig = ComputeSceneSignature();
+    const uint64_t sig = ComputeGeometrySignature();
     const uint64_t visualRev = ComputeVisualRevision();
     const bool visualChanged = (visualRev != m_visualRevision);
     m_visualRevision = visualRev;
@@ -193,7 +193,7 @@ void GeometryUpdater::Update(bool immediate, bool continuous) {
     const bool buildCpuBvh = !PathTracer::HardwareAccelerationUsable();
     if (buildCpuBvh != m_builtCpuBvh && !m_job) {
         m_observedSignature = sig;
-        m_sceneSignature = ~sig;
+        m_geometrySignature = ~sig;
         m_observedChangeTime = now;
     }
 
@@ -220,7 +220,7 @@ void GeometryUpdater::Update(bool immediate, bool continuous) {
             const double uploadMs = std::chrono::duration<double, std::milli>(
                 Clock::now() - uploadStart).count();
             // 快照对应的是任务捕获时的签名；若期间又有变化，下一帧会继续触发重建
-            m_sceneSignature = job->signature;
+            m_geometrySignature = job->signature;
             m_builtCpuBvh = job->buildCpuBvh;
             ++m_dynamicUpdateCount;
             if (DEBUG_INFO_LV > 0 && (!m_continuous || (m_dynamicUpdateCount % 30u) == 0u)) {
@@ -244,7 +244,7 @@ void GeometryUpdater::Update(bool immediate, bool continuous) {
     }
 
     // ----------2.变化稳定后发起新的IO重建（无在途任务时才投递）----------
-    if (!m_job && m_observedSignature != m_sceneSignature) {
+    if (!m_job && m_observedSignature != m_geometrySignature) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             now - m_observedChangeTime);
         // 编辑面板拖动几何预制体时跳过防抖：让场景几何每帧跟手重建。
@@ -302,7 +302,7 @@ void GeometryUpdater::Reset() {
     m_geometry.Clear();
     m_hasSignature = false;
     m_builtCpuBvh = true;
-    m_sceneSignature = 0;
+    m_geometrySignature = 0;
     m_observedSignature = 0;
     m_visualRevision = 0;
     m_dynamicUpdateCount = 0;

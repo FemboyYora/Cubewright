@@ -4,14 +4,16 @@
 #include "ui/main_menu/panel.h"
 #include "ui/main_menu/menubar.h"
 #include "ui/main_menu/preview_panel.h"
-#include "ui/main_menu/scene_selection.h"
+#include "ui/main_menu/project_selection.h"
 #include "ui/main_menu/title_section.h"
 #include "ui/main_menu/bottombar.h"
 #include "loaders/font.h"
 #include "loaders/image.h"
 #include "utils/font_defines.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
+#include "ui/screens/loading.h"
 #include "ui/ui_system.h"
+#include "utils/defines.h"
 #include "utils/paths.h"
 #include <ctime>
 #include <cctype>
@@ -21,6 +23,7 @@ using TLS = Cubewright::Texture::LoadState;
 namespace Cubewright::UI {
 
 namespace {
+bool s_ProjectsReloadPending = false;
 
 // 根据当前时间返回问候语（文案来自语言文件）
 string TimeGreeting() {
@@ -58,57 +61,61 @@ string MainMenuBase::DisplayDescription(const string& value) {
 } // namespace MainMenu
 
 void MainMenuPanel::Init() {
-    glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    RefreshSceneList();
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Normal, WINDOW::GetWindow());
+    RefreshProjectList();
     m_greeting = TimeGreeting();
 }
 
-void MainMenuPanel::RefreshSceneList(const string& selectSceneID) {
+void MainMenuPanel::RequestProjectsReload() {
+    s_ProjectsReloadPending = true;
+}
+
+void MainMenuPanel::RefreshProjectList(const string& selectProjectID) {
     // 从场景管理器加载场景列表
-    LoadScenelistFrom();
+    LoadProjectlistFrom();
     // 加载场景预览图
-    LoadScenePreviews();
-    MainMenuBase::m_selectedScene = -1;
-    if (!selectSceneID.empty()) {
-        for (int i = 0; i < static_cast<int>(MainMenuBase::m_sceneList.size()); ++i) {
-            if (std::filesystem::path(MainMenuBase::m_sceneList[i].path).filename().string() == selectSceneID) {
-                MainMenuBase::m_selectedScene = i;
+    LoadProjectPreviews();
+    MainMenuBase::m_selectedProject = -1;
+    if (!selectProjectID.empty()) {
+        for (int i = 0; i < static_cast<int>(MainMenuBase::m_projectList.size()); ++i) {
+            if (std::filesystem::path(MainMenuBase::m_projectList[i].path).filename().string() == selectProjectID) {
+                MainMenuBase::m_selectedProject = i;
                 break;
             }
         }
     }
 }
 
-void MainMenuPanel::LoadScenelistFrom() {
+void MainMenuPanel::LoadProjectlistFrom() {
 
     // 清空现有场景列表
-    MainMenuBase::m_sceneList.clear();
+    MainMenuBase::m_projectList.clear();
     
     // 从场景管理器获取所有场景
-    const auto& scenes = Scenes::Library().All();
+    const auto& projects = Projects::Library().All();
     
     // 构建场景列表
-    for (const auto& [sceneID, scene] : scenes) {
-        const auto& info = scene->GetSceneInfo();
+    for (const auto& [projectID, project] : projects) {
+        const auto& info = project->GetProjectInfo();
     
-        MainMenuBase::SceneItem item;
+        MainMenuBase::ProjectItem item;
         item.name = info.name;
         item.description = info.description;
         item.author = info.author;
         item.previewImage = info.previewImage;
         item.path = info.resourcePath; // 使用资源路径作为标识
 
-        MainMenuBase::m_sceneList.push_back(item);
+        MainMenuBase::m_projectList.push_back(item);
     }
 }
 
-void MainMenuPanel::LoadScenePreviews() {
+void MainMenuPanel::LoadProjectPreviews() {
     // 每个场景卡片：仅加载自己的预览图；缺失或加载失败时保持为空，由界面绘制纯色背景与图片占位图标
-    for (auto& sceneItem : MainMenuBase::m_sceneList) {
-        sceneItem.preview.reset();
+    for (auto& projectItem : MainMenuBase::m_projectList) {
+        projectItem.preview.reset();
         TexturePtr preview;
-        if (!sceneItem.previewImage.empty()) {
-            const string fullPath = sceneItem.path + "/" + sceneItem.previewImage;
+        if (!projectItem.previewImage.empty()) {
+            const string fullPath = projectItem.path + "/" + projectItem.previewImage;
             std::error_code ec;
             if (fs::is_regular_file(fs::path(fullPath), ec) && !ec) {
                 try {
@@ -119,11 +126,18 @@ void MainMenuPanel::LoadScenePreviews() {
                 }
             }
         }
-        sceneItem.preview = preview;
+        projectItem.preview = preview;
     }
 }
 
 void MainMenuPanel::Render() {
+    if (s_ProjectsReloadPending && s_isMainMenuPhase && !LoadingScreen::s_isLoading) {
+        // 项目根目录已变更：回到主菜单后清空旧项目对象并按新目录重新扫描
+        s_ProjectsReloadPending = false;
+        Projects::Library().Shutdown();
+        Projects::Library().Load(PROJECT_DIR);
+        RefreshProjectList();
+    }
     if (!s_isMainMenuPhase) return;
     
     // 全屏主菜单背景
@@ -203,7 +217,7 @@ void MainMenuPanel::Render() {
         
         // 设置选择场景窗口位置
         ImGui::SetCursorPos(ImVec2(startX, startY));
-        MainMenu::SceneSelection::Render();
+        MainMenu::ProjectSelection::Render();
         
         // 设置预览窗口位置
         ImGui::SetCursorPos(ImVec2(startX + ImGui::GetWindowWidth() * SELECTION_WIDTH_RATIO + WINDOW_SPACING, startY));

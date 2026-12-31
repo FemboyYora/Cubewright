@@ -3,7 +3,7 @@
 //   -BLAS：每个模型实例一组TinyBVH GPU节点+世界空间三角形+角点UV+角点平滑法线
 //     （位于合并数组的连续区间）
 //   -TLAS：所有实例世界包围盒构成的64字节节点BVH（与TinyBVH GPU节点布局一致，叶子引用低31位为实例索引）
-// CPU端结果由IO线程构建（SceneTLAS），主线程上传为6个SSBO（TLASBuffer）。
+// CPU端结果由IO线程构建（GeometryTLAS），主线程上传为6个SSBO（TLASBuffer）。
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -45,7 +45,7 @@ struct TLASStats {
 };
 
 // 每个TLAS实例的快照身份：用于相邻快照间匹配“同一实例的刚体运动”。
-// 与SceneTLAS::m_instances一一对齐（下标=着色器命中的实例号）。
+// 与GeometryTLAS::m_instances一一对齐（下标=着色器命中的实例号）。
 struct RTInstanceSnapshot {
     const void* key = nullptr;      // 模型标识（Model指针）
     size_t firstTriangle = 0;       // 本实例在场景三角形表中的起始三角形
@@ -54,9 +54,9 @@ struct RTInstanceSnapshot {
 };
 
 // 场景两级加速结构（CPU侧结果，不依赖TinyBVH头文件，可安全从IO线程移交给主线程）。
-class SceneTLAS {
+class GeometryTLAS {
 public:
-    SceneTLAS() = default;
+    GeometryTLAS() = default;
 
     // 纯CPU构建：对GeometrySnapshot的每个实例区间构建BLAS，再在实例包围盒上构建TLAS。
     // buildCpuBvh=true：用TinyBVH为每个实例构建软件遍历节点（软件光追/回退用）。
@@ -134,7 +134,7 @@ public:
     TLASBuffer& operator=(const TLASBuffer&) = delete;
 
     // 依据CPU结果创建并填充5个SSBO（空结果时直接返回，IsValid()==false）
-    void Upload(const SceneTLAS& tlas);
+    void Upload(const GeometryTLAS& tlas);
     void Release();
     // 将5个SSBO一次性写入给定计算描述符集（binding base+0..4）
     void BindToSet(VkDescriptorSet set, uint32_t baseBinding = 0) const;
@@ -180,7 +180,7 @@ public:
     void ClearSnapshotTracking();
     // 本次上传快照的实例身份（与GetInstanceSSBO中实例顺序对齐），硬件光追构建BLAS时取各实例三角形数
     const std::vector<RTInstanceSnapshot>& GetInstanceSnapshots() const { return m_prevSnapshots; }
-    // 硬件加速结构构建/refit的CPU侧输入（由IO线程在SceneTLAS中预先展开，避免从映射GPU缓冲读取）
+    // 硬件加速结构构建/refit的CPU侧输入（由IO线程在GeometryTLAS中预先展开，避免从映射GPU缓冲读取）
     const std::vector<float>& GetHardwareTriangleVertices() const {
         return m_hwVertices ? *m_hwVertices : m_emptyVerts;
     }

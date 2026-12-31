@@ -154,15 +154,15 @@ void PreparePostPass(int width, int height) {
 
     VkImageView sourceView = VK_NULL_HANDLE;
     if (p.kind == PresentKind::Raster) {
-        if (g->scene.colorView != VK_NULL_HANDLE) sourceView = g->scene.colorView;
+        if (g->project.colorView != VK_NULL_HANDLE) sourceView = g->project.colorView;
     } else if (p.kind == PresentKind::Hybrid) {
         FloatObj* occ = FindFloat(p.img0);
-        if (g->scene.colorView != VK_NULL_HANDLE && occ &&
-            PrepareHybridComposite(g->scene.colorView, occ->view, width, height, p.p0, p.p1)) {
+        if (g->project.colorView != VK_NULL_HANDLE && occ &&
+            PrepareHybridComposite(g->project.colorView, occ->view, width, height, p.p0, p.p1)) {
             sourceView = g->postTarget.colorView;
-        } else if (g->scene.colorView != VK_NULL_HANDLE) {
+        } else if (g->project.colorView != VK_NULL_HANDLE) {
             // 回退：混合合成失败时直接显示线性HDR场景（无阴影/AO叠加）
-            sourceView = g->scene.colorView;
+            sourceView = g->project.colorView;
         }
     } else if (p.kind == PresentKind::Accum) {
         FloatObj* f = FindFloat(p.img0);
@@ -177,8 +177,8 @@ void PreparePostPass(int width, int height) {
     if (p.post.depth != 0) {
         if (FloatObj* d = FindFloat(p.post.depth)) depthView = d->view;
     } else if ((p.kind == PresentKind::Raster || p.kind == PresentKind::Hybrid) &&
-               g->scene.depthView != VK_NULL_HANDLE) {
-        depthView = g->scene.depthView;
+               g->project.depthView != VK_NULL_HANDLE) {
+        depthView = g->project.depthView;
     }
     VkImageView motionView = VK_NULL_HANDLE;
     int motionSource = 0;
@@ -405,7 +405,7 @@ void EndFrame() {
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             t.colorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         } else {
-            RenderTarget& t = g->scene;
+            RenderTarget& t = g->project;
             if (t.color != VK_NULL_HANDLE) {
                 BarrierImage(cmd, t.color, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1,
                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

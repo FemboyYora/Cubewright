@@ -4,7 +4,7 @@
 // 设计要点：
 //   -单图形队列、单帧在飞（BeginFrame等围栏后复用命令缓冲）；
 //   -使用Vulkan1.3动态渲染（dynamic rendering），无VkRenderPass/VkFramebuffer；
-//   -场景光栅化渲染到离屏RGBA8+D32F目标（BeginSceneRaster/EndSceneRaster）；
+//   -场景光栅化渲染到离屏RGBA8+D32F目标（BeginRasterPass/EndRasterPass）；
 //     模型预览渲染到固定尺寸离屏目标（BeginPreviewRaster/EndPreviewRaster）；
 //     帧末统一进入交换链呈现通道（Present*），在其上叠加ImGui；
 //   -所有缓冲为主机可见一致性内存（HOST_VISIBLE|HOST_COHERENT）并常驻映射，简化上传；
@@ -44,7 +44,7 @@ const char* DeviceName();
 const char* VersionString();
 void OnFramebufferResize();          // 交换链失效时下次BeginFrame重建
 void SetVSync(bool vsync);
-void SetSceneClearColor(float r, float g, float b); // 场景光栅通道清屏底色（默认0.1灰）
+void SetRasterClearColor(float r, float g, float b); // 场景光栅通道清屏底色（默认0.1灰）
 // 原生Vulkan句柄（NGX/DLSS RR等外部Vulkan中间件初始化用）
 VkInstance Instance();
 VkPhysicalDevice PhysicalDevice();
@@ -107,8 +107,8 @@ int GetFloatWidth(ImgHandle h);
 int GetFloatHeight(ImgHandle h);
 
 // ----------------场景光栅化离屏通道----------------
-void BeginSceneRaster(int width, int height);   // 开始场景通道（清除颜色/深度，设置视口）
-void EndSceneRaster();                          // 结束场景通道并转入可采样布局
+void BeginRasterPass(int width, int height);   // 开始场景通道（清除颜色/深度，设置视口）
+void EndRasterPass();                          // 结束场景通道并转入可采样布局
 // 光栅材质贴图集：与modelTexLayout binding 0..6一一对应（缺失项绑定白色/忽略）
 struct ModelTextureSet {
     TexHandle diffuse = 0;    // binding 0: map_Kd
@@ -197,14 +197,14 @@ using AccelHandle = uint32_t;
 //   -每个实例一个BLAS（实例区间由instanceTriOffset/instanceTriCount给出，顺序与TLAS实例号一致）
 //   -一个TLAS（实例自定义索引=实例号，几何标记为不透明，由着色器按alpha裁切）
 // 内部同步提交并等待构建完成（即时命令缓冲），成功返回非0句柄。
-AccelHandle CreateSceneAcceleration(const float* trianglesWorld, uint32_t triangleCount,
+AccelHandle CreateGeometryAcceleration(const float* trianglesWorld, uint32_t triangleCount,
                                     const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
                                     uint32_t instanceCount);
 // 拓扑一致时对已有加速结构做refit（UPDATE模式）：只重算顶点发生变化的实例BLAS并同步更新TLAS，
 // 静态实例BLAS保持不动；数据写入持久顶点缓冲的原设备地址。
 // 返回true表示更新成功；拓扑（实例数/三角形区间）不一致、句柄无效或提交失败时返回false，
-// 调用方应销毁旧句柄并重新调用CreateSceneAcceleration做完整构建。
-bool UpdateSceneAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
+// 调用方应销毁旧句柄并重新调用CreateGeometryAcceleration做完整构建。
+bool UpdateGeometryAcceleration(AccelHandle h, const float* trianglesWorld, uint32_t triangleCount,
                              const uint32_t* instanceTriOffset, const uint32_t* instanceTriCountArr,
                              uint32_t instanceCount);
 void DestroyAcceleration(AccelHandle h);

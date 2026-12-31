@@ -6,7 +6,7 @@
 #include "resources/model_registry.h"
 #include "loaders/resource.h"
 #include "loaders/model_initer.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "graphics/ray_tracing/render.h"
 #include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/hybrid_renderer.h"
@@ -28,7 +28,7 @@ void Cleanup(GLFWwindow* window, Camera* camera) {
     // 纹理/描述符池，GPU会访问已释放或已被复用的显存，导致设备挂起（TDR，桌面卡死）。
     VK::WaitIdle();
 
-    Scenes::Library().Shutdown();         // 场景资源（含释放光追缓冲与模型/光源）
+    Projects::Library().Shutdown();         // 场景资源（含释放光追缓冲与模型/光源）
     Audio::Shutdown();                    // 停止混音线程并关闭音频设备（须在静态对象析构前）
     RL::Shutdown();                       // 源加载器（唤醒并回收所有IO线程）
     RT::DebugRenderer::Release();         // 光追调试渲染器（计算/显示着色器、图像纹理、统计缓冲）

@@ -6,8 +6,8 @@
 #include "ui/overlays/task_overlay.h"
 #include "ui/toast.h"
 #include "ui/edit/model_table.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "loaders/model_initer.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
@@ -34,8 +34,8 @@ struct State {
     Clock::time_point stageStart{};
 
     // 导入
-    std::shared_ptr<Scenes::ModelImportJob> importJob;
-    string sceneDir;
+    std::shared_ptr<Projects::ModelImportJob> importJob;
+    string projectDir;
     string targetName; // 导入成功后要刷新的场景目录 / 选中的模型显示名
 
     // 异步模型加载
@@ -67,11 +67,11 @@ float SinceSec(Clock::time_point t) {
 
 // 当前场景是否已完成光追侧同步：几何快照已上传且路径追踪已用该TLAS完成一帧、
 // 纹理数组分帧更新完成（未启用路径追踪时只要求几何同步）
-bool IsSceneSynced() {
-    auto* scene = Scenes::Library().Current();
-    if (!scene) return true;
-    auto& gu = scene->GetGeometryUpdater();
-    if (!gu.IsSyncedToScene()) return false;
+bool IsGeometrySynced() {
+    auto* project = Projects::Library().Current();
+    if (!project) return true;
+    auto& gu = project->GetGeometryUpdater();
+    if (!gu.IsSyncedToGeometry()) return false;
     if (!RT_PATH_TRACING) return true;
     // 场景无几何（如卸载了最后一个模型）或光追尚未就绪：没有可等待的路径追踪帧
     if (!gu.IsReady() || gu.Geometry().IsEmpty() || !RT::PathTracer::IsReady()) return true;
@@ -102,10 +102,10 @@ void UpdateOverlayProgress(float target, float dt) {
 }
 
 // 启动异步模型加载并接入回调（导入/“加载该模型”共用）
-void BeginAsyncModelLoad(const string& sceneDir, const Scenes::ArchiveModel& entry) {
+void BeginAsyncModelLoad(const string& projectDir, const Projects::ArchiveModel& entry) {
     s_Op.loadDone = false;
     s_Op.loadOk = false;
-    s_Op.milJob = MIL::LoadArchiveModelAsync(sceneDir, entry, [](::Cubewright::Model* model) {
+    s_Op.milJob = MIL::LoadArchiveModelAsync(projectDir, entry, [](::Cubewright::Model* model) {
         s_Op.loadDone = true;
         s_Op.loadOk = (model != nullptr);
     });
@@ -162,14 +162,14 @@ void FinishUnloadOp() {
 
 bool IsBusy() { return s_Op.kind != Kind::None; }
 
-bool StartImport(const string& sceneDir, const Scenes::ModelPackage& pkg,
+bool StartImport(const string& projectDir, const Projects::ModelPackage& pkg,
                  const string& displayName, const string& description,
                  const vec3& worldPosition, string& error) {
     if (IsBusy()) {
         error = L("import_model.err_busy");
         return false;
     }
-    auto job = Scenes::StartImportModelPackage(sceneDir, pkg, displayName, description, worldPosition, error);
+    auto job = Projects::StartImportModelPackage(projectDir, pkg, displayName, description, worldPosition, error);
     if (!job) return false;
 
     ResetState();
@@ -178,14 +178,14 @@ bool StartImport(const string& sceneDir, const Scenes::ModelPackage& pkg,
     s_Op.opStart = s_Op.stageStart = Clock::now();
     s_Op.lastTick = s_Op.opStart;
     s_Op.importJob = std::move(job);
-    s_Op.sceneDir = sceneDir;
+    s_Op.projectDir = projectDir;
 
     TaskOverlay::Begin("task.importing_model");
     TaskOverlay::SetProgress(0.0f);
     return true;
 }
 
-bool StartLoadModel(const string& sceneDir, const Scenes::ArchiveModel& entry,
+bool StartLoadModel(const string& projectDir, const Projects::ArchiveModel& entry,
                     const string& displayName, std::function<void(bool)> onDone) {
     if (IsBusy()) return false;
     ResetState();
@@ -193,13 +193,13 @@ bool StartLoadModel(const string& sceneDir, const Scenes::ArchiveModel& entry,
     s_Op.stage = Stage::LoadWait;
     s_Op.opStart = s_Op.stageStart = Clock::now();
     s_Op.lastTick = s_Op.opStart;
-    s_Op.sceneDir = sceneDir;
+    s_Op.projectDir = projectDir;
     s_Op.targetName = displayName.empty() ? entry.name : displayName;
     s_Op.onLoadDone = std::move(onDone);
 
     TaskOverlay::Begin("task.loading_model");
     TaskOverlay::SetProgress(0.0f);
-    BeginAsyncModelLoad(sceneDir, entry);
+    BeginAsyncModelLoad(projectDir, entry);
     return true;
 }
 
@@ -210,7 +210,7 @@ bool StartUnloadModel(::Cubewright::Model* model, std::function<void()> onDone) 
     s_Op.stage = Stage::UnloadWait;
     s_Op.opStart = s_Op.stageStart = Clock::now();
     s_Op.lastTick = s_Op.opStart;
-    s_Op.sceneDir = Scenes::Library().Current() ? Scenes::Library().Current()->GetSceneInfo().resourcePath : string();
+    s_Op.projectDir = Projects::Library().Current() ? Projects::Library().Current()->GetProjectInfo().resourcePath : string();
     s_Op.onUnloadDone = std::move(onDone);
 
     TaskOverlay::Begin("task.unloading_model");
@@ -230,19 +230,19 @@ void Tick() {
     switch (s_Op.kind) {
     case Kind::Import: {
         if (s_Op.stage == Stage::ImportCopy) {
-            const float p = s_Op.importJob ? Scenes::GetImportJobProgress(*s_Op.importJob) : 0.0f;
+            const float p = s_Op.importJob ? Projects::GetImportJobProgress(*s_Op.importJob) : 0.0f;
             UpdateOverlayProgress(0.02f + 0.28f * p, dt);
-            if (!s_Op.importJob || !Scenes::IsImportJobDone(*s_Op.importJob)) break;
+            if (!s_Op.importJob || !Projects::IsImportJobDone(*s_Op.importJob)) break;
             bool success = false;
             string jobErr;
-            Scenes::GetImportJobResult(*s_Op.importJob, success, jobErr);
+            Projects::GetImportJobResult(*s_Op.importJob, success, jobErr);
             if (!success) {
                 FailOperation(L("import_model.err_import") + " " + jobErr);
                 break;
             }
-            Scenes::ArchiveModel entry;
+            Projects::ArchiveModel entry;
             string commitErr;
-            if (!Scenes::CommitImportModelPackage(s_Op.sceneDir, s_Op.importJob, entry, commitErr)) {
+            if (!Projects::CommitImportModelPackage(s_Op.projectDir, s_Op.importJob, entry, commitErr)) {
                 FailOperation(L("import_model.err_import") + " " + commitErr);
                 break;
             }
@@ -251,7 +251,7 @@ void Tick() {
             s_Op.stage = Stage::ImportLoad;
             s_Op.stageStart = now;
             UpdateOverlayProgress(0.30f, dt);
-            BeginAsyncModelLoad(s_Op.sceneDir, entry);
+            BeginAsyncModelLoad(s_Op.projectDir, entry);
             break;
         }
         if (s_Op.stage == Stage::ImportLoad) {
@@ -279,7 +279,7 @@ void Tick() {
                 p = 0.12f + 0.85f * Crawl(elapsed, 1.8f);
             }
             UpdateOverlayProgress(0.80f + 0.20f * std::clamp(p, 0.0f, 1.0f), dt);
-            if (IsSceneSynced()) {
+            if (IsGeometrySynced()) {
                 ++s_Op.syncStableFrames;
             } else {
                 s_Op.syncStableFrames = 0;
@@ -317,7 +317,7 @@ void Tick() {
                 p = 0.12f + 0.85f * Crawl(elapsed, 1.8f);
             }
             UpdateOverlayProgress(0.70f + 0.30f * std::clamp(p, 0.0f, 1.0f), dt);
-            if (IsSceneSynced()) {
+            if (IsGeometrySynced()) {
                 ++s_Op.syncStableFrames;
             } else {
                 s_Op.syncStableFrames = 0;
@@ -332,7 +332,7 @@ void Tick() {
     case Kind::Unload: {
         if (s_Op.stage == Stage::UnloadWait) {
             const bool pendingUnload = HasPendingModelUnloads();
-            const bool synced = IsSceneSynced();
+            const bool synced = IsGeometrySynced();
             float target = 0.05f + 0.27f * Crawl(SinceSec(s_Op.opStart), 0.9f); // 等待延迟释放
             if (!pendingUnload) {
                 float rtP;

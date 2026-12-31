@@ -25,11 +25,9 @@ build/*
 *.txt
 !CMakeLists.txt
 
-#Bin and Resources files
+# Bin and Resources files
 /bin/*
 /resources/prefabs/*
-/resources/scenes/*
-!/resources/scenes/*.lua
 /textures/*
 /resources/fonts/*.ttf
 /resources/fonts/*.otf
@@ -42,12 +40,12 @@ build/*
 *.fbx
 *.gltf
 
-#Libraries
+# Libraries
 /.3rdParty/
 /.3rdParty/*
 
 # Runtime screenshots
 /screenshots/
 
-# Lua Storage 场景存档
-/resources/saves/
+# Config Files
+/resources/config/*

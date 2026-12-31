@@ -27,37 +27,86 @@ void INPUTS::RebuildKeyMappings() {
 
     s_PanelkeyMap.clear();
     s_PanelkeyMap[keys[static_cast<int>(BindAction::EditPanel)]]   = []() { s_isEditMode = !s_isEditMode; };
-    s_PanelkeyMap[keys[static_cast<int>(BindAction::PresetPanel)]] = []() { s_isPresetVsble = !s_isPresetVsble; };
+    // 编辑面板打开时“预设体”标签页已包含预制体库，不再用快捷键另开浮动预设库
+    s_PanelkeyMap[keys[static_cast<int>(BindAction::PresetPanel)]] = []() {
+        if (!s_isEditMode) s_isPresetVsble = !s_isPresetVsble;
+    };
     s_PanelkeyMap[keys[static_cast<int>(BindAction::DebugPanel)]]  = []() { s_isDebugVsble = !s_isDebugVsble; };
     s_KeyState.clear();
 }
 
 bool INPUTS::isOpeningPanel() {
-    return s_isEditMode || s_isScenePaused || s_isPresetVsble;
+    return s_isEditMode || s_isProjectPaused || s_isPresetVsble;
+}
+
+void INPUTS::ApplyCursorMode(GLFWwindow* window) {
+    if (!window) window = WINDOW::GetWindow();
+    if (!window) return;
+    const CursorMode eff = GetEffectiveCursorMode();
+    const int target = (eff == CursorMode::Normal) ? GLFW_CURSOR_NORMAL :
+                       (eff == CursorMode::Hidden) ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_DISABLED;
+    const int prev = glfwGetInputMode(window, GLFW_CURSOR);
+    if (prev == target) return;
+    glfwSetInputMode(window, GLFW_CURSOR, target);
+    // 模式切换后丢弃首帧采样与旧的位移累计，避免视角跳变
+    m_Mouse.firstMove = true;
+    s_RawMouseHasLast = false;
+    s_RawMouseAccumX = 0.0;
+    s_RawMouseAccumY = 0.0;
 }
 
 void INPUTS::UpdateCursorMode(GLFWwindow* window) {
+    ApplyCursorMode(window);
+}
 
-    bool showCursor = isOpeningPanel() || m_AltPressed;
+void INPUTS::SetCursorMode(CursorMode mode, GLFWwindow* window) {
+    s_CursorMode = mode;
+    ApplyCursorMode(window);
+}
 
-    glfwSetInputMode(window, GLFW_CURSOR, showCursor ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
-    // 下次隐藏光标时需要重置首次移动标志
-    if (showCursor) m_Mouse.firstMove = true;
+INPUTS::CursorMode INPUTS::GetCursorMode() {
+    return s_CursorMode;
+}
+
+INPUTS::CursorMode INPUTS::GetEffectiveCursorMode() {
+    // 编辑面板/暂停/预设面板打开或按住Alt时，临时强制显示光标用于界面操作
+    if (isOpeningPanel() || m_AltPressed) return CursorMode::Normal;
+    return s_CursorMode;
+}
+
+bool INPUTS::IsCursorCaptured() {
+    return GetEffectiveCursorMode() == CursorMode::Captured;
+}
+
+void INPUTS::RefreshCursorMode(GLFWwindow* window) {
+    ApplyCursorMode(window);
+}
+
+bool INPUTS::ConsumeMouseDelta(float& dx, float& dy) {
+    const bool any = (s_RawMouseAccumX != 0.0 || s_RawMouseAccumY != 0.0);
+    dx = static_cast<float>(s_RawMouseAccumX);
+    dy = static_cast<float>(s_RawMouseAccumY);
+    s_RawMouseAccumX = 0.0;
+    s_RawMouseAccumY = 0.0;
+    return any;
+}
+
+void INPUTS::OnWindowFocus(int focused) {
+    m_Mouse.firstMove = true;
+    // 失焦/重新聚焦时丢弃期间累计的位移，防止恢复窗口后视角猛然跳动
+    s_RawMouseHasLast = false;
+    s_RawMouseAccumX = 0.0;
+    s_RawMouseAccumY = 0.0;
+    (void)focused;
 }
 
 void INPUTS::SetPaused(GLFWwindow* window, bool paused) {
-    s_isScenePaused = paused;
-    UpdateCursorMode(window);
-}
-
-void INPUTS::CaptureCursor(GLFWwindow* window, bool capture) {
-    // 无论进入/退出都重置鼠标首帧采样，避免切回时视角跳变
-    m_Mouse.firstMove = true;
-    if (capture) {
-        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-    } else {
-        UpdateCursorMode(window);
-    }
+    s_isProjectPaused = paused;
+    // 暂停切换期间丢弃累计位移，恢复后不会把暂停期间的鼠标移动当作视角输入
+    s_RawMouseHasLast = false;
+    s_RawMouseAccumX = 0.0;
+    s_RawMouseAccumY = 0.0;
+    ApplyCursorMode(window);
 }
 
 void INPUTS::ProcPanelKeys(GLFWwindow* window) {
@@ -65,7 +114,15 @@ void INPUTS::ProcPanelKeys(GLFWwindow* window) {
     if (s_UiModalOpen) return;
 
     // 处理面板切换按键（暂停界面下不响应E/C/F3，只保留ESC恢复；玩家操控模式下不响应面板快捷键）
-    if (!s_isScenePaused && !s_GameplayActive) {
+    if (!s_isProjectPaused && !s_GameplayActive) {
+        // 文本输入或按住Ctrl/Alt/Super组合键时（如 Ctrl+C 复制）不触发面板开关快捷键
+        const bool textInput = ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput;
+        const bool modifierDown = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                                  glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
+                                  glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
+                                  glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS ||
+                                  glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+                                  glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
         for (auto& pair : s_PanelkeyMap) {
             int key = pair.first;
             int state = glfwGetKey(window, key);
@@ -79,6 +136,10 @@ void INPUTS::ProcPanelKeys(GLFWwindow* window) {
             // 若之前已按下则
             if (s_KeyState[key]) continue;
 
+            if (textInput || modifierDown) {
+                s_KeyState[key] = true;
+                continue;
+            }
             pair.second(); // 执行按键操作
             if (key != GLFW_KEY_F3) UpdateCursorMode(window);
             s_KeyState[key] = true;
@@ -93,7 +154,7 @@ void INPUTS::ProcPanelKeys(GLFWwindow* window) {
     }
 
     if (!escPressed) {
-        SetPaused(window, !s_isScenePaused);
+        SetPaused(window, !s_isProjectPaused);
         escPressed = true;
     }
 }
@@ -122,6 +183,16 @@ void INPUTS::ProcCameraKeys(GLFWwindow* window, Camera* camera, float deltaTime)
 
 // 回调函数
 void INPUTS::MouseCallback(double xpos, double ypos) {
+    // 原始位移累计：在窗口聚焦时持续记录（即使光标移出窗口，GLFW仍会上报坐标），
+    // 供捕获模式的下方视角使用，不依赖ImGui MousePos/MouseDelta在窗口外失效的问题。
+    if (s_RawMouseHasLast) {
+        s_RawMouseAccumX += xpos - s_RawMouseLastX;
+        s_RawMouseAccumY += ypos - s_RawMouseLastY;
+    }
+    s_RawMouseLastX = xpos;
+    s_RawMouseLastY = ypos;
+    s_RawMouseHasLast = true;
+
     // 获取当前相机
     Camera* camera = Camera::GetCamera();
     // 如果正在打开面板或者Alt键被按下，则返回

@@ -1,19 +1,19 @@
 // include/ui/main_menu/base.h
 #pragma once
-#include "scenes/scene_info.h"
+#include "projects/project_info.h"
 
 namespace Cubewright::UI::MainMenu {
 
 class MainMenuBase {
 protected:
-    // 使用与现有代码兼容的SceneItem定义
-    struct SceneItem {
+    // 使用与现有代码兼容的ProjectItem定义
+    struct ProjectItem {
         string name, description, path, author, previewImage;
         std::shared_ptr<Texture> preview;
     };
     
-    inline static std::vector<SceneItem> m_sceneList = {};
-    inline static int m_selectedScene = -1;
+    inline static std::vector<ProjectItem> m_projectList = {};
+    inline static int m_selectedProject = -1;
     inline static string m_greeting = "";
 
     // 主菜单显示文本：名称/作者为空白时显示“未知”，描述为空白时显示“暂无描述”（文案来自语言文件）

@@ -153,7 +153,9 @@ void ExitPlayerMode(GLFWwindow* window) {
     INPUTS::s_isEditMode = s.savedEdit;
     INPUTS::s_isPresetVsble = s.savedPreset;
     INPUTS::s_isDebugVsble = s.savedDebug;
-    if (window) INPUTS::CaptureCursor(window, false);
+    // 退出玩家模式后恢复引擎默认光标模式：无面板时隐藏并锁定（自由相机视角），
+    // 编辑/预设面板打开时 ApplyCursorMode 会自动显示光标
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Captured, window);
 }
 
 void TryEnterPlayerMode(GLFWwindow* window, Camera* camera) {
@@ -183,9 +185,9 @@ void TryEnterPlayerMode(GLFWwindow* window, Camera* camera) {
     INPUTS::s_isEditMode = false;
     INPUTS::s_isPresetVsble = false;
     INPUTS::s_isDebugVsble = false;
-    if (INPUTS::s_isScenePaused) INPUTS::SetPaused(window, false);
+    if (INPUTS::s_isProjectPaused) INPUTS::SetPaused(window, false);
     INPUTS::s_GameplayActive = true;
-    INPUTS::CaptureCursor(window, true);
+    INPUTS::SetCursorMode(INPUTS::CursorMode::Captured, window);
     ApplyIdle(s.model);
     UpdateCameraPose(camera);
 }
@@ -201,7 +203,7 @@ void PlayerController::HandleInput(GLFWwindow* window, Camera* camera, float del
         s.f5WasDown = true;
         // 场景Lua脚本若定义了on_f5钩子，则由脚本接管F5（自定义关卡模式）
         if (Scripting::ScriptSystem::DispatchF5()) {
-            // handled by scene script
+            // handled by project script
         } else if (s.active) {
             ExitPlayerMode(window);
         } else if (!INPUTS::s_UiModalOpen && !UI::LoadingScreen::s_isLoading) {
@@ -217,7 +219,7 @@ void PlayerController::HandleInput(GLFWwindow* window, Camera* camera, float del
         ExitPlayerMode(window);
         return;
     }
-    if (INPUTS::s_isScenePaused || INPUTS::s_UiModalOpen || UI::LoadingScreen::s_isLoading) return;
+    if (INPUTS::s_isProjectPaused || INPUTS::s_UiModalOpen || UI::LoadingScreen::s_isLoading) return;
 
     const float dt = std::clamp(deltaTime, 0.0f, 0.1f);
 
@@ -357,7 +359,7 @@ bool PlayerController::IsActive() { return s.active && INPUTS::s_GameplayActive;
 bool PlayerController::IsFirstPerson() { return s.active && s.firstPerson; }
 Model* PlayerController::GetPlayerModel() { return s.active ? s.model : nullptr; }
 
-void PlayerController::OnSceneCleanup() {
+void PlayerController::OnProjectCleanup() {
     if (!s.active) {
         INPUTS::s_GameplayActive = false;
         return;
@@ -370,7 +372,7 @@ void PlayerController::OnSceneCleanup() {
     INPUTS::s_isEditMode = false;
     INPUTS::s_isPresetVsble = false;
     INPUTS::s_isDebugVsble = false;
-    if (GLFWwindow* window = WINDOW::GetWindow()) INPUTS::CaptureCursor(window, false);
+    if (GLFWwindow* window = WINDOW::GetWindow()) INPUTS::SetCursorMode(INPUTS::CursorMode::Captured, window);
 }
 
 } // namespace Cubewright::Gameplay

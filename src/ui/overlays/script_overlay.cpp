@@ -658,12 +658,12 @@ bool GetMouseDesignPos(float& x, float& y) {
 }
 
 void GetMouseDesignDelta(float& dx, float& dy) {
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool valid = io.MousePos.x > -1e5f && io.MousePos.y > -1e5f;
-    if (!valid) { dx = 0.0f; dy = 0.0f; return; }
+    // 优先使用引擎累计的原始GLFW鼠标位移：捕获模式下光标移出窗口区域/ImGui判定离开窗口时仍持续有效
+    float rawX = 0.0f, rawY = 0.0f;
+    INPUTS::ConsumeMouseDelta(rawX, rawY);
     const Viewport vp = GetViewport();
-    dx = io.MouseDelta.x / vp.sx;
-    dy = io.MouseDelta.y / vp.sy;
+    dx = rawX / vp.sx;
+    dy = rawY / vp.sy;
 }
 
 void Render() {
@@ -676,7 +676,7 @@ void Render() {
         return;
     }
     // 引擎暂停菜单（ESC）打开时让出画面，避免脚本HUD覆盖暂停面板
-    if (INPUTS::s_isScenePaused) return;
+    if (INPUTS::s_isProjectPaused) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
     const Viewport vp = GetViewport();

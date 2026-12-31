@@ -168,8 +168,8 @@ struct PathTracerState {
     VK::BufHandle instanceMotionBuf = 0;   // 动态实例运动矩阵（每实例4×vec4=64B：prevFromCur，列主序）
     bool motionWasTransition = false;      // 上一帧绑定的是快照切换矩阵（下一帧需恢复单位阵）
     // 硬件光追加速结构（GPU构建BLAS/TLAS）与状态
-    VK::AccelHandle hwSceneAccel = 0;      // 当前场景TLAS/BLAS句柄
-    uint64_t hwAccelGeneration = 0;        // hwSceneAccel对应的TLAS代际
+    VK::AccelHandle hwGeometryAccel = 0;      // 当前场景TLAS/BLAS句柄
+    uint64_t hwAccelGeneration = 0;        // hwGeometryAccel对应的TLAS代际
     uint64_t hwBuildFailedGeneration = 0;  // 构建失败的代际（避免同快照每帧重试）
     VK::AccelHandle hwDummyAccel = 0;      // 占位加速结构（binding 19在软件模式下也需有效描述符）
     bool lastHwAcceleration = false;       // 上一帧的硬件加速开关（切换时重置累积与历史）
@@ -985,7 +985,7 @@ void PathTracer::Release() {
     if (g.exposureSet != VK_NULL_HANDLE) { VK::FreePersistentSet(g.exposureSet); g.exposureSet = VK_NULL_HANDLE; }
     VK::DestroyComputePipeline(g.compute);
     VK::DestroyComputePipeline(g.computeHw);
-    if (g.hwSceneAccel) { VK::DestroyAcceleration(g.hwSceneAccel); g.hwSceneAccel = 0; }
+    if (g.hwGeometryAccel) { VK::DestroyAcceleration(g.hwGeometryAccel); g.hwGeometryAccel = 0; }
     if (g.hwDummyAccel) { VK::DestroyAcceleration(g.hwDummyAccel); g.hwDummyAccel = 0; }
     VK::DestroyComputePipeline(g.denoise);
     VK::DestroyComputePipeline(g.nrdComposite);
@@ -1318,7 +1318,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         if (!g.hwDummyAccel) {
             const float tri[9] = {0.0f, -1.0e5f, 0.0f, 1.0f, -1.0e5f, 0.0f, 0.0f, -1.0e5f, 1.0f};
             const uint32_t off0 = 0, cnt0 = 1;
-            g.hwDummyAccel = VK::CreateSceneAcceleration(tri, 1, &off0, &cnt0, 1);
+            g.hwDummyAccel = VK::CreateGeometryAcceleration(tri, 1, &off0, &cnt0, 1);
         }
         // 场景快照变化后按需（重新）构建：从TLASBuffer的三角形/实例SSBO读取世界空间几何
         if (hwRequested && g.hwAccelGeneration != tlasGeneration &&
@@ -1326,7 +1326,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
             const auto hwStart = Clock::now();
             const size_t instCount = tlas.InstanceCount();
             const size_t triCount = tlas.TriangleCount();
-            // 直接使用IO线程在SceneTLAS中预先展开的CPU顶点/区间缓存：
+            // 直接使用IO线程在GeometryTLAS中预先展开的CPU顶点/区间缓存：
             // 不再从映射的GPU VB/SSBO回读（BAR未缓存读取在独显上可达数十毫秒）。
             const std::vector<float>& hwVerts = tlas.GetHardwareTriangleVertices();
             const std::vector<uint32_t>& triOffsets = tlas.GetHardwareInstanceTriOffsets();
@@ -1340,24 +1340,24 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                 // 拓扑变化/无句柄/失败时销毁旧句柄并做完整构建。
                 VK::AccelHandle h = 0;
                 bool refit = false;
-                if (g.hwSceneAccel) {
-                    if (VK::UpdateSceneAcceleration(g.hwSceneAccel, hwVerts.data(),
+                if (g.hwGeometryAccel) {
+                    if (VK::UpdateGeometryAcceleration(g.hwGeometryAccel, hwVerts.data(),
                                                     static_cast<uint32_t>(triCount), triOffsets.data(),
                                                     triCounts.data(), static_cast<uint32_t>(instCount))) {
-                        h = g.hwSceneAccel;
+                        h = g.hwGeometryAccel;
                         refit = true;
                     } else {
-                        VK::DestroyAcceleration(g.hwSceneAccel);
-                        g.hwSceneAccel = 0;
+                        VK::DestroyAcceleration(g.hwGeometryAccel);
+                        g.hwGeometryAccel = 0;
                     }
                 }
                 if (!h) {
-                    h = VK::CreateSceneAcceleration(
+                    h = VK::CreateGeometryAcceleration(
                         hwVerts.data(), static_cast<uint32_t>(triCount), triOffsets.data(), triCounts.data(),
                         static_cast<uint32_t>(instCount));
                 }
                 if (h) {
-                    g.hwSceneAccel = h;
+                    g.hwGeometryAccel = h;
                     g.hwAccelGeneration = tlasGeneration;
                     if (DEBUG_INFO_LV > 0) {
                         const double hwMs = std::chrono::duration<double, std::milli>(
@@ -1377,7 +1377,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
                 std::cerr << "[RT] 硬件光追加速结构: 场景几何数据无效，回退软件 BVH" << std::endl;
             }
         }
-        hwActive = hwRequested && g.hwSceneAccel != 0 && g.hwAccelGeneration == tlasGeneration;
+        hwActive = hwRequested && g.hwGeometryAccel != 0 && g.hwAccelGeneration == tlasGeneration;
     }
 
     tlas.BindToSet(g.ptSet, 0);
@@ -1386,7 +1386,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
     VK::UpdateStorageBuffer(g.ptSet, 29, tlas.GetPrevPositionSSBO());
     VK::UpdateStorageBuffer(g.ptSet, 18, g.instanceMotionBuf);
     if (hwSupported) {
-        const VK::AccelHandle boundAS = hwActive ? g.hwSceneAccel : (g.hwDummyAccel ? g.hwDummyAccel : g.hwSceneAccel);
+        const VK::AccelHandle boundAS = hwActive ? g.hwGeometryAccel : (g.hwDummyAccel ? g.hwDummyAccel : g.hwGeometryAccel);
         if (boundAS) VK::UpdateAccelerationStructure(g.ptSet, 19, boundAS);
     }
     VK::UpdateStorageBuffer(g.ptSet, 5, g.materialBuf);
@@ -1665,7 +1665,7 @@ void PathTracer::Render(const TLASBuffer& tlas, const GeometrySnapshot& geometry
         std::ostringstream exposureInfo;
         exposureInfo << std::fixed << std::setprecision(3) << effectiveExposure;
         if (settings.autoExposure) {
-            exposureInfo << "(自动, 场景平均亮度 " << avgLuminance << ")";
+            exposureInfo << "(自动, 画面平均亮度 " << avgLuminance << ")";
         } else {
             exposureInfo << "(手动)";
         }

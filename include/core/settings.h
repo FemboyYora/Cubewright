@@ -35,6 +35,7 @@ struct AppSettings {
     bool hardwareAcceleration;  // 路径追踪：硬件加速（GPU构建BLAS/TLAS + RT Core求交）
     int denoiseMode;            // 路径追踪降噪：0=NRD REBLUR 1=引导图À-Trous 2=无降噪3=AI降噪(DLSS RR)
     std::string language;       // 界面语言代码（如zh_cn/en_us）
+    std::string projectDir;     // 项目根目录（空=使用默认用户文档目录下的Cubewright/Projects）
     int keys[static_cast<int>(BindAction::Count)]; // 各动作当前按键keycode
 };
 
@@ -54,6 +55,8 @@ public:
     static void ApplyVideo();
     static void ApplyControl(Camera* camera = nullptr);
     static void ApplyLoading();
+    // 把项目目录设置同步到Paths（空串恢复默认目录）
+    static void ApplyProjects();
     // 将路径追踪设置（硬件加速/降噪模式）推送到RT::PathTracer::Settings()
     static void ApplyPathTracing();
     // 应用渲染管线选择；无RTX时自动回退到光栅化（0），返回实际生效的管线值

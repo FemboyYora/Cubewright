@@ -4,12 +4,12 @@
 #include "ui/ui_system.h"
 #include "ui/settings/window.h"
 #include "ui/about_window.h"
-#include "ui/dialogs/new_scene_dialog.h"
+#include "ui/dialogs/new_project_dialog.h"
 #include "ui/dialogs/model_import_dialog.h"
 #include "ui/dialogs/model_delete_dialog.h"
 #include "ui/panels/unsaved_dialog.h"
 #include "ui/edit/panel.h"
-#include "ui/edit/scene.h"
+#include "ui/edit/project.h"
 #include "ui/edit/model_table.h"
 #include "ui/edit/picking.h"
 #include "ui/panels/pause.h"
@@ -153,7 +153,7 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
     RT_INTERACTIVE_EDIT = false;
 
     // 保存/重置成功提示（Toast，始终绘制）
-    ScenePanel::DrawToast();
+    ProjectPanel::DrawToast();
 
     // 未保存改动提示（Modal，优先级最高）
     UnsavedDialog::Render();
@@ -161,7 +161,7 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
     // 设置界面与“关于Cubewright”独立窗口均为Modal，主菜单与场景中都可打开，故先于主菜单阶段的提前返回渲染
     SettingsWindow::Render();
     AboutWindow::Render();
-    NewSceneDialog::Render();
+    NewProjectDialog::Render();
     ModelImportDialog::Render();
     ModelDeleteDialog::Render();
 
@@ -175,7 +175,7 @@ void RenderLoop(GLFWwindow* window, Camera* camera) {
         DebugPanel::RenderSelectionGizmo(camera);
     }
 
-    if (INPUTS::s_isScenePaused) PausePanel::Render(window);
+    if (INPUTS::s_isProjectPaused) PausePanel::Render(window);
 
     if (INPUTS::s_isDebugVsble) {
         ControlPanel::Render(camera); // 控制面板

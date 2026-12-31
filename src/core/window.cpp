@@ -45,6 +45,11 @@ void WINDOW::Init(int width, int height, const char* title) {
 
     // 设置GLFW回调
     glfwSetCursorPosCallback(m_Window, [](GLFWwindow* w, double x, double y) { INPUTS::MouseCallback(x, y); });
+    // 窗口焦点变化：重置鼠标采样，防止Alt-Tab回来后视角跳变
+    glfwSetWindowFocusCallback(m_Window, [](GLFWwindow* w, int focused) {
+        (void)w;
+        INPUTS::OnWindowFocus(focused);
+    });
 
     // 按键回调：用于设置界面的按键换绑捕获；以及截图快捷键触发（默认F2，可在绑定中修改）
     glfwSetKeyCallback(m_Window, [](GLFWwindow* w, int key, int scancode, int action, int mods) {

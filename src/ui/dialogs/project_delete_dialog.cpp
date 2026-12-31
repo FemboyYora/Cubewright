@@ -1,13 +1,13 @@
-// src/ui/dialogs/scene_delete_dialog.cpp
+// src/ui/dialogs/project_delete_dialog.cpp
 // 移至回收站确认弹窗：确认后调用Paths::MoveToRecycleBin移走整个场景文件夹，
 // 从场景库与主菜单列表移除该场景并给出结果提示。
 #include "pch.h"
-#include "ui/dialogs/scene_delete_dialog.h"
+#include "ui/dialogs/project_delete_dialog.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 #include "ui/toast.h"
 #include "ui/main_menu/panel.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "utils/paths.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
@@ -18,7 +18,7 @@ namespace Cubewright::UI {
 
 namespace {
 
-constexpr const char* kPopupId = "SceneDeleteDialog";
+constexpr const char* kPopupId = "ProjectDeleteDialog";
 
 bool ActionButton(const char* label, const ImVec2& size, const ImVec4& bg, const ImVec4& hovered, const ImVec4& active) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, US::S(8.0f));
@@ -33,23 +33,23 @@ bool ActionButton(const char* label, const ImVec2& size, const ImVec4& bg, const
 
 } // namespace
 
-void SceneDeleteDialog::Open(const string& sceneDir, const string& sceneName) {
-    if (sceneDir.empty()) return;
-    s_SceneDir = sceneDir;
-    s_SceneName = sceneName;
+void ProjectDeleteDialog::Open(const string& projectDir, const string& projectName) {
+    if (projectDir.empty()) return;
+    s_ProjectDir = projectDir;
+    s_ProjectName = projectName;
     s_OpenRequested = true;
     INPUTS::s_UiModalOpen = true;
 }
 
-void SceneDeleteDialog::Close() {
+void ProjectDeleteDialog::Close() {
     s_OpenRequested = false;
     s_IsShowing = false;
-    s_SceneDir.clear();
-    s_SceneName.clear();
+    s_ProjectDir.clear();
+    s_ProjectName.clear();
     INPUTS::s_UiModalOpen = false;
 }
 
-void SceneDeleteDialog::Render() {
+void ProjectDeleteDialog::Render() {
     if (s_OpenRequested) {
         ImGui::OpenPopup(kPopupId);
         s_OpenRequested = false;
@@ -60,9 +60,9 @@ void SceneDeleteDialog::Render() {
     // 文案随语言变化（英文长句会换行多行）：先按最终宽度测量正文换行高度，
     // 再据此计算弹窗高度，避免正文/提示与底栏按钮重叠；按钮宽度按标签实际宽度计算。
     const float pad = US::S(30.0f);
-    const string displayName = s_SceneName.empty() ? L("menu.unknown") : s_SceneName;
-    const string confirmText = LF("delete_scene.confirm", displayName);
-    const string hintText = L("delete_scene.hint");
+    const string displayName = s_ProjectName.empty() ? L("menu.unknown") : s_ProjectName;
+    const string confirmText = LF("delete_project.confirm", displayName);
+    const string hintText = L("delete_project.hint");
     const float popupW = std::min(US::S(640.0f), maxSize.x);
     const float wrapW = std::max(1.0f, popupW - pad * 2.0f);
     const float textTop = US::S(92.0f);
@@ -105,7 +105,7 @@ void SceneDeleteDialog::Render() {
             if (headerFont) ImGui::PushFont(headerFont, 0.0f);
             ImGui::TextColored(Theme::ButtonDangerHovered(), "%s", ICON_FA_TRASH);
             ImGui::SameLine(0, US::S(10.0f));
-            ImGui::TextColored(Theme::Text(), "%s", L("delete_scene.title").c_str());
+            ImGui::TextColored(Theme::Text(), "%s", L("delete_project.title").c_str());
             if (headerFont) ImGui::PopFont();
         }
         ImGui::SetCursorPos(ImVec2(pad, US::S(70.0f)));
@@ -121,15 +121,15 @@ void SceneDeleteDialog::Render() {
 
         // 底栏按钮：取消 / 移至回收站（按钮宽度按标签自适应，避免英文标签换行裁切）
         const float btnY = H - bottomPad - btnH;
-        const string trashLabel = string(ICON_FA_TRASH " ") + L("delete_scene.confirm_btn");
+        const string trashLabel = string(ICON_FA_TRASH " ") + L("delete_project.confirm_btn");
         const float trashW = std::max(US::S(180.0f), ImGui::CalcTextSize(trashLabel.c_str()).x + US::S(44.0f));
-        const float cancelW = std::max(US::S(120.0f), ImGui::CalcTextSize(L("delete_scene.cancel").c_str()).x + US::S(44.0f));
+        const float cancelW = std::max(US::S(120.0f), ImGui::CalcTextSize(L("delete_project.cancel").c_str()).x + US::S(44.0f));
         const float gap = US::S(12.0f);
         const float trashX = W - pad - trashW;
         const float cancelX = trashX - gap - cancelW;
 
         ImGui::SetCursorPos(ImVec2(cancelX, btnY));
-        if (ActionButton(L("delete_scene.cancel").c_str(), ImVec2(cancelW, btnH),
+        if (ActionButton(L("delete_project.cancel").c_str(), ImVec2(cancelW, btnH),
                          Theme::Button(), Theme::ButtonHovered(), Theme::ButtonActive())) {
             Close();
             ImGui::CloseCurrentPopup();
@@ -137,16 +137,16 @@ void SceneDeleteDialog::Render() {
         ImGui::SetCursorPos(ImVec2(trashX, btnY));
         if (ActionButton(trashLabel.c_str(), ImVec2(trashW, btnH),
                          Theme::ButtonDanger(), Theme::ButtonDangerHovered(), Theme::ButtonDangerActive())) {
-            const string sceneDir = s_SceneDir;
-            const bool ok = Paths::MoveToRecycleBin(sceneDir);
+            const string projectDir = s_ProjectDir;
+            const bool ok = Paths::MoveToRecycleBin(projectDir);
             if (ok) {
-                Scenes::Library().RemoveSceneByDir(sceneDir);
-                MainMenuPanel::RefreshSceneList();
-                UI::Toast::Show(L("delete_scene.success"));
-                std::cout << "[MainMenu] 场景已移至回收站: " << sceneDir << std::endl;
+                Projects::Library().RemoveProjectByDir(projectDir);
+                MainMenuPanel::RefreshProjectList();
+                UI::Toast::Show(L("delete_project.success"));
+                std::cout << "[MainMenu] 场景已移至回收站: " << projectDir << std::endl;
             } else {
-                std::cerr << "[MainMenu] 场景移至回收站失败: " << sceneDir << std::endl;
-                UI::Toast::Show(L("delete_scene.failed"), true);
+                std::cerr << "[MainMenu] 场景移至回收站失败: " << projectDir << std::endl;
+                UI::Toast::Show(L("delete_project.failed"), true);
             }
             Close();
             ImGui::CloseCurrentPopup();
@@ -160,8 +160,8 @@ void SceneDeleteDialog::Render() {
     } else if (s_IsShowing) {
         // 被外部关闭：同步状态
         s_IsShowing = false;
-        s_SceneDir.clear();
-        s_SceneName.clear();
+        s_ProjectDir.clear();
+        s_ProjectName.clear();
         INPUTS::s_UiModalOpen = false;
     }
     ImGui::PopStyleColor(2);

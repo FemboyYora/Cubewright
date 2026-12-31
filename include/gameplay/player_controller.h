@@ -23,7 +23,7 @@ public:
     static bool IsFirstPerson();
     static Model* GetPlayerModel();
     // 场景清理（卸载模型）前调用：仅复位状态，不访问模型/相机
-    static void OnSceneCleanup();
+    static void OnProjectCleanup();
 };
 
 } // namespace Cubewright::Gameplay

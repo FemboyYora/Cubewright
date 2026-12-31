@@ -3,8 +3,8 @@
 #include "pch.h"
 #include "prefabs/preset_registry.h"
 #include "prefabs/prefab_factory.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "resources/material.h"
@@ -119,8 +119,8 @@ const std::vector<PresetEntry>& AllPresets() {
 
 // 场景是否有未保存的改动
 static bool s_Dirty = false;
-bool IsSceneDirty() { return s_Dirty; }
-void MarkSceneDirty(bool dirty) { s_Dirty = dirty; }
+bool IsProjectDirty() { return s_Dirty; }
+void MarkProjectDirty(bool dirty) { s_Dirty = dirty; }
 
 // 最近放置的对象（供“应用设置”修改）
 static PlacedHandle s_LastPlaced;
@@ -259,9 +259,9 @@ static PrimitiveMaterialParams MakePrimitiveMaterial(const PresetParams& p) {
 
 bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera,
                  ::Cubewright::Model* preloadedModel, bool asyncCustomModel) {
-    auto* scene = Scenes::Library().Current();
-    if (!scene) {
-        std::cerr << "[Preset] 当前没有可编辑的场景" << std::endl;
+    auto* project = Projects::Library().Current();
+    if (!project) {
+        std::cerr << "[Preset] 当前没有可编辑的项目" << std::endl;
         return false;
     }
     const vec3 basePos = camera ? (camera->Position + camera->direction.front * 4.0f) : vec3(0.0f);
@@ -307,7 +307,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->atmosphereThickness = 0.5f;
             light->skyColor = vec3(0.4f, 0.6f, 0.8f);
             light->Init();
-            scene->AddDirLight(light);
+            project->AddDirLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -327,7 +327,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->cutOff = p.spotCutOff;
             light->outerCutOff = p.spotOuterCutOff;
             light->Init();
-            scene->AddSpotLight(light);
+            project->AddSpotLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -345,7 +345,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->linear = p.lightLinear;
             light->quadratic = p.lightQuadratic;
             light->Init();
-            scene->AddPointLight(light);
+            project->AddPointLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -360,7 +360,7 @@ bool PlacePreset(const PresetEntry& entry, const PresetParams& p, Camera* camera
             light->color = vec3(p.baseColor);
             light->intensity = intenScale;
             light->Init();
-            scene->AddAreaLight(light);
+            project->AddAreaLight(light);
             s_LastPlaced = PlacedHandle{entry.type, light, nullptr, basePos};
             break;
         }
@@ -533,8 +533,8 @@ bool DeleteInstance(size_t index) {
     if (inst.handle.type == PresetType::Primitive || inst.handle.type == PresetType::CustomModel) {
         if (inst.handle.object) static_cast<::Cubewright::Model*>(inst.handle.object)->Unload();
     } else {
-        auto* scene = Scenes::Library().Current();
-        if (scene && inst.handle.object) scene->RemoveLight(inst.handle.object);
+        auto* project = Projects::Library().Current();
+        if (project && inst.handle.object) project->RemoveLight(inst.handle.object);
     }
     if (index == 0 || s_LastPlaced.object == inst.handle.object) s_LastPlaced = PlacedHandle{};
     s_Instances.erase(s_Instances.begin() + index);
@@ -685,15 +685,15 @@ static bool WriteArchiveJsonFile(const fs::path& path, const json& j) {
     return ofs.good();
 }
 
-// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到场景文件（<sceneDir>/<目录名>.cwscene）
+// 项目编辑状态持久化：保存当前所有模型变换+预制体实例到项目文件（<projectDir>/<目录名>.cwproj）
 //   - models[]中对应实例的transform写回（段落可为$ref拆分文件，此时写回被引用文件）
 //   - prefabs[]写为当前放置的预制体实例列表
-//   - 同步更新内存中的SceneArchive，便于“重置场景”从已保存状态重新加载
-bool SaveSceneState(const string& sceneDir) {
-    if (sceneDir.empty()) return false;
-    Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDirMutable(sceneDir);
+//   - 同步更新内存中的ProjectArchive，便于“重置场景”从已保存状态重新加载
+bool SaveProjectState(const string& projectDir) {
+    if (projectDir.empty()) return false;
+    Projects::ProjectArchive* archive = Projects::Library().ArchiveByDirMutable(projectDir);
     if (!archive || !archive->raw.is_object()) {
-        std::cerr << "[Preset] 保存失败: 未找到场景存档 (" << sceneDir << ")" << std::endl;
+        std::cerr << "[Preset] 保存失败: 未找到项目存档 (" << projectDir << ")" << std::endl;
         return false;
     }
     auto fail = [](const string& msg) {
@@ -725,10 +725,10 @@ bool SaveSceneState(const string& sceneDir) {
 
     // 写回磁盘：先更新副本，成功后再替换内存raw/archive
     json root = archive->raw;
-    const fs::path manifestPath(Scenes::SceneFilePath(sceneDir));
+    const fs::path manifestPath(Projects::ProjectFilePath(projectDir));
 
     // ---- models段落 ----
-    if (!root.contains("models")) return fail("场景文件缺少 models 段落");
+    if (!root.contains("models")) return fail("项目文件缺少 models 段落");
     auto applyModels = [&](json& arr) -> bool {
         if (!arr.is_array()) return false;
         for (auto& mj : arr) {
@@ -745,7 +745,7 @@ bool SaveSceneState(const string& sceneDir) {
         if (!applyModels(root["models"])) return fail("models 段落不是数组");
     } else if (root["models"].is_object() && root["models"].contains("$ref") && root["models"]["$ref"].is_string()) {
         const string rel = root["models"]["$ref"].get<string>();
-        const fs::path refPath = fs::path(sceneDir) / rel;
+        const fs::path refPath = fs::path(projectDir) / rel;
         json arr;
         if (!ReadArchiveJsonFile(refPath, arr) || !applyModels(arr)) return fail("无法更新 $ref 模型段落: " + rel);
         if (!WriteArchiveJsonFile(refPath, arr)) return fail("无法写入: " + refPath.generic_string());
@@ -757,15 +757,15 @@ bool SaveSceneState(const string& sceneDir) {
     if (root.contains("prefabs") && root["prefabs"].is_object() && root["prefabs"].contains("$ref") &&
         root["prefabs"]["$ref"].is_string()) {
         const string rel = root["prefabs"]["$ref"].get<string>();
-        const fs::path refPath = fs::path(sceneDir) / rel;
+        const fs::path refPath = fs::path(projectDir) / rel;
         if (!WriteArchiveJsonFile(refPath, prefabs)) return fail("无法写入 $prefabs 文件: " + rel);
     } else {
         root["prefabs"] = prefabs;
     }
     {
         string saveErr;
-        if (!Scenes::SaveSceneFile(sceneDir, root, saveErr)) {
-            return fail(saveErr.empty() ? "无法写入场景文件" : saveErr);
+        if (!Projects::SaveProjectFile(projectDir, root, saveErr)) {
+            return fail(saveErr.empty() ? "无法写入项目文件" : saveErr);
         }
     }
 
@@ -785,7 +785,7 @@ bool SaveSceneState(const string& sceneDir) {
     archive->raw = root;
 
     s_Dirty = false;
-    std::cout << "[Preset] 场景已保存: " << manifestPath.generic_string()
+    std::cout << "[Preset] 项目已保存: " << manifestPath.generic_string()
               << " (models " << runtimeTransforms.size() << " 已加载, " << unloadedCount
               << " 已卸载，预制体 " << s_Instances.size() << " 个)" << std::endl;
     return true;
@@ -793,10 +793,10 @@ bool SaveSceneState(const string& sceneDir) {
 
 // 收集场景存档中“自定义模型预制体”的预加载任务（场景文件prefabs[]）：
 // 与场景模型一起在加载阶段异步加载，恢复预制体实例时直接取用预加载结果。
-std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir) {
+std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& projectDir) {
     std::vector<CustomPrefabPreload> out;
-    if (sceneDir.empty()) return out;
-    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+    if (projectDir.empty()) return out;
+    const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(projectDir);
     if (!archive || !archive->prefabs.is_array()) return out;
 
     // 继承场景模型着色器（取场景文件models[]首个模型）
@@ -840,9 +840,9 @@ std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir
 }
 
 // 载入场景编辑状态：恢复场景文件models[]的变换，并按prefabs[]重建预制体实例
-bool LoadSceneState(const string& sceneDir) {
-    if (sceneDir.empty()) return false;
-    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+bool LoadProjectState(const string& projectDir) {
+    if (projectDir.empty()) return false;
+    const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(projectDir);
     if (!archive) return false;
 
     // 恢复模型变换（场景文件models[]即场景的已保存状态）
@@ -891,14 +891,14 @@ bool LoadSceneState(const string& sceneDir) {
         }
     }
     s_Dirty = false;
-    std::cout << "[Preset] 场景状态已恢复: " << Scenes::SceneFilePath(sceneDir) << std::endl;
+    std::cout << "[Preset] 项目状态已恢复: " << Projects::ProjectFilePath(projectDir) << std::endl;
     return true;
 }
 
 // 读取场景文件defaults.camera并重置相机到初始视角
-bool ResetCameraForScene(const string& sceneDir, Camera* camera) {
-    if (sceneDir.empty() || !camera) return false;
-    const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
+bool ResetCameraForProject(const string& projectDir, Camera* camera) {
+    if (projectDir.empty() || !camera) return false;
+    const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(projectDir);
     if (!archive || !archive->camera.present) return false;
     camera->ResetTo(archive->camera.position, archive->camera.yaw, archive->camera.pitch);
     camera->attribute.movementSpeed = archive->camera.movementSpeed;

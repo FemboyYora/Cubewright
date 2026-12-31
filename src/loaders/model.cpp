@@ -52,7 +52,7 @@ void ML::LoadModel(const string& path) {
 
 /* -------模型加载-------*/
     Assimp::Importer importer;
-    const aiScene* scene = importer.ReadFile(path, 
+    const aiScene* project = importer.ReadFile(path, 
         aiProcess_Triangulate | 
         aiProcess_FlipUVs | 
         aiProcess_GenNormals |
@@ -60,7 +60,7 @@ void ML::LoadModel(const string& path) {
     );
 
     
-    if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
+    if (!project || project->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !project->mRootNode) {
         ProgressTracker::Get().FinishResource(ProgressTracker::MODEL_FILE, path);
         ProgressTracker::Get().FinishResource(ProgressTracker::MODEL_GEOMETRY, path);
 
@@ -91,19 +91,19 @@ void ML::LoadModel(const string& path) {
     MaL::LoadMtlExtensions(path);
 
     // 骨骼节点树/逆绑定矩阵需在网格处理前就绪（顶点权重映射到全局骨骼索引）
-    BuildSkeleton(scene);
+    BuildSkeleton(project);
 
     // 处理节点时更新进度
-    const int totalNodes = CountNodes(scene->mRootNode);
+    const int totalNodes = CountNodes(project->mRootNode);
     int processedNodes = 0;
-    ProcNode(scene->mRootNode, scene, processedNodes, totalNodes);
+    ProcNode(project->mRootNode, project, processedNodes, totalNodes);
 
     // 解析动画剪辑（glTF/FBX节点TRS + morph权重）；无剪辑但有骨骼时合成程序化演示剪辑
-    BuildAnimations(scene);
+    BuildAnimations(project);
     m_owner->InitializeAnimationData();
 
 
-    if(DEBUG_INFO_LV > 1) std::cout << "\n=== 模型加载诊断 ===" << "\n    加载模型: " << path << "\n    节点数量: " << scene->mRootNode->mNumChildren << ", 网格数量: " << scene->mNumMeshes << ", 材质数量: " << scene->mNumMaterials << std::endl;
+    if(DEBUG_INFO_LV > 1) std::cout << "\n=== 模型加载诊断 ===" << "\n    加载模型: " << path << "\n    节点数量: " << project->mRootNode->mNumChildren << ", 网格数量: " << project->mNumMeshes << ", 材质数量: " << project->mNumMaterials << std::endl;
 
     // 更新几何处理进度
     ProgressTracker::Get().UpdateProgress(
@@ -154,7 +154,7 @@ int ML::CountNodes(aiNode* node) {
     return count;
 }
 
-void ML::ProcNode(aiNode* node, const aiScene* scene, int& processedNodes, int totalNodes) {
+void ML::ProcNode(aiNode* node, const aiScene* project, int& processedNodes, int totalNodes) {
     // 每个节点检查一次取消标志，让超大场景能在毫秒级响应用户取消/退出
     if (IsCancelled()) return;
 
@@ -162,10 +162,10 @@ void ML::ProcNode(aiNode* node, const aiScene* scene, int& processedNodes, int t
     for (unsigned i = 0; i < node->mNumMeshes; i++) {
         if (IsCancelled()) return;
 
-        aiMesh* mesh = scene->mMeshes[node->mMeshes[i]];
+        aiMesh* mesh = project->mMeshes[node->mMeshes[i]];
 
         // 生成原始网格
-        Mesh original = ProcMesh(mesh, scene);
+        Mesh original = ProcMesh(mesh, project);
         const int modelMeshIndex = static_cast<int>(m_owner->GetMeshes().size());
         auto recordName = [&](const char* rawName) {
             if (!rawName || !*rawName) return;
@@ -194,11 +194,11 @@ void ML::ProcNode(aiNode* node, const aiScene* scene, int& processedNodes, int t
 
     // 递归处理子节点
     for (unsigned i = 0; i < node->mNumChildren; i++) {
-        ProcNode(node->mChildren[i], scene, processedNodes, totalNodes);
+        ProcNode(node->mChildren[i], project, processedNodes, totalNodes);
     }
 }
 
-void ML::BuildSkeleton(const aiScene* scene) {
+void ML::BuildSkeleton(const aiScene* project) {
     auto& sk = m_owner->MutableSkeleton();
     sk.nodes.clear();
     sk.globalBind.clear();
@@ -206,7 +206,7 @@ void ML::BuildSkeleton(const aiScene* scene) {
     sk.skinRows.clear();
     sk.valid = false;
     m_nodeByName.clear();
-    if (!scene || !scene->mRootNode) return;
+    if (!project || !project->mRootNode) return;
 
     // 将Assimp节点树完整记录为骨架节点（保留层级与绑定姿势本地变换）
     std::function<void(aiNode*, int)> addNode = [&](aiNode* node, int parent) {
@@ -237,12 +237,12 @@ void ML::BuildSkeleton(const aiScene* scene) {
         }
         for (unsigned i = 0; i < node->mNumChildren; ++i) addNode(node->mChildren[i], idx);
     };
-    addNode(scene->mRootNode, -1);
+    addNode(project->mRootNode, -1);
 
     // 从网格骨骼读取逆绑定矩阵（同名骨骼在不同网格中共享同一节点）
     bool anyBone = false;
-    for (unsigned mi = 0; mi < scene->mNumMeshes; ++mi) {
-        const aiMesh* mesh = scene->mMeshes[mi];
+    for (unsigned mi = 0; mi < project->mNumMeshes; ++mi) {
+        const aiMesh* mesh = project->mMeshes[mi];
         for (unsigned bi = 0; bi < mesh->mNumBones; ++bi) {
             const aiBone* bone = mesh->mBones[bi];
             if (!bone) continue;
@@ -261,12 +261,12 @@ void ML::BuildSkeleton(const aiScene* scene) {
     }
 }
 
-void ML::BuildAnimations(const aiScene* scene) {
+void ML::BuildAnimations(const aiScene* project) {
     std::vector<AnimationClip> clips;
     const Skeleton& sk = m_owner->GetSkeleton();
-    if (scene) {
-        for (unsigned ai = 0; ai < scene->mNumAnimations; ++ai) {
-            const aiAnimation* a = scene->mAnimations[ai];
+    if (project) {
+        for (unsigned ai = 0; ai < project->mNumAnimations; ++ai) {
+            const aiAnimation* a = project->mAnimations[ai];
             if (!a) continue;
             AnimationClip clip;
             clip.name = (a->mName.length > 0) ? a->mName.C_Str() : ("Animation" + std::to_string(ai));
@@ -360,7 +360,7 @@ void ML::BuildAnimations(const aiScene* scene) {
     m_owner->SetAnimations(std::move(clips));
 }
 
-Mesh ML::ProcMesh(aiMesh* mesh, const aiScene* scene) {
+Mesh ML::ProcMesh(aiMesh* mesh, const aiScene* project) {
     VertexArray vertices;
     UnsignedArray indices;
     TexPtrArray textures;
@@ -482,7 +482,7 @@ Mesh ML::ProcMesh(aiMesh* mesh, const aiScene* scene) {
 
     // 处理材质
     if (mesh->mMaterialIndex >= 0) {
-        MaL::ProcMaterial(&mesh, &scene, textures, true);
+        MaL::ProcMaterial(&mesh, &project, textures, true);
         // 去重处理
         std::unordered_map<string, TexturePtr> unique_tex;
         for (auto& tex : textures) {
@@ -496,13 +496,13 @@ Mesh ML::ProcMesh(aiMesh* mesh, const aiScene* scene) {
         textures.clear();
         for (auto& [path, tex] : unique_tex) textures.push_back(tex);
     } else {
-        std::cerr << "无效材质索引: " << mesh->mMaterialIndex << "/" << scene->mNumMaterials << std::endl;
+        std::cerr << "无效材质索引: " << mesh->mMaterialIndex << "/" << project->mNumMaterials << std::endl;
     }
 
     // 处理材质
     MaterialPtr material = nullptr;
     if (mesh->mMaterialIndex >= 0) {
-        aiMaterial* aiMat = scene->mMaterials[mesh->mMaterialIndex];
+        aiMaterial* aiMat = project->mMaterials[mesh->mMaterialIndex];
         material = MaL::CreateMaterial(aiMat, &textures);
     }
 

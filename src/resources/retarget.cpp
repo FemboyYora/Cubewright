@@ -91,8 +91,8 @@ struct SourceClipData {
         duration = 0.0f;
 
         Assimp::Importer importer;
-        const aiScene* scene = importer.ReadFile(path, aiProcess_ValidateDataStructure);
-        if (!scene || !scene->mRootNode || scene->mNumAnimations == 0) return false;
+        const aiScene* project = importer.ReadFile(path, aiProcess_ValidateDataStructure);
+        if (!project || !project->mRootNode || project->mNumAnimations == 0) return false;
 
         std::function<void(aiNode*, int)> addNode = [&](aiNode* node, int parent) {
             const int idx = static_cast<int>(nodes.size());
@@ -109,9 +109,9 @@ struct SourceClipData {
             if (byName.find(n.name) == byName.end()) byName.emplace(n.name, idx);
             for (unsigned i = 0; i < node->mNumChildren; ++i) addNode(node->mChildren[i], idx);
         };
-        addNode(scene->mRootNode, -1);
+        addNode(project->mRootNode, -1);
 
-        const aiAnimation* anim = scene->mAnimations[0];
+        const aiAnimation* anim = project->mAnimations[0];
         if (!anim) return false;
         const double ticks = (anim->mTicksPerSecond > 1e-6) ? anim->mTicksPerSecond : 30.0;
         duration = static_cast<float>(anim->mDuration / ticks);

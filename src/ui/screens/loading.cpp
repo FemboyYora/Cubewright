@@ -4,7 +4,7 @@
 #include "scripting/script_system.h"
 #include "ui/screens/loading.h"
 #include "ui/main_menu/panel.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "loaders/model_initer.h"
 #include "loaders/font.h"
 #include "utils/font_defines.h"
@@ -21,7 +21,7 @@ namespace Cubewright::UI {
 // 加载收尾/预热子阶段（逐帧推进一个耗时步骤，保持进度条刷新与事件响应）
 static int s_phaseStep = 0;
 static int s_warmupFrames = 0;
-static Scenes::Scene* s_warmupScene = nullptr;
+static Projects::Project* s_warmupProject = nullptr;
 
 void LoadingScreen::Init() {
     if (s_Inited) return;
@@ -43,16 +43,16 @@ void LoadingScreen::Cleanup() {
 
 // 只登记请求，不执行任何加载工作。真正的工作在Tick里逐帧推进，
 // 这样当前帧的UI能正常结束，窗口不会进入“未响应”。
-void LoadingScreen::RequestSwitch(const string& sceneID, bool fromMainMenu) {
+void LoadingScreen::RequestSwitch(const string& projectID, bool fromMainMenu) {
     if (s_isLoading) return; // 加载中再次点击一律忽略
-    s_targetSceneID = sceneID;
+    s_targetProjectID = projectID;
     s_fromMainMenu = fromMainMenu;
     s_progress = 0.0f;
     s_isLoading = true;
     s_phase = Phase::Prepare;
     s_phaseStep = 0;
     s_warmupFrames = 0;
-    s_warmupScene = nullptr;
+    s_warmupProject = nullptr;
 }
 
 void LoadingScreen::Abort() {
@@ -61,7 +61,7 @@ void LoadingScreen::Abort() {
     s_phase = Phase::Idle;
     s_phaseStep = 0;
     s_warmupFrames = 0;
-    s_warmupScene = nullptr;
+    s_warmupProject = nullptr;
 }
 
 // 完成加载：恢复交互状态并收起加载界面
@@ -71,16 +71,16 @@ static void FinishLoading() {
     } else if (INPUTS::s_isEditMode) {
         // 场景内切换（如编辑面板的“切换场景”）成功后，自动关闭编辑面板并恢复鼠标锁定
         INPUTS::s_isEditMode = false;
-        glfwSetInputMode(WINDOW::GetWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        INPUTS::SetCursorMode(INPUTS::CursorMode::Captured);
     }
     // 场景模型/灯光/预制体已就绪：启动场景Lua脚本（on_start）
-    Scripting::ScriptSystem::StartScene(Scenes::Library().Current(), UI::LoadingScreen::s_fromMainMenu);
+    Scripting::ScriptSystem::StartProject(Projects::Library().Current(), UI::LoadingScreen::s_fromMainMenu);
     UI::LoadingScreen::s_progress = 1.0f;
     UI::LoadingScreen::s_isLoading = false;
     UI::LoadingScreen::s_phase = UI::LoadingScreen::Phase::Idle;
     s_phaseStep = 0;
     s_warmupFrames = 0;
-    s_warmupScene = nullptr;
+    s_warmupProject = nullptr;
 }
 
 void LoadingScreen::Tick() {
@@ -89,7 +89,7 @@ void LoadingScreen::Tick() {
     try {
         switch (s_phase) {
         case Phase::Prepare: {
-            if (!Scenes::Library().PrepareScene(s_targetSceneID)) {
+            if (!Projects::Library().PrepareProject(s_targetProjectID)) {
                 Abort();
                 return;
             }
@@ -116,28 +116,28 @@ void LoadingScreen::Tick() {
                 s_progress = std::max(s_progress, 0.96f);
                 s_phaseStep = 1;
             } else if (s_phaseStep == 1) {
-                if (auto* scene = Scenes::Library().Current()) {
+                if (auto* project = Projects::Library().Current()) {
                     Prefabs::ClearInstances();
-                    Prefabs::ResetCameraForScene(scene->GetSceneInfo().resourcePath, Camera::GetCamera());
+                    Prefabs::ResetCameraForProject(project->GetProjectInfo().resourcePath, Camera::GetCamera());
                 }
                 s_progress = std::max(s_progress, 0.965f);
                 s_phaseStep = 2;
             } else if (s_phaseStep == 2) {
-                if (auto* scene = Scenes::Library().Current()) {
-                    Prefabs::LoadSceneState(scene->GetSceneInfo().resourcePath);
+                if (auto* project = Projects::Library().Current()) {
+                    Prefabs::LoadProjectState(project->GetProjectInfo().resourcePath);
                 }
                 s_progress = std::max(s_progress, 0.97f);
                 s_phaseStep = 3;
             } else {
                 // 进入预热阶段（仅路径追踪需要；光栅化/混合直接完成）
-                s_warmupScene = nullptr;
+                s_warmupProject = nullptr;
                 RT::PathTracer::ResetPrewarm();
                 if (RT_PATH_TRACING) {
-                    s_warmupScene = Scenes::Library().Current();
+                    s_warmupProject = Projects::Library().Current();
                 }
                 s_warmupFrames = 0;
                 s_phaseStep = 0;
-                if (s_warmupScene) {
+                if (s_warmupProject) {
                     s_progress = std::max(s_progress, 0.975f);
                     s_phase = Phase::Warmup;
                 } else {
@@ -148,7 +148,7 @@ void LoadingScreen::Tick() {
         }
         case Phase::Warmup: {
             bool done = false;
-            if (!s_warmupScene || s_warmupScene != Scenes::Library().Current()) {
+            if (!s_warmupProject || s_warmupProject != Projects::Library().Current()) {
                 done = true;
             } else if (s_phaseStep == 0) {
                 // 1)创建路径追踪计算管线/描述符/图像+NRD实例（几十毫秒）
@@ -158,7 +158,7 @@ void LoadingScreen::Tick() {
             } else if (s_phaseStep == 1) {
                 // 2)推进预制体实例放置后的动态场景重建（IO线程重建、主线程上传，可跨多帧）
                 ++s_warmupFrames;
-                if (s_warmupScene->GetGeometryUpdater().TickForLoad() || s_warmupFrames > 1200) {
+                if (s_warmupProject->GetGeometryUpdater().TickForLoad() || s_warmupFrames > 1200) {
                     s_progress = std::max(s_progress, 0.985f);
                     s_phaseStep = 2;
                 }
@@ -168,7 +168,7 @@ void LoadingScreen::Tick() {
                     s_phaseStep = 3;
                 } else {
                     const float p = RT::PathTracer::PrewarmTexturesStep(
-                        s_warmupScene->GetGeometryUpdater().Geometry());
+                        s_warmupProject->GetGeometryUpdater().Geometry());
                     s_progress = std::max(s_progress, 0.985f + 0.014f * std::clamp(p, 0.0f, 1.0f));
                     if (p >= 1.0f) s_phaseStep = 3;
                 }
@@ -212,7 +212,7 @@ void LoadingScreen::RenderFullscreen() {
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(io.DisplaySize);
 
-    if (ImGui::Begin("##SceneLoadingScreen", nullptr, kOverlayFlags)) {
+    if (ImGui::Begin("##ProjectLoadingScreen", nullptr, kOverlayFlags)) {
         // 这里再画一层不透明深色底，保证加载画面为纯色（不受旧场景残留影响）
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0.0f, 0.0f), io.DisplaySize, ImColor(0.08f, 0.08f, 0.09f, 1.0f));

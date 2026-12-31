@@ -5,7 +5,7 @@
 #include "resources/model_registry.h"
 #include "resources/material.h"
 #include "loaders/model.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "utils/defines.h"
 #include "graphics/vk.h"
 #include <cstdlib>
@@ -179,8 +179,8 @@ bool HasPendingModelUnloads() {
 void ProcessDeferredModelUnloads() {
     if (g_PendingModelUnloads.empty()) return;
     // IO线程若仍在读取该模型几何，延后到任务结束帧再释放；避免在点击卸载时阻塞主线程
-    if (auto* scene = Scenes::Library().Current()) {
-        if (scene->GetGeometryUpdater().HasInFlight()) return;
+    if (auto* project = Projects::Library().Current()) {
+        if (project->GetGeometryUpdater().HasInFlight()) return;
     }
     std::vector<Model*> pending;
     pending.swap(g_PendingModelUnloads);

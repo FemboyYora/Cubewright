@@ -3,7 +3,7 @@
 #include "pch.h"
 #include "main/init.h"
 #include "main/global_variables.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "prefabs/light_loader.h"
@@ -14,7 +14,7 @@
 #include "graphics/ray_tracing/render.h"
 #include "graphics/ray_tracing/path_tracer.h"
 #include "graphics/vk.h"
-#include "scenes/scene_importer.h"
+#include "projects/project_importer.h"
 #include "utils/defines.h"
 #include <cctype>
 
@@ -40,37 +40,47 @@ void ShowFatalMessage(const char* detail) {
 }
 }  // namespace
 
-// 启动时直接打开.cwscene：匹配已注册场景目录，否则作为场景包导入后进入
-void ResolveStartupSceneFile() {
-    if (CLI_OPEN_SCENE_FILE.empty() || !CLI_SCENE_ID.empty()) return;
+// 启动时直接打开.cwproj：匹配已注册项目目录，否则作为项目包导入后进入
+void ResolveStartupProjectFile() {
+    if (CLI_OPEN_PROJECT_FILE.empty() || !CLI_PROJECT_ID.empty()) return;
     std::error_code ec;
-    fs::path filePath = fs::weakly_canonical(fs::path(CLI_OPEN_SCENE_FILE), ec);
-    if (ec || filePath.empty()) filePath = fs::absolute(fs::path(CLI_OPEN_SCENE_FILE), ec).lexically_normal();
+    fs::path filePath = fs::weakly_canonical(fs::path(CLI_OPEN_PROJECT_FILE), ec);
+    if (ec || filePath.empty()) filePath = fs::absolute(fs::path(CLI_OPEN_PROJECT_FILE), ec).lexically_normal();
     if (!fs::is_regular_file(filePath, ec) || ec) {
-        std::cerr << "[CLI] 场景文件不存在: " << CLI_OPEN_SCENE_FILE << std::endl;
+        std::cerr << "[CLI] 项目文件不存在: " << CLI_OPEN_PROJECT_FILE << std::endl;
         return;
     }
-    const fs::path sceneDir = filePath.parent_path();
-    for (const auto& [key, scene] : Scenes::Library().All()) {
-        if (!scene) continue;
+    const fs::path projectDir = filePath.parent_path();
+    // Windows路径比较需忽略大小写（盘符/目录名大小写可能不一致）
+    auto normKey = [](const fs::path& p) {
+        std::string keyStr = p.lexically_normal().generic_string();
+#ifdef _WIN32
+        for (char& c : keyStr) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+        while (keyStr.size() > 1 && keyStr.back() == '/') keyStr.pop_back();
+        return keyStr;
+    };
+    const string fileDirKey = normKey(projectDir);
+    for (const auto& [key, project] : Projects::Library().All()) {
+        if (!project) continue;
         std::error_code dirEc;
-        const fs::path registered = fs::weakly_canonical(fs::path(scene->GetSceneInfo().resourcePath), dirEc);
-        if (!dirEc && registered == sceneDir) {
-            CLI_SCENE_ID = key;
-            std::cout << "[CLI] 打开场景文件: " << filePath.generic_string() << " -> 场景 " << key << std::endl;
+        const fs::path registered = fs::weakly_canonical(fs::path(project->GetProjectInfo().resourcePath), dirEc);
+        if (!dirEc && normKey(registered) == fileDirKey) {
+            CLI_PROJECT_ID = key;
+            std::cout << "[CLI] 打开项目文件: " << filePath.generic_string() << " -> 项目 " << key << std::endl;
             return;
         }
     }
-    // 场景文件不在resources/scenes内：按场景包导入后载入
-    Scenes::SceneImportResult result;
+    // 项目文件不在项目根目录内：按项目包导入后载入
+    Projects::ProjectImportResult result;
     std::string err;
-    if (Scenes::ImportScenePackage(filePath.string(), SCENE_CONF_PATH, result, err) && !result.sceneId.empty()) {
-        Scenes::Library().Load(SCENE_CONF_PATH);
-        CLI_SCENE_ID = result.sceneId;
-        std::cout << "[CLI] 已导入并打开场景文件: " << filePath.generic_string()
-                  << " -> 场景 " << result.sceneId << std::endl;
+    if (Projects::ImportProjectPackage(filePath.string(), PROJECT_DIR, result, err) && !result.projectId.empty()) {
+        Projects::Library().Load(PROJECT_DIR);
+        CLI_PROJECT_ID = result.projectId;
+        std::cout << "[CLI] 已导入并打开项目文件: " << filePath.generic_string()
+                  << " -> 项目 " << result.projectId << std::endl;
     } else {
-        std::cerr << "[CLI] 打开场景文件失败: " << (err.empty() ? filePath.generic_string() : err) << std::endl;
+        std::cerr << "[CLI] 打开项目文件失败: " << (err.empty() ? filePath.generic_string() : err) << std::endl;
     }
 }
 
@@ -109,11 +119,12 @@ GLFWwindow* Init(int argc, char* argv[]) {
     INPUTS::RebuildKeyMappings();
     // 载入持久化的设置（在参数解析之后，让-sync等命令行参数仍能覆盖）
     Settings::Load();
+    Settings::ApplyProjects();   // 先同步项目根目录，再扫描项目列表
     // 按配置中保存的语言代码加载（支持重启后保持语言切换结果）
     Lang::Load(Settings::Data().language);
 
-    Scenes::Library().Load();   // 扫描并加载场景配置
-    ResolveStartupSceneFile();  // 双击.cwscene启动时自动进入对应场景
+    Projects::Library().Load();   // 扫描并加载场景配置
+    ResolveStartupProjectFile();  // 双击.cwproj启动时自动进入对应项目
     UI::Init();                 // GUI（创建ImGui上下文、字体与主题）
     if (!VK::InitImGuiBackend()) {
         std::cerr << "[INITER_ERROR] ImGui Vulkan后端初始化失败" << std::endl;
@@ -145,15 +156,15 @@ void parsing_arguments(int argc, char* argv[]) {
         if(arg == "-debug1") DEBUG_INFO_LV = 1; // 调试信息详细等级:1
         if(arg == "-debug2") DEBUG_INFO_LV = 2; // 调试信息详细等级:2
         if(arg == "-nolod") DEBUG_LOD_ENABLED = false; // 关闭LOD（性能对比用）
-        // 自动化：-scene <id>直接进入场景；-cam x y z yaw pitch覆盖相机；
+        // 自动化：-project <id>直接进入项目；-cam x y z yaw pitch覆盖相机；
         // -frames <N>加载完成后等待N帧；-shot <png路径> 截图保存后退出
-        if (arg == "-scene" && i + 1 < argc) CLI_SCENE_ID = argv[++i];
+        if (arg == "-project" && i + 1 < argc) CLI_PROJECT_ID = argv[++i];
         if (!arg.empty() && arg[0] != '-') {
-            // 双击.cwscene文件关联启动：文件路径作为普通参数传入
+            // 双击.cwproj文件关联启动：文件路径作为普通参数传入
             string lower = arg;
             for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (lower.size() > 8 && lower.rfind(".cwscene") == lower.size() - 8) {
-                CLI_OPEN_SCENE_FILE = arg;
+            if (lower.size() > 7 && lower.rfind(".cwproj") == lower.size() - 7) {
+                CLI_OPEN_PROJECT_FILE = arg;
             }
         }
         if (arg == "-shot" && i + 1 < argc) CLI_SHOT_PATH = argv[++i];

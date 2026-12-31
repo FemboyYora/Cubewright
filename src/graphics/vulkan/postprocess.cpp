@@ -216,9 +216,9 @@ bool ComputeBloom(VkImageView sourceView, int width, int height, const DisplaySe
     return true;
 }
 
-bool PrepareHybridComposite(VkImageView sceneView, VkImageView occlusionView,
+bool PrepareHybridComposite(VkImageView colorSourceView, VkImageView occlusionView,
                             int width, int height, float shadowStrength, float aoStrength) {
-    if (!g || !g->frameActive || sceneView == VK_NULL_HANDLE || occlusionView == VK_NULL_HANDLE)
+    if (!g || !g->frameActive || colorSourceView == VK_NULL_HANDLE || occlusionView == VK_NULL_HANDLE)
         return false;
     if (!EnsurePostTarget(width, height)) return false;
     if (g->pipeHybrid == VK_NULL_HANDLE || g->setHybrid == VK_NULL_HANDLE) return false;
@@ -239,7 +239,7 @@ bool PrepareHybridComposite(VkImageView sceneView, VkImageView occlusionView,
     BeginRendering(cmd, t.colorView, VK_NULL_HANDLE, static_cast<uint32_t>(width),
                    static_cast<uint32_t>(height), clear, false, false);
 
-    WriteSampledImage(g->setHybrid, 0, sceneView, g->samplerLinearClamp);
+    WriteSampledImage(g->setHybrid, 0, colorSourceView, g->samplerLinearClamp);
     WriteSampledImage(g->setHybrid, 1, occlusionView, g->samplerLinearClamp);
     struct HybridPc { float shadow; float ao; } pc{shadowStrength, aoStrength};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->pipeHybrid);

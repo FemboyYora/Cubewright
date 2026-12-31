@@ -1,12 +1,12 @@
-// src/ui/main_menu/scene_selection.cpp
+// src/ui/main_menu/project_selection.cpp
 // 主菜单-场景选择区：搜索框与场景卡片列表，支持按关键字过滤和选中场景。
 #include "pch.h"
 #include "graphics/vk.h"
-#include "ui/main_menu/scene_selection.h"
+#include "ui/main_menu/project_selection.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
 #include "loaders/texture.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "utils/graphic_drawing.inl"
 #include "ui/theme.h"
 #include "ui/widgets.h"
@@ -32,17 +32,17 @@ static string EllipsizeToWidth(const string& text, float maxWidth) {
     return out + ellipsis;
 }
 
-void SceneSelection::Render() {
+void ProjectSelection::Render() {
     // 左侧场景选择区域：加宽并上移，高度占满从起始位置到底栏上方的空间，允许滚动兜底
     const float panelHeight = ImGui::GetWindowHeight() * (1.0f - PANEL_TOP_RATIO) - US::S(80.0f);
-    ImGui::BeginChild("SceneSelection",
+    ImGui::BeginChild("ProjectSelection",
         ImVec2(
             ImGui::GetWindowWidth() * SELECTION_WIDTH_RATIO,
             panelHeight
         ), true
     );
     
-    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.00f), (string(ICON_FA_FOLDER_OPEN " ") + L("menu.select_scene")).c_str());
+    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.00f), (string(ICON_FA_FOLDER_OPEN " ") + L("menu.select_project")).c_str());
     ImGui::Separator();
     ImGui::Spacing();
     
@@ -50,20 +50,20 @@ void SceneSelection::Render() {
     static char search[128] = "";
     ImGui::SetNextItemWidth(-1);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, Theme::SearchBg());
-    ImGui::InputTextWithHint("##Search", L("menu.search_scene").c_str(), search, IM_ARRAYSIZE(search));
+    ImGui::InputTextWithHint("##Search", L("menu.search_project").c_str(), search, IM_ARRAYSIZE(search));
     ImGui::PopStyleColor();
     ImGui::Spacing();
 
     // 使用MainMenuBase中的场景列表
-    auto& sceneList = MainMenuBase::m_sceneList;
+    auto& projectList = MainMenuBase::m_projectList;
 
-    // 按搜索词过滤，保存原始索引，保证选中映射(m_selectedScene)不因过滤而错位。
+    // 按搜索词过滤，保存原始索引，保证选中映射(m_selectedProject)不因过滤而错位。
     // 大小写不敏感子串匹配；同时匹配名称/描述/作者/路径，中文按UTF-8字节子串匹配。
     std::vector<int> matched;
-    matched.reserve(sceneList.size());
+    matched.reserve(projectList.size());
     const string keyword = Utils::ToLower(string(search));
-    for (int i = 0; i < static_cast<int>(sceneList.size()); ++i) {
-        const SceneItem& s = sceneList[i];
+    for (int i = 0; i < static_cast<int>(projectList.size()); ++i) {
+        const ProjectItem& s = projectList[i];
         if (keyword.empty()
             || Utils::ToLower(s.name).find(keyword) != string::npos
             || Utils::ToLower(s.description).find(keyword) != string::npos
@@ -74,7 +74,7 @@ void SceneSelection::Render() {
     }
 
     if (matched.empty()) {
-        ImGui::TextDisabled("%s", L("menu.no_scene_found").c_str());
+        ImGui::TextDisabled("%s", L("menu.no_project_found").c_str());
         ImGui::EndChild();
         return;
     }
@@ -100,7 +100,7 @@ void SceneSelection::Render() {
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, US::S(CARD_SPACING_X, CARD_SPACING_Y));
 
     // FixedFit：列宽由卡片宽度决定，cardW已按面板可用宽收敛，不会溢出被裁剪
-    if (ImGui::BeginTable("SceneGrid", cols, ImGuiTableFlags_SizingFixedFit)) {
+    if (ImGui::BeginTable("ProjectGrid", cols, ImGuiTableFlags_SizingFixedFit)) {
         for (int slot = 0; slot < static_cast<int>(matched.size()); ++slot) {
             const int col = slot % cols;
             if (col == 0) ImGui::TableNextRow();
@@ -111,7 +111,7 @@ void SceneSelection::Render() {
 
             // 用原始索引作为卡片id，保持与预览面板的选中映射一致
             const int originalIndex = matched[slot];
-            SceneCard(sceneList[originalIndex], originalIndex, cardW, cardH);
+            ProjectCard(projectList[originalIndex], originalIndex, cardW, cardH);
 
             ImGui::Dummy(US::S(0.0f, CARD_SPACING_Y / 4));
         }
@@ -122,8 +122,8 @@ void SceneSelection::Render() {
     ImGui::EndChild();
 }
 
-void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, float height) {
-    bool isSelected = (m_selectedScene == id);
+void ProjectSelection::ProjectCard(const ProjectItem& project, int id, float width, float height) {
+    bool isSelected = (m_selectedProject == id);
     ImGui::PushID(id);
     
     // 获取当前绘制位置
@@ -132,7 +132,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     
     // 不可见按钮（覆盖整个卡片区域）
     if (ImGui::InvisibleButton("##card", card_size)) {
-        m_selectedScene = id;
+        m_selectedProject = id;
     }
     
     // 绘制卡片背景
@@ -160,7 +160,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     }
     
     // 预览图：存在时绘制图片，缺失时绘制纯色背景与居中的图片占位图标
-    const bool hasPreview = scene.preview && scene.preview->State.load() == Texture::LoadState::Ready;
+    const bool hasPreview = project.preview && project.preview->State.load() == Texture::LoadState::Ready;
 
     // 计算预览图位置（居中）
     float imageSize = std::min(width * 0.8f, height * 0.6f);
@@ -169,7 +169,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     const float imgPad = US::S(5.0f);
 
     if (hasPreview) {
-        const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
+        const uint64_t texID = VK::GetImGuiTextureId(project.preview->ID.load());
         ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
 
         // 绘制预览图背景
@@ -199,7 +199,7 @@ void SceneSelection::SceneCard(const SceneItem& scene, int id, float width, floa
     // 场景名称（居中；过长时截断并追加省略号，避免文字与底衬超出卡片）
     ImGui::PushFont(FL::GetDefaultFont(), 0.0f);
     const float nameMaxWidth = std::max(width - US::S(30.0f), US::S(24.0f));
-    const string displayName = EllipsizeToWidth(DisplayText(scene.name), nameMaxWidth);
+    const string displayName = EllipsizeToWidth(DisplayText(project.name), nameMaxWidth);
     ImVec2 text_size = ImGui::CalcTextSize(displayName.c_str());
     float text_pos_x = p.x + (width - text_size.x) * 0.5f;
     float text_pos_y = p.y + height - text_size.y - US::S(15.0f);

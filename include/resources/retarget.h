@@ -10,7 +10,7 @@ namespace Cubewright::Retarget {
 
 // 从指定的动画集清单（JSON）烘焙目标骨架的人形动画。
 // manifestPath可以是全局resources/animations/ 下的清单，也可以是场景局部
-// resources/scenes/<场景>/animations/ 下的清单；清单内clip/参考剪辑路径相对清单所在目录，
+// 项目根目录/<场景>/animations/ 下的清单；清单内clip/参考剪辑路径相对清单所在目录，
 // 映射表优先使用清单同目录/上级目录的humanoid_map.json，其次全局resources/animations/。
 // 成功时把烘焙后的剪辑追加到outClips并返回true；目标骨架不匹配或资源缺失/无效时
 // 返回false（outClips不被修改）。仅读文件。

@@ -68,13 +68,13 @@ const std::vector<PresetEntry>& AllPresets();
 bool PlacePreset(const PresetEntry& entry, const PresetParams& params, class Camera* camera,
                  ::Cubewright::Model* preloadedModel = nullptr, bool asyncCustomModel = true);
 
-// 场景文件（.cwscene的prefabs[]）中的自定义模型预制体预加载描述（加载阶段与场景模型并行异步加载）
+// 场景文件（.cwproj的prefabs[]）中的自定义模型预制体预加载描述（加载阶段与场景模型并行异步加载）
 struct CustomPrefabPreload {
     string key;               // 匹配存档条目的键
     string modelPath;         // 模型文件完整路径
     Utils::ModelConfig config;
 };
-std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& sceneDir);
+std::vector<CustomPrefabPreload> CollectCustomPrefabLoads(const string& projectDir);
 
 // 最近放置的对象（供“应用设置”修改）。放置时自动记录。
 // 一个handle对应一个已放置实例；类型与PresetEntry.type一致。
@@ -126,14 +126,14 @@ bool TeleportInstanceToCamera(size_t index, Camera* camera);
 // 传送相机到实例位置
 bool TeleportCameraToInstance(size_t index, Camera* camera);
 
-// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到<sceneDir>/<目录名>.cwscene（models[]/prefabs[]）
-bool SaveSceneState(const string& sceneDir);
+// 场景编辑状态持久化：保存当前所有模型变换+预制体实例到<projectDir>/<目录名>.cwproj（models[]/prefabs[]）
+bool SaveProjectState(const string& projectDir);
 // 载入场景编辑状态：恢复场景文件models[]的变换并按prefabs[]重建预制体实例（场景基础资源加载后调用）
-bool LoadSceneState(const string& sceneDir);
+bool LoadProjectState(const string& projectDir);
 // 场景是否有未保存的改动
-bool IsSceneDirty();
-void MarkSceneDirty(bool dirty = true);
+bool IsProjectDirty();
+void MarkProjectDirty(bool dirty = true);
 // 读取场景文件defaults.camera并重置相机到初始视角
-bool ResetCameraForScene(const string& sceneDir, Camera* camera);
+bool ResetCameraForProject(const string& projectDir, Camera* camera);
 
 } // namespace Cubewright::Prefabs

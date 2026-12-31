@@ -65,7 +65,7 @@ void TLASBuffer::Release() {
     m_triangleCount = 0;
 }
 
-void TLASBuffer::Upload(const SceneTLAS& tlas) {
+void TLASBuffer::Upload(const GeometryTLAS& tlas) {
     // ----------0.快照切换分析：与上一次上传的实例快照逐项匹配（动态物体运动向量+历史重置策略）----------
     // 实例集合、顺序与几何区间全部一致→纯刚体变换：每个实例记录prevFromCur=M_prev*inverse(M_cur)；
     // 否则（首次/增删实例/几何或材质重建）→刚体标志为false，所有矩阵退回单位阵，路径追踪侧做全屏历史重置。

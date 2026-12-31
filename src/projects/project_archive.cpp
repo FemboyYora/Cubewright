@@ -1,13 +1,13 @@
-// src/scenes/scene_archive.cpp
-// 场景存档解析：读取 <目录名>.cwscene（cubewright.cwscene/1）并做字段级校验。
+// src/projects/project_archive.cpp
+// 项目存档解析：读取 <目录名>.cwproj（cubewright.cwproj/1）并做字段级校验。
 // 所有错误/警告均携带 文件+ JSON路径（如"$.models[0].path"），便于直接定位坏数据。
 #include "pch.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_archive.h"
 #include "utils/defines.h"
 
 namespace fs = std::filesystem;
 
-namespace Cubewright::Scenes {
+namespace Cubewright::Projects {
 
 namespace {
 
@@ -30,7 +30,7 @@ std::string JoinIndex(const std::string& base, size_t i) {
 }
 
 struct Ctx {
-    SceneArchive& a;
+    ProjectArchive& a;
     std::string file;
     bool ok = true;
 
@@ -195,7 +195,7 @@ bool ValidateId(Ctx& c, const std::string& id, const std::string& path,
         return false;
     }
     if (!used.insert(id).second) {
-        c.err(path, "id \"" + id + "\" 重复（同一场景内所有对象 id 必须唯一）");
+        c.err(path, "id \"" + id + "\" 重复（同一项目内所有对象 id 必须唯一）");
         return false;
     }
     return true;
@@ -216,7 +216,7 @@ bool ValidateRelPath(Ctx& c, const json& obj, const char* key, std::string& out,
     std::replace(norm.begin(), norm.end(), '\\', '/');
     fs::path p(norm);
     if (p.is_absolute() || p.has_root_name() || (!norm.empty() && norm[0] == '/')) {
-        c.err(path, "必须为相对于场景目录的路径，不能是绝对路径: \"" + raw + "\"");
+        c.err(path, "必须为相对于项目目录的路径，不能是绝对路径: \"" + raw + "\"");
         return false;
     }
     std::string joined;
@@ -224,7 +224,7 @@ bool ValidateRelPath(Ctx& c, const json& obj, const char* key, std::string& out,
         const std::string s = part.generic_string();
         if (s.empty() || s == ".") continue;
         if (s == "..") {
-            c.err(path, "路径不能越出场景目录（不允许 \"..\"）: \"" + raw + "\"");
+            c.err(path, "路径不能越出项目目录（不允许 \"..\"）: \"" + raw + "\"");
             return false;
         }
         if (!joined.empty()) joined += '/';
@@ -256,7 +256,7 @@ bool ReadJsonFile(Ctx& c, const fs::path& full, json& out) {
 }
 
 // 解析一个段落；若段落为{"$ref": "parts/xxx.json"}则从外部文件读取并切换错误文件名
-json ResolveSection(Ctx& c, const json& parent, const char* key, const string& sceneDir,
+json ResolveSection(Ctx& c, const json& parent, const char* key, const string& projectDir,
                     std::string& activeFile, const std::string& baseFile) {
     activeFile = baseFile;
     if (!parent.contains(key)) return json();
@@ -273,7 +273,7 @@ json ResolveSection(Ctx& c, const json& parent, const char* key, const string& s
         json out;
         activeFile = rel;
         c.file = rel;
-        if (!ReadJsonFile(c, fs::path(sceneDir) / rel, out)) {
+        if (!ReadJsonFile(c, fs::path(projectDir) / rel, out)) {
             activeFile = baseFile;
             c.file = baseFile;
             return json();
@@ -284,9 +284,9 @@ json ResolveSection(Ctx& c, const json& parent, const char* key, const string& s
 }
 
 // ------------------------------------------------------------------ manifest: meta / defaults
-void ParseMeta(Ctx& c, const json& root, SceneArchive& a) {
-    a.meta.id = a.sceneId;
-    a.meta.name = a.sceneId;
+void ParseMeta(Ctx& c, const json& root, ProjectArchive& a) {
+    a.meta.id = a.projectId;
+    a.meta.name = a.projectId;
     if (root.contains("id")) {
         std::string id;
         if (ReadString(c, root, "id", id, "$", true)) {
@@ -295,7 +295,7 @@ void ParseMeta(Ctx& c, const json& root, SceneArchive& a) {
             if (ValidateId(c, id, "$.id", dummy)) a.meta.id = id;
         }
     } else {
-        c.warn("$.id", "缺少 id，使用目录名 \"" + a.sceneId + "\"");
+        c.warn("$.id", "缺少 id，使用目录名 \"" + a.projectId + "\"");
     }
     if (!root.contains("meta")) {
         c.warn("$.meta", "缺少 meta，使用默认元数据");
@@ -327,7 +327,7 @@ void ParseMeta(Ctx& c, const json& root, SceneArchive& a) {
     }
 }
 
-void ParseDefaults(Ctx& c, const json& root, SceneArchive& a) {
+void ParseDefaults(Ctx& c, const json& root, ProjectArchive& a) {
     if (!root.contains("defaults")) return;
     const json& d = root["defaults"];
     if (!d.is_object()) {
@@ -384,7 +384,7 @@ void ParseDefaults(Ctx& c, const json& root, SceneArchive& a) {
 }
 
 // ------------------------------------------------------------------ manifest: models
-void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDir,
+void ParseModels(Ctx& c, const json& arr, ProjectArchive& a, const string& projectDir,
                  std::unordered_set<std::string>& used) {
     if (!arr.is_array()) {
         c.err("$.models", std::string("应为数组，实际为 ") + TypeName(arr));
@@ -403,7 +403,7 @@ void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDi
         if (!ReadString(c, o, "id", m.id, base, true)) continue;
         ValidateId(c, m.id, base + ".id", used);
         ReadString(c, o, "name", m.name, base, false, m.id);
-        ReadString(c, o, "type", m.type, base, false, "model.scene");
+        ReadString(c, o, "type", m.type, base, false, "model.project");
         ReadString(c, o, "description", m.description, base, false);
         ReadString(c, o, "prefab", m.prefab, base, false);
         if (!m.prefab.empty()) {
@@ -424,7 +424,7 @@ void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDi
             m.path = rel;
             // 模型文件不存在时只警告并跳过该模型：删掉某个模型文件夹不应让整个场景从场景列表消失
             std::error_code ec;
-            if (!fs::exists(fs::path(sceneDir) / rel, ec)) {
+            if (!fs::exists(fs::path(projectDir) / rel, ec)) {
                 c.warn(base + ".path", "模型文件不存在，已跳过该模型: " + rel);
                 continue;
             }
@@ -485,7 +485,7 @@ void ParseModels(Ctx& c, const json& arr, SceneArchive& a, const string& sceneDi
 }
 
 // ------------------------------------------------------------------ manifest: lights
-void ParseLights(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<std::string>& used) {
+void ParseLights(Ctx& c, const json& arr, ProjectArchive& a, std::unordered_set<std::string>& used) {
     if (!arr.is_array()) {
         c.err("$.lights", std::string("应为数组，实际为 ") + TypeName(arr));
         return;
@@ -635,7 +635,7 @@ void ParseLights(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<st
 }
 
 // ------------------------------------------------------------------ manifest: volumes
-void ParseVolumes(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<std::string>& used) {
+void ParseVolumes(Ctx& c, const json& arr, ProjectArchive& a, std::unordered_set<std::string>& used) {
     if (!arr.is_array()) {
         c.err("$.volumes", std::string("应为数组，实际为 ") + TypeName(arr));
         return;
@@ -678,7 +678,7 @@ void ParseVolumes(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<s
 }
 
 // ------------------------------------------------------------------ manifest: entities / prefabs / scripts
-void ParseEntities(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<std::string>& used) {
+void ParseEntities(Ctx& c, const json& arr, ProjectArchive& a, std::unordered_set<std::string>& used) {
     if (!arr.is_array()) {
         c.err("$.entities", std::string("应为数组，实际为 ") + TypeName(arr));
         return;
@@ -702,7 +702,7 @@ void ParseEntities(Ctx& c, const json& arr, SceneArchive& a, std::unordered_set<
     }
 }
 
-void ParsePrefabs(Ctx& c, const json& arr, SceneArchive& a) {
+void ParsePrefabs(Ctx& c, const json& arr, ProjectArchive& a) {
     if (!arr.is_array()) {
         c.err("$.prefabs", std::string("应为数组，实际为 ") + TypeName(arr));
         return;
@@ -725,7 +725,7 @@ void ParsePrefabs(Ctx& c, const json& arr, SceneArchive& a) {
                 if (id.empty()) {
                     c.err(base + ".id", "id 不能为空");
                 } else if (!prefabIds.insert(id).second) {
-                    c.err(base + ".id", "id \"" + id + "\" 重复（同一场景内预制体实例 id 必须唯一）");
+                    c.err(base + ".id", "id \"" + id + "\" 重复（同一项目内预制体实例 id 必须唯一）");
                 } else {
                     // 预制体实例id：字母开头，字母/数字/下划线/点（兼容历史大写id，如Horzie预设生成的id）
                     const bool firstOk = (id[0] >= 'a' && id[0] <= 'z') || (id[0] >= 'A' && id[0] <= 'Z');
@@ -746,7 +746,7 @@ void ParsePrefabs(Ctx& c, const json& arr, SceneArchive& a) {
     a.prefabs = std::move(out);
 }
 
-void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
+void ParseScripts(Ctx& c, const json& root, ProjectArchive& a) {
     if (!root.contains("scripts")) return;
     const json& s = root["scripts"];
     if (!s.is_object()) {
@@ -759,7 +759,7 @@ void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
         std::string rel;
         if (ValidateRelPath(c, s, "entry", rel, "$.scripts", true)) {
             std::error_code ec;
-            if (!fs::exists(fs::path(a.sceneDir) / rel, ec)) {
+            if (!fs::exists(fs::path(a.projectDir) / rel, ec)) {
                 c.warn("$.scripts.entry", "脚本文件不存在，已跳过该脚本: " + rel);
             }
         }
@@ -779,7 +779,7 @@ void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
                 std::string rel;
                 if (ValidateRelPath(c, tmp, "m", rel, mbase, true)) {
                     std::error_code ec;
-                    if (!fs::exists(fs::path(a.sceneDir) / rel, ec))
+                    if (!fs::exists(fs::path(a.projectDir) / rel, ec))
                         c.warn(mbase, "脚本文件不存在，已跳过该脚本: " + rel);
                 }
             }
@@ -788,13 +788,13 @@ void ParseScripts(Ctx& c, const json& root, SceneArchive& a) {
     a.scripts = s;
 }
 
-void ParseManifest(SceneArchive& a, const string& sceneDir) {
-    const string sceneFile = SceneFilePath(sceneDir);
-    const string sceneFileName = fs::path(sceneFile).filename().generic_string();
-    a.sourceFile = sceneFileName;
-    Ctx c{a, sceneFileName};
+void ParseManifest(ProjectArchive& a, const string& projectDir) {
+    const string projectFile = ProjectFilePath(projectDir);
+    const string projectFileName = fs::path(projectFile).filename().generic_string();
+    a.sourceFile = projectFileName;
+    Ctx c{a, projectFileName};
     json root;
-    if (!ReadJsonFile(c, fs::path(sceneFile), root)) return;
+    if (!ReadJsonFile(c, fs::path(projectFile), root)) return;
     if (!root.is_object()) {
         c.err("$", std::string("根节点应为对象，实际为 ") + TypeName(root));
         return;
@@ -803,17 +803,17 @@ void ParseManifest(SceneArchive& a, const string& sceneDir) {
     CheckKeys(c, root, "$", {"schema", "id", "meta", "defaults", "models", "lights", "volumes",
                              "entities", "prefabs", "scripts", "assets"});
 
-    // schema版本检查（场景文件统一使用cubewright.cwscene/1）
+    // schema版本检查（项目文件统一使用cubewright.cwproj/1）
     if (!root.contains("schema")) {
-        c.err("$.schema", "缺少必填字段（当前支持 \"cubewright.cwscene/1\"）");
+        c.err("$.schema", std::string("缺少必填字段（当前支持 \"") + PROJECT_SCHEMA + "\"）");
     } else if (!root["schema"].is_string()) {
         c.err("$.schema", std::string("应为字符串，实际为 ") + TypeName(root["schema"]));
     } else {
         a.schema = root["schema"].get<string>();
         const string& s = a.schema;
-        const bool ok = s == "cubewright.cwscene/1" ||
-                        (s.rfind("cubewright.cwscene/1", 0) == 0 && s.size() > 20 && s[20] == '.');
-        if (!ok) c.err("$.schema", "不支持的场景存档版本 \"" + s + "\"（当前支持 cubewright.cwscene/1）");
+        const string prefix = PROJECT_SCHEMA;
+        const bool ok = s == prefix || (s.rfind(prefix, 0) == 0 && s.size() > prefix.size() && s[prefix.size()] == '.');
+        if (!ok) c.err("$.schema", "不支持的项目文件版本 \"" + s + "\"（当前支持 " + std::string(PROJECT_SCHEMA) + "）");
     }
 
     // assets（资源文件列表）：可选，仅做类型校验，运行时加载不依赖它
@@ -837,34 +837,34 @@ void ParseManifest(SceneArchive& a, const string& sceneDir) {
 
     std::unordered_set<std::string> used;
     {
-        string f = sceneFileName;
-        const json sec = ResolveSection(c, root, "models", sceneDir, f, sceneFileName);
-        if (!sec.is_null()) ParseModels(c, sec, a, sceneDir, used);
-        c.file = sceneFileName;
+        string f = projectFileName;
+        const json sec = ResolveSection(c, root, "models", projectDir, f, projectFileName);
+        if (!sec.is_null()) ParseModels(c, sec, a, projectDir, used);
+        c.file = projectFileName;
     }
     {
-        string f = sceneFileName;
-        const json sec = ResolveSection(c, root, "lights", sceneDir, f, sceneFileName);
+        string f = projectFileName;
+        const json sec = ResolveSection(c, root, "lights", projectDir, f, projectFileName);
         if (!sec.is_null()) ParseLights(c, sec, a, used);
-        c.file = sceneFileName;
+        c.file = projectFileName;
     }
     {
-        string f = sceneFileName;
-        const json sec = ResolveSection(c, root, "volumes", sceneDir, f, sceneFileName);
+        string f = projectFileName;
+        const json sec = ResolveSection(c, root, "volumes", projectDir, f, projectFileName);
         if (!sec.is_null()) ParseVolumes(c, sec, a, used);
-        c.file = sceneFileName;
+        c.file = projectFileName;
     }
     {
-        string f = sceneFileName;
-        const json sec = ResolveSection(c, root, "entities", sceneDir, f, sceneFileName);
+        string f = projectFileName;
+        const json sec = ResolveSection(c, root, "entities", projectDir, f, projectFileName);
         if (!sec.is_null()) ParseEntities(c, sec, a, used);
-        c.file = sceneFileName;
+        c.file = projectFileName;
     }
     {
-        string f = sceneFileName;
-        const json sec = ResolveSection(c, root, "prefabs", sceneDir, f, sceneFileName);
+        string f = projectFileName;
+        const json sec = ResolveSection(c, root, "prefabs", projectDir, f, projectFileName);
         if (!sec.is_null()) ParsePrefabs(c, sec, a);
-        c.file = sceneFileName;
+        c.file = projectFileName;
     }
     ParseScripts(c, root, a);
     a.valid = a.errors.empty();
@@ -872,16 +872,16 @@ void ParseManifest(SceneArchive& a, const string& sceneDir) {
 
 } // namespace
 
-std::string SceneFilePath(const std::string& sceneDir) {
-    fs::path dir(sceneDir);
+std::string ProjectFilePath(const std::string& projectDir) {
+    fs::path dir(projectDir);
     dir = dir.lexically_normal();
     if (dir.filename().empty() && dir.has_parent_path()) dir = dir.parent_path();
     const string dirName = dir.filename().string();
-    const fs::path preferred = dir / (dirName + ".cwscene");
+    const fs::path preferred = dir / (dirName + PROJECT_FILE_EXT);
     std::error_code ec;
     if (fs::is_regular_file(preferred, ec) && !ec) return preferred.generic_string();
 
-    // 兼容场景目录内使用其它文件名的单个.cwscene
+    // 兼容项目目录内使用其它文件名的单个.cwproj
     std::vector<fs::path> found;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (ec) break;
@@ -889,7 +889,7 @@ std::string SceneFilePath(const std::string& sceneDir) {
         if (!entry.is_regular_file(fec) || fec) continue;
         string ext = entry.path().extension().string();
         for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (ext == ".cwscene") found.push_back(entry.path());
+        if (ext == ".cwproj") found.push_back(entry.path());
     }
     if (!found.empty()) {
         std::sort(found.begin(), found.end());
@@ -898,23 +898,23 @@ std::string SceneFilePath(const std::string& sceneDir) {
     return preferred.generic_string();
 }
 
-bool SaveSceneFile(const std::string& sceneDir, json& doc, std::string& error) {
+bool SaveProjectFile(const std::string& projectDir, json& doc, std::string& error) {
     error.clear();
     std::error_code ec;
-    fs::path dir(sceneDir);
+    fs::path dir(projectDir);
     dir = dir.lexically_normal();
     if (dir.filename().empty() && dir.has_parent_path()) dir = dir.parent_path();
     if (!fs::is_directory(dir, ec) || ec) {
-        error = "场景目录不存在: " + dir.generic_string();
+        error = "项目目录不存在: " + dir.generic_string();
         return false;
     }
     if (!doc.is_object()) {
-        error = "场景文档根节点应为 JSON 对象";
+        error = "项目文档根节点应为 JSON 对象";
         return false;
     }
-    doc["schema"] = "cubewright.cwscene/1";
+    doc["schema"] = PROJECT_SCHEMA;
 
-    // 刷新assets：场景目录内全部常规文件（排除场景文件自身/其它.cwscene）
+    // 刷新assets：项目目录内全部常规文件（排除项目文件自身/其它.cwproj）
     std::vector<string> assets;
     std::error_code itEc;
     for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, itEc);
@@ -924,7 +924,7 @@ bool SaveSceneFile(const std::string& sceneDir, json& doc, std::string& error) {
         const fs::path abs = it->path();
         string ext = abs.extension().string();
         for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (ext == ".cwscene") continue;
+        if (ext == ".cwproj") continue;
         std::error_code relEc;
         const fs::path rel = fs::relative(abs, dir, relEc);
         if (relEc || rel.empty()) continue;
@@ -937,52 +937,52 @@ bool SaveSceneFile(const std::string& sceneDir, json& doc, std::string& error) {
     for (const auto& a : assets) assetsJson.push_back(a);
     doc["assets"] = std::move(assetsJson);
 
-    const string filePath = SceneFilePath(sceneDir);
+    const string filePath = ProjectFilePath(projectDir);
     std::ofstream ofs(filePath, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
-        error = "无法写入场景文件: " + filePath;
+        error = "无法写入项目文件: " + filePath;
         return false;
     }
     ofs << doc.dump(2) << "\n";
     if (!ofs.good()) {
-        error = "写入场景文件失败: " + filePath;
+        error = "写入项目文件失败: " + filePath;
         return false;
     }
     return true;
 }
 
-std::shared_ptr<SceneArchive> SceneArchive::Load(const string& sceneDir) {
-    auto a = std::make_shared<SceneArchive>();
-    a->sceneDir = sceneDir;
-    a->sceneId = fs::path(sceneDir).filename().string();
-    a->meta.id = a->sceneId;
-    a->meta.name = a->sceneId;
+std::shared_ptr<ProjectArchive> ProjectArchive::Load(const string& projectDir) {
+    auto a = std::make_shared<ProjectArchive>();
+    a->projectDir = projectDir;
+    a->projectId = fs::path(projectDir).filename().string();
+    a->meta.id = a->projectId;
+    a->meta.name = a->projectId;
 
-    // 读取 <目录名>.cwscene（缺失/解析失败由errors给出：文件+ JSON路径）
-    ParseManifest(*a, sceneDir);
+    // 读取 <目录名>.cwproj（缺失/解析失败由errors给出：文件+ JSON路径）
+    ParseManifest(*a, projectDir);
     a->valid = a->errors.empty();
     return a;
 }
 
-const ArchiveModel* SceneArchive::FindModel(const string& id) const {
+const ArchiveModel* ProjectArchive::FindModel(const string& id) const {
     for (const auto& m : models) {
         if (m.id == id) return &m;
     }
     return nullptr;
 }
 
-const ArchiveLight* SceneArchive::FindLight(const string& id) const {
+const ArchiveLight* ProjectArchive::FindLight(const string& id) const {
     for (const auto& l : lights) {
         if (l.id == id) return &l;
     }
     return nullptr;
 }
 
-void SceneArchive::LogDiagnostics(const string& tag, std::ostream& os, bool includeWarnings) const {
+void ProjectArchive::LogDiagnostics(const string& tag, std::ostream& os, bool includeWarnings) const {
     for (const auto& e : errors) os << "[" << tag << "] 错误: " << e.ToString() << "\n";
     if (includeWarnings) {
         for (const auto& w : warnings) os << "[" << tag << "] 警告: " << w.ToString() << "\n";
     }
 }
 
-} // namespace Cubewright::Scenes
+} // namespace Cubewright::Projects

@@ -2,12 +2,16 @@
 // 光追灯光转换：把场景预制体灯光整理成GPU灯光列表（RTLight），并合成路径追踪的环境辐射（PathTracerEnv）。
 #include "pch.h"
 #include "graphics/ray_tracing/lights.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
 
 
 namespace Cubewright::RT {
 namespace {
+// 脚本环境天空覆盖（主线程读写）
+bool s_EnvOverrideEnabled = false;
+vec3 s_EnvOverrideSky(1.0f);
+vec3 s_EnvOverrideGround(0.3f);
 
 vec3 NormalizeOr(const vec3& v, const vec3& fallback) {
     const float len = glm::length(v);
@@ -17,12 +21,12 @@ vec3 NormalizeOr(const vec3& v, const vec3& fallback) {
 // 路径追踪的环境辐射需与光栅场景着色器一致：
 // night.slang用0.08缩放光源ambient（原值1.5过强，会把夜晚冲成白天），
 // generic.slang则用原值。从场景存档models[]首个模型的fragment shader判断（按路径缓存）。
-float AmbientScaleForScene(const string& resourcePath) {
+float AmbientScaleForProject(const string& resourcePath) {
     static std::unordered_map<string, float> cache;
     auto it = cache.find(resourcePath);
     if (it != cache.end()) return it->second;
     float scale = 1.0f;
-    if (const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(resourcePath)) {
+    if (const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(resourcePath)) {
         if (!archive->models.empty() && archive->models[0].fragmentShader.find("night") != string::npos) {
             scale = 0.08f;
         }
@@ -120,7 +124,7 @@ std::vector<RTLight> BuildLightList(
 PathTracerEnv BuildEnvironment(
     const std::vector<Prefabs::DirLight*>& dirLights,
     const std::vector<Prefabs::SkyLight*>& skyLights,
-    const string& sceneResourcePath) {
+    const string& projectResourcePath) {
     // 环境辐射取场景全局环境光：方向光ambient +天空光（漫射环境，经逃逸射线进入积分）
     vec3 ambient(0.0f);
     for (auto* light : dirLights) {
@@ -131,11 +135,26 @@ PathTracerEnv BuildEnvironment(
     }
     if (glm::dot(ambient, ambient) < 1e-6f) ambient = vec3(0.5f);
 
-    const float scale = AmbientScaleForScene(sceneResourcePath);
+    const float scale = AmbientScaleForProject(projectResourcePath);
     PathTracerEnv env;
     env.sky = ambient * scale;
     env.ground = ambient * scale * 0.3f;
     return env;
+}
+
+void SetEnvironmentOverride(bool enabled, const vec3& sky, float groundScale) {
+    s_EnvOverrideEnabled = enabled;
+    if (!enabled) return;
+    s_EnvOverrideSky = glm::max(sky, vec3(0.0f));
+    s_EnvOverrideGround = s_EnvOverrideSky * std::max(groundScale, 0.0f);
+}
+
+PathTracerEnv ApplyEnvironmentOverride(const PathTracerEnv& env) {
+    if (!s_EnvOverrideEnabled) return env;
+    PathTracerEnv out = env;
+    out.sky = s_EnvOverrideSky;
+    out.ground = s_EnvOverrideGround;
+    return out;
 }
 
 } // namespace Cubewright::RT

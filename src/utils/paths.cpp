@@ -6,6 +6,7 @@
 #include <cstdlib>
 #ifdef _WIN32
 #include <shellapi.h>
+#include <shlobj.h>
 #endif
 
 #if defined(__APPLE__)
@@ -133,6 +134,87 @@ std::string ResourcePath(const std::string& relativePath) {
     if (root.empty() || root == "." ) return rel;
     if (root.back() == '/') return root + rel;
     return root + "/" + rel;
+}
+
+namespace {
+std::string s_ProjectsOverride;
+std::string s_ProjectsDirCache;
+bool s_ProjectsDirDirty = true;
+
+std::string TrimPath(const std::string& raw) {
+    size_t b = raw.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    size_t e = raw.find_last_not_of(" \t\r\n");
+    return raw.substr(b, e - b + 1);
+}
+} // namespace
+
+std::string DocumentsDir() {
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH] = L"";
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL | CSIDL_FLAG_CREATE, nullptr, 0, buf)) && buf[0] != L'\0') {
+        const std::string utf8 = StringConvertor::Wstring_to_U8(buf);
+        if (!utf8.empty()) return NormalizePath(fs::path(utf8));
+    }
+#else
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return NormalizePath(fs::path(home) / "Documents");
+    }
+#endif
+    if (const char* profile = std::getenv("USERPROFILE"); profile && *profile) {
+        return NormalizePath(fs::path(profile) / "Documents");
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return NormalizePath(fs::path(home) / "Documents");
+    }
+    // 极端兜底：可执行文件所在目录
+    const std::string exeDir = ExecutableDir();
+    return exeDir.empty() ? NormalizePath(fs::current_path(ec)) : exeDir;
+}
+
+std::string UserDataDir() {
+    static const std::string dir = NormalizePath(fs::path(DocumentsDir()) / "Cubewright");
+    return dir;
+}
+
+std::string DefaultProjectsDir() {
+    static const std::string dir = NormalizePath(fs::path(UserDataDir()) / "Projects");
+    return dir;
+}
+
+void SetProjectsDirOverride(const std::string& dir) {
+    const std::string trimmed = TrimPath(dir);
+    s_ProjectsOverride = trimmed.empty() ? std::string() : NormalizePath(fs::path(trimmed));
+    s_ProjectsDirDirty = true;
+}
+
+const std::string& ProjectsDir() {
+    if (s_ProjectsDirDirty) {
+        s_ProjectsDirCache = s_ProjectsOverride.empty() ? DefaultProjectsDir() : s_ProjectsOverride;
+        s_ProjectsDirDirty = false;
+    }
+    return s_ProjectsDirCache;
+}
+
+bool EnsureUserDirs(std::string* error) {
+    std::error_code ec;
+    fs::create_directories(fs::path(ProjectsDir()), ec);
+    if (ec) {
+        if (error) *error = "无法创建项目目录: " + ProjectsDir();
+        return false;
+    }
+    ec.clear();
+    fs::create_directories(fs::path(SavesDir()), ec);
+    if (ec) {
+        if (error) *error = "无法创建存档目录: " + SavesDir();
+        return false;
+    }
+    return true;
+}
+
+std::string SavesDir() {
+    return NormalizePath(fs::path(UserDataDir()) / "Saves");
 }
 
 bool OpenDirectory(const std::string& dir) {

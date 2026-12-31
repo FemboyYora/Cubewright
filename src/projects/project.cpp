@@ -1,8 +1,8 @@
-// src/scenes/scene.cpp
+// src/projects/project.cpp
 // 运行时场景实现：场景初始化/清理、光源与模型增删，以及光栅/混合/路径追踪渲染模式的分派。
 #include "pch.h"
-#include "scenes/scene.h"
-#include "scenes/scene_archive.h"
+#include "projects/project.h"
+#include "projects/project_archive.h"
 #include "resources/model.h"
 #include "resources/model_registry.h"
 #include "loaders/model_initer.h"
@@ -22,7 +22,7 @@ extern bool RT_PATH_TRACING;
 extern bool RT_HYBRID;
 }
 
-namespace Cubewright::Scenes {
+namespace Cubewright::Projects {
 
 namespace {
 // 光栅/混合相机运动模糊的上一帧viewProj缓存（每场景切换时重置，避免切场景首帧拉丝）
@@ -40,8 +40,8 @@ void FillSunScreenUV(VK::DisplaySetup& display) {
 }
 } // namespace
 
-Scene::Scene(const SceneInfo& info) : m_info(info) {
-    // 参与介质体积来自场景文件（.cwscene）的volumes[]
+Project::Project(const ProjectInfo& info) : m_info(info) {
+    // 参与介质体积来自场景文件（.cwproj）的volumes[]
     if (info.archive) {
         m_volumes.reserve(info.archive->volumes.size());
         for (const auto& v : info.archive->volumes) {
@@ -56,9 +56,9 @@ Scene::Scene(const SceneInfo& info) : m_info(info) {
         }
     }
 }
-Scene::~Scene() = default;
+Project::~Project() = default;
 
-void Scene::Init() {
+void Project::Init() {
     s_lastAnimTime = std::chrono::steady_clock::now();
     s_hasAnimTime = true;
     for (auto* model : ModelRegistry::All()) {
@@ -81,7 +81,7 @@ void Scene::Init() {
     }
 }
 
-void Scene::Render(GLFWwindow* window, Camera* camera) {
+void Project::Render(GLFWwindow* window, Camera* camera) {
     // 骨骼动画/morph更新：每帧推进动画时间、采样混合姿势并生成CPU蒙皮帧（路径追踪与GPU蒙皮共享同一份姿势）
     const auto animNow = std::chrono::steady_clock::now();
     float animDt = 0.0f;
@@ -139,8 +139,8 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
     // 光追视图：BVH数据就绪时接管整个视口（ImGui仍在其上叠加）
     if (rtReady) {
         if (RT_PATH_TRACING) {
-            const RT::PathTracerEnv env =
-                RT::BuildEnvironment(m_dirLights, m_skyLights, m_info.resourcePath);
+            const RT::PathTracerEnv env = RT::ApplyEnvironmentOverride(
+                RT::BuildEnvironment(m_dirLights, m_skyLights, m_info.resourcePath));
             const std::vector<RT::RTLight> lights =
                 RT::BuildLightList(m_dirLights, m_pointLights, m_spotLights, m_areaLights);
             RT::PathTracer::Render(gpuGeometry, geometry, camera, env, lights, m_volumes);
@@ -155,9 +155,9 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
     // 单次光线追踪+混合渲染：光栅化先画到离屏场景通道，再合成为最终画面
     const bool doHybrid = RT_HYBRID && rtReady;
     if (doHybrid) {
-        RT::HybridRenderer::BeginScene(vw, vh);
+        RT::HybridRenderer::BeginProject(vw, vh);
     } else {
-        VK::BeginSceneRaster(vw, vh);
+        VK::BeginRasterPass(vw, vh);
     }
 
     // 渲染所有模型（传入全部光源，支持多光源）
@@ -181,12 +181,12 @@ void Scene::Render(GLFWwindow* window, Camera* camera) {
         RT::HybridRenderer::Composite(gpuGeometry, geometry, camera, env, lights, vw, vh, postCtx);
     } else {
         // 结束场景光栅化通道，并选择在帧末走统一后处理（景深/运动模糊/体积雾/Bloom/色调映射/镜头效果）
-        VK::EndSceneRaster();
+        VK::EndRasterPass();
         VK::PresentRaster(display, postCtx);
     }
 }
 
-void Scene::SyncInfoFromArchive() {
+void Project::SyncInfoFromArchive() {
     if (!m_info.archive) return;
     const ArchiveMeta& m = m_info.archive->meta;
     m_info.name = m.name;
@@ -195,11 +195,11 @@ void Scene::SyncInfoFromArchive() {
     m_info.previewImage = m.preview;
 }
 
-void Scene::Cleanup() {
+void Project::Cleanup() {
     // 先关闭场景脚本（on_shutdown期间模型仍有效），再复位玩家模式与销毁模型
     Scripting::ScriptSystem::Shutdown();
     // 退出玩家模式（角色/相机状态在模型销毁前复位，避免访问悬空模型）
-    Gameplay::PlayerController::OnSceneCleanup();
+    Gameplay::PlayerController::OnProjectCleanup();
     s_hasPrevViewProj = false;
     s_hasAnimTime = false;
     // 关键：卸载场景会销毁GPU仍可能引用的资源（光追SSBO、模型VBO/EBO、纹理缓存）。
@@ -242,15 +242,15 @@ void Scene::Cleanup() {
     TL::ClearCache();
 }
 
-void Scene::AddModel(::Cubewright::Model* model) { ModelRegistry::Add(model); }
+void Project::AddModel(::Cubewright::Model* model) { ModelRegistry::Add(model); }
 
-void Scene::AddDirLight(Prefabs::DirLight* light) { m_dirLights.push_back(light); ++m_lightCount; }
-void Scene::AddPointLight(Prefabs::PointLight* light) { m_pointLights.push_back(light); ++m_lightCount; }
-void Scene::AddSpotLight(Prefabs::SpotLight* light) { m_spotLights.push_back(light); ++m_lightCount; }
-void Scene::AddSkyLight(Prefabs::SkyLight* light) { m_skyLights.push_back(light); ++m_lightCount; }
-void Scene::AddAreaLight(Prefabs::AreaLight* light) { m_areaLights.push_back(light); ++m_lightCount; }
+void Project::AddDirLight(Prefabs::DirLight* light) { m_dirLights.push_back(light); ++m_lightCount; }
+void Project::AddPointLight(Prefabs::PointLight* light) { m_pointLights.push_back(light); ++m_lightCount; }
+void Project::AddSpotLight(Prefabs::SpotLight* light) { m_spotLights.push_back(light); ++m_lightCount; }
+void Project::AddSkyLight(Prefabs::SkyLight* light) { m_skyLights.push_back(light); ++m_lightCount; }
+void Project::AddAreaLight(Prefabs::AreaLight* light) { m_areaLights.push_back(light); ++m_lightCount; }
 
-void Scene::RemoveLight(void* light) {
+void Project::RemoveLight(void* light) {
     auto eraseFrom = [light](auto& vec) {
         auto it = std::find(vec.begin(), vec.end(), light);
         if (it != vec.end()) { vec.erase(it); return true; }
@@ -263,4 +263,4 @@ void Scene::RemoveLight(void* light) {
     if (eraseFrom(m_areaLights)) { --m_lightCount; return; }
 }
 
-} // namespace Cubewright::Scenes
+} // namespace Cubewright::Projects

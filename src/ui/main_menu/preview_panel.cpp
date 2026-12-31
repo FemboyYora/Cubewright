@@ -10,10 +10,10 @@
 #include "ui/theme.h"
 #include "loaders/font.h"
 #include "loaders/texture.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "ui/panels/unsaved_dialog.h"
-#include "ui/dialogs/new_scene_dialog.h"
-#include "ui/dialogs/scene_delete_dialog.h"
+#include "ui/dialogs/new_project_dialog.h"
+#include "ui/dialogs/project_delete_dialog.h"
 #include "utils/paths.h"
 
 using MainMenuPanel = Cubewright::UI::MainMenuPanel;
@@ -33,8 +33,8 @@ void PreviewPanel::Render() {
 
     // 当前选中的场景（未选择时为nullptr）
     const bool hasSelection =
-        m_selectedScene >= 0 && m_selectedScene < static_cast<int>(m_sceneList.size());
-    const SceneItem* selected = hasSelection ? &m_sceneList[m_selectedScene] : nullptr;
+        m_selectedProject >= 0 && m_selectedProject < static_cast<int>(m_projectList.size());
+    const ProjectItem* selected = hasSelection ? &m_projectList[m_selectedProject] : nullptr;
 
     // =====标题行：左侧标题，右侧主操作按钮=====
     const ImVec2 headerPos = ImGui::GetCursorPos();
@@ -48,20 +48,20 @@ void PreviewPanel::Render() {
 
     // 标题在标题行内垂直居中
     ImGui::SetCursorPos(ImVec2(headerPos.x, headerPos.y + titleOffsetY));
-    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.00f), (string(ICON_FA_EYE " ") + L("menu.scene_preview")).c_str());
+    ImGui::TextColored(ImVec4(0.26f, 0.59f, 0.98f, 1.00f), (string(ICON_FA_EYE " ") + L("menu.project_preview")).c_str());
 
     // “加载场景”主按钮：仅选中场景后显示，固定在标题行右侧
     if (selected) {
-        string selectedSceneID;
-        for (const auto& [id, scenePtr] : Scenes::Library().All()) {
-            if (scenePtr->GetSceneInfo().resourcePath == selected->path) {
-                selectedSceneID = id;
+        string selectedProjectID;
+        for (const auto& [id, projectPtr] : Projects::Library().All()) {
+            if (projectPtr->GetProjectInfo().resourcePath == selected->path) {
+                selectedProjectID = id;
                 break;
             }
         }
 
         const bool loading = LoadingScreen::s_isLoading;
-        const bool loadingSelected = loading && selectedSceneID == LoadingScreen::s_targetSceneID;
+        const bool loadingSelected = loading && selectedProjectID == LoadingScreen::s_targetProjectID;
         const bool loadingOther = loading && !loadingSelected;
         ImGui::SetCursorPos(ImVec2(headerPos.x + headerWidth - loadButtonSize.x, headerPos.y));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, US::S(8.0f));
@@ -80,11 +80,11 @@ void PreviewPanel::Render() {
         ImGui::BeginDisabled(loading);
         const string buttonLabel = loadingSelected
             ? (string(ICON_FA_COGS " ") + L("menu.loading"))
-            : (string(ICON_FA_PLAY " ") + L("menu.load_scene"));
+            : (string(ICON_FA_PLAY " ") + L("menu.load_project"));
         if (UI::WrappedButton(buttonLabel.c_str(), loadButtonSize)) {
-            if (!selectedSceneID.empty()) {
+            if (!selectedProjectID.empty()) {
                 // 只登记请求，实际加载在主循环逐帧推进，UI不会卡死。
-                UnsavedDialog::RequestSwitch(selectedSceneID, true);
+                UnsavedDialog::RequestSwitch(selectedProjectID, true);
             } else {
                 std::cerr << "未找到匹配的场景ID: " << selected->path << std::endl;
             }
@@ -99,7 +99,7 @@ void PreviewPanel::Render() {
             } else if (loadingSelected) {
                 ImGui::SetTooltip("%s", L("menu.loading_tip").c_str());
             } else {
-                ImGui::SetTooltip(L("menu.load_scene_tip").c_str(), DisplayText(selected->name).c_str());
+                ImGui::SetTooltip(L("menu.load_project_tip").c_str(), DisplayText(selected->name).c_str());
             }
         }
 
@@ -113,7 +113,7 @@ void PreviewPanel::Render() {
     ImGui::Spacing();
 
     if (selected) {
-        const auto& scene = *selected;
+        const auto& project = *selected;
 
         // =====左右两栏：左侧预览图(约42%)，右侧文字信息=====
         const float totalW = ImGui::GetContentRegionAvail().x;
@@ -135,9 +135,9 @@ void PreviewPanel::Render() {
             ImVec2 p = ImGui::GetCursorScreenPos();
             const float pBorder = US::S(5.0f);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
-            const bool hasPreview = scene.preview && scene.preview->State.load() == Texture::LoadState::Ready;
+            const bool hasPreview = project.preview && project.preview->State.load() == Texture::LoadState::Ready;
             if (hasPreview) {
-                const uint64_t texID = VK::GetImGuiTextureId(scene.preview->ID.load());
+                const uint64_t texID = VK::GetImGuiTextureId(project.preview->ID.load());
                 ImTextureID imguiTexID = reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texID));
                 // 预览图边框
                 draw_list->AddRectFilled(
@@ -164,19 +164,19 @@ void PreviewPanel::Render() {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, US::S(15.0f, 8.0f));
 
             // 场景名称（空白时显示“未知”）
-            ImGui::TextColored(Theme::Text(), L("menu.scene_name").c_str());
+            ImGui::TextColored(Theme::Text(), L("menu.project_name").c_str());
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", DisplayText(scene.name).c_str());
+            ImGui::TextWrapped("%s", DisplayText(project.name).c_str());
 
             // 作者（空白时显示“未知”）
             ImGui::TextColored(Theme::Text(), L("menu.author").c_str());
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", DisplayText(scene.author).c_str());
+            ImGui::TextWrapped("%s", DisplayText(project.author).c_str());
 
             // 描述（空白时显示“暂无描述”）
             ImGui::TextColored(Theme::Text(), L("menu.description").c_str());
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", DisplayDescription(scene.description).c_str());
+            ImGui::TextWrapped("%s", DisplayDescription(project.description).c_str());
 
             // 留白分隔：用一行空白将上方文字信息与下方操作按钮拉开距离
             ImGui::Dummy(US::S(0.0f, ImGui::GetTextLineHeight() + US::S(4.0f)));
@@ -192,12 +192,12 @@ void PreviewPanel::Render() {
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
                 if (UI::WrappedButton(openLabel.c_str(), openBtnSize)) {
-                    if (!Paths::OpenDirectory(scene.path)) {
-                        std::cerr << "无法打开场景文件夹: " << scene.path << std::endl;
+                    if (!Paths::OpenDirectory(project.path)) {
+                        std::cerr << "无法打开场景文件夹: " << project.path << std::endl;
                     }
                 }
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("%s", scene.path.c_str());
+                    ImGui::SetTooltip("%s", project.path.c_str());
                 }
                 ImGui::PopStyleColor(3);
                 ImGui::PopStyleVar();
@@ -216,9 +216,9 @@ void PreviewPanel::Render() {
                 ImGui::PushStyleColor(ImGuiCol_Button, Theme::Button());
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::ButtonHovered());
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonActive());
-                const string editLabel = string(ICON_FA_EDIT " ") + L("menu.edit_scene");
+                const string editLabel = string(ICON_FA_EDIT " ") + L("menu.edit_project");
                 if (UI::WrappedButton(editLabel.c_str(), ImVec2(editW, btnH))) {
-                    NewSceneDialog::OpenEdit(scene.path);
+                    NewProjectDialog::OpenEdit(project.path);
                 }
                 ImGui::PopStyleColor(3);
 
@@ -229,7 +229,7 @@ void PreviewPanel::Render() {
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, Theme::ButtonDangerActive());
                 const string trashLabel = string(ICON_FA_TRASH " ") + L("menu.move_to_trash");
                 if (UI::WrappedButton(trashLabel.c_str(), ImVec2(trashW, btnH))) {
-                    SceneDeleteDialog::Open(scene.path, DisplayText(scene.name));
+                    ProjectDeleteDialog::Open(project.path, DisplayText(project.name));
                 }
                 ImGui::PopStyleColor(3);
 
@@ -243,7 +243,7 @@ void PreviewPanel::Render() {
         // 未选择场景时的提示
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.4f);
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - US::S(300.0f)) * 0.5f);
-        ImGui::TextColored(Theme::TextFaint(), L("menu.select_scene_hint").c_str());
+        ImGui::TextColored(Theme::TextFaint(), L("menu.select_project_hint").c_str());
     }
     ImGui::EndChild();
 }

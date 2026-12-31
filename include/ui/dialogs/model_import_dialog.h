@@ -3,7 +3,7 @@
 // 确认显示名称与描述后导入当前场景：文件复制到models/<id>/并追加到场景文件models[]。
 #pragma once
 #include "resources/fwd.h"
-#include "scenes/model_importer.h"
+#include "projects/model_importer.h"
 
 namespace Cubewright::UI {
 
@@ -23,7 +23,7 @@ private:
     struct ScanJob {
         std::atomic<bool> done{false};
         bool ok = false;
-        Scenes::ModelPackage pkg;
+        Projects::ModelPackage pkg;
         string error;
     };
     static void ResetState();
@@ -38,7 +38,7 @@ private:
     inline static char s_NameBuf[128] = {};
     inline static char s_DescBuf[4096] = {};
     inline static string s_SourcePath;
-    inline static Scenes::ModelPackage s_Pkg;
+    inline static Projects::ModelPackage s_Pkg;
     inline static bool s_PkgValid = false;
     inline static TexturePtr s_PreviewTex;
     inline static int s_PreviewW = 0, s_PreviewH = 0;

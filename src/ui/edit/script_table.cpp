@@ -9,9 +9,9 @@
 #include "utils/font_defines.h"
 #include "utils/defines.h"
 #include "utils/paths.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene.h"
-#include "scenes/scene_archive.h"
+#include "projects/project_library.h"
+#include "projects/project.h"
+#include "projects/project_archive.h"
 #include "prefabs/preset_registry.h"
 #include "core/inputs.h"
 #include <cfloat>
@@ -28,7 +28,7 @@ struct ScriptFile {
 };
 
 std::vector<ScriptFile> s_Files;
-string s_SceneDir;
+string s_ProjectDir;
 string s_SelectedRel;
 bool s_NeedRefresh = true;
 
@@ -75,12 +75,12 @@ string EllipsizeToWidth(const string& text, float maxWidth) {
 void RefreshFiles() {
     s_Files.clear();
     s_NeedRefresh = false;
-    s_SceneDir.clear();
-    auto* scene = Scenes::Library().Current();
-    if (!scene) { s_SelectedRel.clear(); return; }
-    const string sceneDir = scene->GetSceneInfo().resourcePath;
-    s_SceneDir = sceneDir;
-    const fs::path scriptsDir = fs::path(sceneDir) / "scripts";
+    s_ProjectDir.clear();
+    auto* project = Projects::Library().Current();
+    if (!project) { s_SelectedRel.clear(); return; }
+    const string projectDir = project->GetProjectInfo().resourcePath;
+    s_ProjectDir = projectDir;
+    const fs::path scriptsDir = fs::path(projectDir) / "scripts";
     std::error_code ec;
     if (fs::is_directory(scriptsDir, ec) && !ec) {
         for (fs::recursive_directory_iterator it(scriptsDir, fs::directory_options::skip_permission_denied, ec), end;
@@ -91,7 +91,7 @@ void RefreshFiles() {
             for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (ext != ".lua") continue;
             std::error_code rec;
-            const fs::path rel = fs::relative(it->path(), fs::path(sceneDir), rec);
+            const fs::path rel = fs::relative(it->path(), fs::path(projectDir), rec);
             if (rec || rel.empty()) continue;
             ScriptFile f;
             f.relPath = rel.generic_string();
@@ -114,8 +114,8 @@ void RefreshFiles() {
 }
 
 void EnsureLoaded() {
-    const string currentDir = Scenes::Library().Current() ? Scenes::Library().Current()->GetSceneInfo().resourcePath : string();
-    if (s_NeedRefresh || currentDir != s_SceneDir) RefreshFiles();
+    const string currentDir = Projects::Library().Current() ? Projects::Library().Current()->GetProjectInfo().resourcePath : string();
+    if (s_NeedRefresh || currentDir != s_ProjectDir) RefreshFiles();
 }
 
 const ScriptFile* FindSelected() {
@@ -261,11 +261,11 @@ bool TryCreateScript() {
     // 未以 .lua 结尾时自动补全扩展名
     string lower = Utils::ToLower(raw);
     if (lower.size() < 4 || lower.rfind(".lua") != lower.size() - 4) raw += ".lua";
-    if (s_SceneDir.empty()) {
+    if (s_ProjectDir.empty()) {
         s_NewError = L("edit.new_script_failed");
         return false;
     }
-    const fs::path scriptsDir = fs::path(s_SceneDir) / "scripts";
+    const fs::path scriptsDir = fs::path(s_ProjectDir) / "scripts";
     const fs::path target = scriptsDir / raw;
     const string rel = "scripts/" + raw;
     std::error_code ec;
@@ -291,16 +291,17 @@ bool TryCreateScript() {
         }
     }
     // 同步内存存档的assets列表并标记场景有未保存改动
-    if (auto* scene = Scenes::Library().Current()) {
-        if (auto archive = scene->GetSceneInfo().archive) {
+    if (auto* project = Projects::Library().Current()) {
+        if (auto archive = project->GetProjectInfo().archive) {
             if (archive->raw.contains("assets") && archive->raw["assets"].is_array()) {
                 archive->raw["assets"].push_back(rel);
             }
         }
     }
-    Prefabs::MarkSceneDirty();
+    Prefabs::MarkProjectDirty();
     s_SearchFilter[0] = '\0';
-    s_NeedRefresh = true;
+    // 立即重扫脚本目录，保证新脚本卡片在下一帧就出现
+    RefreshFiles();
     UI::Toast::Show(LF("edit.new_script_created", raw));
     std::cout << "[ScriptTable] 已新建脚本: " << rel << std::endl;
     return true;
@@ -372,7 +373,7 @@ void RenderNewScriptPopup() {
 }
 
 void OpenDeletePopup(const ScriptFile& file) {
-    s_DeletePath = (fs::path(s_SceneDir) / file.relPath).generic_string();
+    s_DeletePath = (fs::path(s_ProjectDir) / file.relPath).generic_string();
     s_DeleteRel = file.relPath;
     s_DeleteName = file.name;
     s_DeletePopupRequested = true;
@@ -382,8 +383,8 @@ void OpenDeletePopup(const ScriptFile& file) {
 void DoDeleteScript() {
     if (s_DeletePath.empty()) return;
     if (Paths::MoveToRecycleBin(s_DeletePath)) {
-        if (auto* scene = Scenes::Library().Current()) {
-            if (auto archive = scene->GetSceneInfo().archive) {
+        if (auto* project = Projects::Library().Current()) {
+            if (auto archive = project->GetProjectInfo().archive) {
                 if (archive->raw.contains("assets") && archive->raw["assets"].is_array()) {
                     auto& assets = archive->raw["assets"];
                     for (auto it = assets.begin(); it != assets.end(); ++it) {
@@ -392,7 +393,7 @@ void DoDeleteScript() {
                 }
             }
         }
-        Prefabs::MarkSceneDirty();
+        Prefabs::MarkProjectDirty();
         s_SelectedRel.clear();
         s_NeedRefresh = true;
         UI::Toast::Show(L("edit.script_deleted"));
@@ -498,7 +499,7 @@ void DrawDetail() {
     ImGui::EndChild();
 
     ImGui::Spacing();
-    const string fullPath = (fs::path(s_SceneDir) / file->relPath).generic_string();
+    const string fullPath = (fs::path(s_ProjectDir) / file->relPath).generic_string();
     // 两列按钮布局：第一行“在资源管理器中显示 / 打开文件”，第二行“移至回收站”，避免按钮过长
     const float rowGap = US::S(10.0f);
     const float buttonWidth = (ImGui::GetContentRegionAvail().x - rowGap) * 0.5f;
@@ -545,7 +546,7 @@ void DrawDetail() {
 void ScriptTable::ResetState() {
     s_SelectedRel.clear();
     s_Files.clear();
-    s_SceneDir.clear();
+    s_ProjectDir.clear();
     s_NeedRefresh = true;
     s_SearchFilter[0] = '\0';
     s_DeletePopupRequested = false;

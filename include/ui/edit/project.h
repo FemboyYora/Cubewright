@@ -1,14 +1,14 @@
-// include/ui/edit/scene.h
+// include/ui/edit/project.h
 #pragma once
 
 namespace Cubewright::UI {
 class EditPanel;
 
-class ScenePanel {
+class ProjectPanel {
     friend class EditPanel;
-    static void ScenePreview();
-    static void SaveCurrentScene();
-    static void ClearCurrentScene();
+    static void ProjectPreview();
+    static void SaveCurrentProject();
+    static void ClearCurrentProject();
 
 public:
     static void Render();
@@ -17,4 +17,4 @@ public:
 };
 } // namespace Cubewright::UI
 
-using ScenePanel = Cubewright::UI::ScenePanel;
+using ProjectPanel = Cubewright::UI::ProjectPanel;

@@ -2,7 +2,7 @@
 // 运行时预制体工厂：创建程序化几何体/自定义模型的Model，并生成纯色纹理以支持颜色参数编辑。
 #include "pch.h"
 #include "prefabs/prefab_factory.h"
-#include "scenes/scene_library.h"
+#include "projects/project_library.h"
 #include "resources/texture.h"
 #include "resources/material.h"
 #include "graphics/vk.h"
@@ -121,8 +121,8 @@ void UpdateSolidTexture(const TexturePtr& tex, const vec3& color, float alpha) {
     getter->SetLoadingMarker().store(false);
 
     // 加入当前场景
-    if (auto* scene = Scenes::Library().Current()) {
-        scene->AddModel(model);
+    if (auto* project = Projects::Library().Current()) {
+        project->AddModel(model);
     }
     return model;
 }

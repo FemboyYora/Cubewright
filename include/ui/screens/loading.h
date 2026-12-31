@@ -10,7 +10,7 @@ public:
     // 本次加载是否由主菜单发起：true时主菜单保持可交互，只显示底部进度条；
     // false时（场景内切换）显示全屏纯色加载画面。
     inline static bool s_fromMainMenu = false;
-    inline static string s_targetSceneID;
+    inline static string s_targetProjectID;
     inline static float s_progress = 0.0f;
 
     enum class Phase { Idle, Prepare, Loading, Finalize, Warmup };
@@ -20,7 +20,7 @@ public:
     static void Cleanup();
 
     // 发起场景切换：只记录请求、立即返回，真正加载由Tick在主循环逐帧推进。
-    static void RequestSwitch(const string& sceneID, bool fromMainMenu);
+    static void RequestSwitch(const string& projectID, bool fromMainMenu);
     // 主循环每帧调用，推进加载状态机（必须在主线程）
     static void Tick();
     // 强制终止（窗口关闭等）

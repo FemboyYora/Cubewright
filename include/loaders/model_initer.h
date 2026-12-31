@@ -5,7 +5,7 @@ namespace Cubewright {
 class Model;
 }
 
-namespace Cubewright::Scenes { struct ArchiveModel; }
+namespace Cubewright::Projects { struct ArchiveModel; }
 
 namespace Cubewright::Loaders {
 class Model;
@@ -45,7 +45,7 @@ public:
     // 运行期按场景存档条目异步加载/重新加载单个场景模型（不标记为预制体实例，供模型列表
     // “加载该模型”与模型导入使用）；加载完成后在主线程回调：成功传已加入ModelRegistry的
     // Model*，失败传nullptr。返回任务id（可供QueryAsyncLoadProgress查询进度；失败/未启动返回0）。
-    static uint64_t LoadArchiveModelAsync(const string& sceneDir, const Scenes::ArchiveModel& entry,
+    static uint64_t LoadArchiveModelAsync(const string& projectDir, const Projects::ArchiveModel& entry,
                                           std::function<void(::Cubewright::Model*)> onDone);
     // 运行期异步模型加载进度（IO解析+主线程分帧网格上传）
     struct AsyncLoadProgress {

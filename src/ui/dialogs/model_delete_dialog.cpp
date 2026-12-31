@@ -7,9 +7,9 @@
 #include "ui/widgets.h"
 #include "ui/toast.h"
 #include "ui/edit/model_table.h"
-#include "scenes/scene_library.h"
-#include "scenes/scene_archive.h"
-#include "scenes/model_importer.h"
+#include "projects/project_library.h"
+#include "projects/project_archive.h"
+#include "projects/model_importer.h"
 #include "utils/paths.h"
 #include "utils/font_defines.h"
 #include "loaders/font.h"
@@ -36,9 +36,9 @@ bool ActionButton(const char* label, const ImVec2& size, const ImVec4& bg, const
 
 } // namespace
 
-void ModelDeleteDialog::Open(const string& sceneDir, const string& modelId, const string& modelName) {
-    if (sceneDir.empty() || modelId.empty()) return;
-    s_SceneDir = sceneDir;
+void ModelDeleteDialog::Open(const string& projectDir, const string& modelId, const string& modelName) {
+    if (projectDir.empty() || modelId.empty()) return;
+    s_ProjectDir = projectDir;
     s_ModelId = modelId;
     s_ModelName = modelName;
     s_OpenRequested = true;
@@ -48,7 +48,7 @@ void ModelDeleteDialog::Open(const string& sceneDir, const string& modelId, cons
 void ModelDeleteDialog::Close() {
     s_OpenRequested = false;
     s_IsShowing = false;
-    s_SceneDir.clear();
+    s_ProjectDir.clear();
     s_ModelId.clear();
     s_ModelName.clear();
     INPUTS::s_UiModalOpen = false;
@@ -142,11 +142,11 @@ void ModelDeleteDialog::Render() {
         ImGui::SetCursorPos(ImVec2(trashX, btnY));
         if (ActionButton(trashLabel.c_str(), ImVec2(trashW, btnH),
                          Theme::ButtonDanger(), Theme::ButtonDangerHovered(), Theme::ButtonDangerActive())) {
-            const string sceneDir = s_SceneDir;
+            const string projectDir = s_ProjectDir;
             const string modelId = s_ModelId;
             const string modelName = s_ModelName;
-            const Scenes::SceneArchive* archive = Scenes::Library().ArchiveByDir(sceneDir);
-            const Scenes::ArchiveModel* entry = nullptr;
+            const Projects::ProjectArchive* archive = Projects::Library().ArchiveByDir(projectDir);
+            const Projects::ArchiveModel* entry = nullptr;
             if (archive) {
                 for (const auto& m : archive->models) {
                     if (m.id == modelId) { entry = &m; break; }
@@ -155,7 +155,7 @@ void ModelDeleteDialog::Render() {
             if (!entry) {
                 UI::Toast::Show(L("delete_model.failed_entry"), true);
             } else {
-                const Scenes::ArchiveModel entryCopy = *entry;
+                const Projects::ArchiveModel entryCopy = *entry;
                 // 模型文件夹 = 场景目录 / models[].path的父目录（仅允许场景目录内的相对路径）
                 fs::path modelFolder;
                 fs::path relPath;
@@ -169,7 +169,7 @@ void ModelDeleteDialog::Render() {
                         if (part.generic_string() == "..") hasParentRef = true;
                     }
                     if (!rel.is_absolute() && !rel.has_root_name() && rel.has_parent_path() && !hasParentRef) {
-                        modelFolder = fs::path(sceneDir) / rel.parent_path();
+                        modelFolder = fs::path(projectDir) / rel.parent_path();
                         folderValid = true;
                         if (archive) {
                             for (const auto& m : archive->models) {
@@ -193,7 +193,7 @@ void ModelDeleteDialog::Render() {
                 }
 
                 string rmErr;
-                if (!Scenes::RemoveModelEntryFromScene(sceneDir, modelId, rmErr)) {
+                if (!Projects::RemoveModelEntryFromProject(projectDir, modelId, rmErr)) {
                     std::cerr << "[ModelDelete] 移除模型条目失败: " << rmErr << std::endl;
                     UI::Toast::Show(L("delete_model.failed_entry"), true);
                 } else {
@@ -203,13 +203,13 @@ void ModelDeleteDialog::Render() {
                         if (folderShared) {
                             // 多模型共享目录（如场景内拆分出的各物品模型）：
                             // 只回收该模型自身文件与专属缩略图，保留共享目录、贴图及其它模型。
-                            const fs::path modelFile = fs::path(sceneDir) / relPath;
+                            const fs::path modelFile = fs::path(projectDir) / relPath;
                             if (fs::exists(modelFile, ec) && !ec) {
                                 moved = Paths::MoveToRecycleBin(modelFile.generic_string());
                             }
                             if (moved && !entryCopy.iconPath.empty() && !iconShared) {
                                 const fs::path iconRel = fs::path(entryCopy.iconPath).lexically_normal();
-                                const fs::path iconFile = fs::path(sceneDir) / iconRel;
+                                const fs::path iconFile = fs::path(projectDir) / iconRel;
                                 if (iconRel != (relPath.parent_path() / "preview.png") &&
                                     fs::exists(iconFile, ec) && !ec) {
                                     Paths::MoveToRecycleBin(iconFile.generic_string());
@@ -221,9 +221,9 @@ void ModelDeleteDialog::Render() {
                     }
                     if (moved) {
                         // 文件夹已移走：刷新场景文件的assets，避免残留已被回收的模型文件路径
-                        if (auto* arch = Scenes::Library().ArchiveByDirMutable(sceneDir)) {
+                        if (auto* arch = Projects::Library().ArchiveByDirMutable(projectDir)) {
                             string refreshErr;
-                            if (!Scenes::SaveSceneFile(sceneDir, arch->raw, refreshErr)) {
+                            if (!Projects::SaveProjectFile(projectDir, arch->raw, refreshErr)) {
                                 std::cerr << "[ModelDelete] 刷新场景文件 assets 失败: " << refreshErr << std::endl;
                             }
                         }
@@ -234,7 +234,7 @@ void ModelDeleteDialog::Render() {
                     } else {
                         // 文件夹未能移入回收站：回滚已移除的场景条目，保持场景与磁盘一致
                         string addErr;
-                        if (!Scenes::AddModelEntryToScene(sceneDir, entryCopy, addErr)) {
+                        if (!Projects::AddModelEntryToProject(projectDir, entryCopy, addErr)) {
                             std::cerr << "[ModelDelete] 回滚模型条目失败: " << addErr << std::endl;
                         }
                         std::cerr << "[ModelDelete] 模型文件夹移至回收站失败: "
@@ -255,7 +255,7 @@ void ModelDeleteDialog::Render() {
     } else if (s_IsShowing) {
         // 被外部关闭：同步状态
         s_IsShowing = false;
-        s_SceneDir.clear();
+        s_ProjectDir.clear();
         s_ModelId.clear();
         s_ModelName.clear();
         INPUTS::s_UiModalOpen = false;
