@@ -2,12 +2,11 @@
 logs/
 *.log
 
-
 # Editor directories and files
 /.vscode/
 /.vscode/*
 !.vscode/extensions.json
-
+*.code-workspace
 .DS_Store
 
 
@@ -25,7 +24,7 @@ build/*
 *.txt
 !CMakeLists.txt
 
-# Bin and Resources files
+# Bin and Resource files
 /bin/*
 /resources/prefabs/*
 /textures/*
@@ -39,6 +38,10 @@ build/*
 *.obj
 *.fbx
 *.gltf
+*.wav
+*.mp3
+*.ogg
+*.mtl
 
 # Libraries
 /.3rdParty/
@@ -49,3 +52,7 @@ build/*
 
 # Config Files
 /resources/config/*
+imgui.ini
+
+# Cubewright Project File
+*.cwproj
